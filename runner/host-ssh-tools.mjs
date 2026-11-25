@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
-import { sshActions } from '../lib/chat-references.mjs';
+import { sshActions, sshCommandOutcome } from '../lib/chat-references.mjs';
 import { sourceLabel } from './chat-targets.mjs';
 import { assert, redact } from './security.mjs';
 import { serviceUrl, sourceKey } from './service-model.mjs';
@@ -11,7 +11,10 @@ import {
   runtimeError,
   withServiceMachine,
 } from './service-runtime.mjs';
-import { connect, metrics } from './ssh.mjs';
+import { connect, metrics, runCommand } from './ssh.mjs';
+
+const maxCommandLength = 8192;
+const maxCommandOutput = 32768;
 
 const target = {
   type: 'string',
@@ -25,6 +28,7 @@ const source = {
 };
 
 function tool(name, description, fields = {}, required = []) {
+  const needsApproval = name === 'service_control' || name === 'server_exec';
   return {
     name,
     description,
@@ -35,8 +39,8 @@ function tool(name, description, fields = {}, required = []) {
       additionalProperties: false,
     },
     annotations: {
-      readOnlyHint: name !== 'service_control',
-      destructiveHint: name === 'service_control',
+      readOnlyHint: !needsApproval,
+      destructiveHint: needsApproval,
       openWorldHint: true,
     },
   };
@@ -50,6 +54,20 @@ export const hostSshTools = [
   tool(
     'server_services',
     'List detected Docker, Compose, and systemd services on a mentioned server.',
+  ),
+  tool(
+    'server_exec',
+    'Run a non-interactive Bash command on one selected SSH server as its configured user. The owner approves the exact command and server before execution. Returns combined stdout/stderr and the exit code. Call once per requested machine target.',
+    {
+      command: {
+        type: 'string',
+        minLength: 1,
+        maxLength: maxCommandLength,
+        description:
+          'The shell command or multiline script, including any pipes or redirections.',
+      },
+    },
+    ['command'],
   ),
   tool(
     'service_status',
@@ -68,13 +86,74 @@ export const hostSshTools = [
   ),
 ];
 
+function clean(value, secrets) {
+  return redact(stripVTControlCharacters(value), secrets);
+}
+
 function result(data, secrets = [], isError = false) {
   const text = JSON.stringify(data, (_, value) =>
-    typeof value === 'string'
-      ? stripVTControlCharacters(redact(value, secrets))
-      : value,
+    typeof value === 'string' ? clean(value, secrets) : value,
   );
   return { content: [{ type: 'text', text }], ...(isError ? { isError } : {}) };
+}
+
+function commandOperation(machine, args) {
+  const command =
+    typeof args.command === 'string' && args.command.replaceAll('\r\n', '\n');
+  assert(
+    command &&
+      command.trim() &&
+      command.length <= maxCommandLength &&
+      // Only tabs and newlines may affect how the command is displayed for approval.
+      // eslint-disable-next-line no-control-regex
+      !/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Bidi_Control}]/u.test(command),
+    `Введите команду длиной до ${maxCommandLength} символов без управляющих кодов`,
+  );
+  const host = machine.host.includes(':') ? `[${machine.host}]` : machine.host;
+  return {
+    action: 'exec',
+    machine: machine.name,
+    address: `${machine.username}@${host}:${machine.port || 22}`,
+    command,
+  };
+}
+
+async function executeCommand(
+  machine,
+  command,
+  secrets,
+  signal,
+  beforeDispatch,
+) {
+  const client = await connect(machine, { signal }).catch(() => {
+    signal.throwIfAborted();
+    throw Object.assign(
+      new Error(
+        'Не удалось подключиться по SSH. Проверьте адрес, учётные данные и отпечаток сервера.',
+      ),
+      { status: 502 },
+    );
+  });
+  try {
+    beforeDispatch();
+    // Keep enough lookahead to redact a credential crossing the output boundary.
+    const lookahead = Math.max(0, ...secrets.map((secret) => secret.length));
+    const { output, exitCode, truncated } = await runCommand(client, command, {
+      signal,
+      timeout: 120000,
+      limit: maxCommandOutput + lookahead,
+      truncate: true,
+    });
+    const safe = clean(output, secrets);
+    const end = truncated ? Math.max(0, safe.length - lookahead) : safe.length;
+    return {
+      output: safe.slice(0, Math.min(end, maxCommandOutput)),
+      exitCode,
+      truncated: truncated || end > maxCommandOutput,
+    };
+  } finally {
+    client.end();
+  }
 }
 
 async function serverStatus(machine, signal) {
@@ -146,8 +225,8 @@ export function createHostSshTools({
         'Выберите карточку сервиса через @',
       );
       assert(
-        name !== 'server_services' || !service,
-        'Для обнаружения сервисов выберите сервер через @',
+        !['server_services', 'server_exec'].includes(name) || !service,
+        'Для этой операции выберите через @ сам SSH-сервер',
       );
       const sourceIndex = args.source ?? (sources.length === 1 ? 1 : null);
       const source = Number.isInteger(sourceIndex)
@@ -172,26 +251,37 @@ export function createHostSshTools({
         return { ...selected, secret };
       };
 
-      if (name === 'service_control') {
+      if (name === 'service_control' || name === 'server_exec') {
         const action = args.action;
-        assert(
-          typeof action === 'string' && Object.hasOwn(sshActions, action),
-          'Выберите запуск, остановку или перезапуск',
-        );
+        if (name === 'service_control')
+          assert(
+            typeof action === 'string' && Object.hasOwn(sshActions, action),
+            'Выберите запуск, остановку или перезапуск',
+          );
         const machineId = resolved.machine.id;
         assert(
           !changing.has(machineId),
           'У этого сервера уже есть операция управления',
           409,
         );
-        const operation = {
-          action,
-          service: context.name,
-          machine: resolved.machine.name,
-          address: resolved.machine.host,
-          source: sourceLabel(source),
-          sourceType: source.type,
-        };
+        const operation =
+          name === 'server_exec'
+            ? commandOperation(resolved.machine, args)
+            : {
+                action,
+                service: context.name,
+                machine: resolved.machine.name,
+                address: resolved.machine.host,
+                source: sourceLabel(source),
+                sourceType: source.type,
+              };
+        const record = (outcome) =>
+          audit(
+            operation.action === 'exec'
+              ? { ...operation, command: clean(operation.command, secrets) }
+              : operation,
+            outcome,
+          );
         changing.add(machineId);
         let dispatched = false;
         try {
@@ -207,18 +297,34 @@ export function createHostSshTools({
           signal.throwIfAborted();
           chatTargets.current(target);
           const selected = readMachine();
+          const beforeDispatch = () => {
+            signal.throwIfAborted();
+            chatTargets.current(target);
+            dispatched = true;
+          };
+          if (name === 'server_exec') {
+            const data = await executeCommand(
+              selected,
+              operation.command,
+              secrets,
+              signal,
+              beforeDispatch,
+            );
+            record(sshCommandOutcome(data));
+            return result(
+              { target: args.target, ...data },
+              [],
+              data.exitCode !== 0,
+            );
+          }
           const instances = await withMachine(
             selected,
             (execute) =>
-              controlServiceSource(execute, source, action, () => {
-                signal.throwIfAborted();
-                chatTargets.current(target);
-                dispatched = true;
-              }),
+              controlServiceSource(execute, source, action, beforeDispatch),
             signal,
             { gracefulAbort: true },
           );
-          audit(operation, 'Выполнено');
+          record('Выполнено');
           void refreshMachine(machineId, { force: true, repeat: true });
           return result(
             { action, source: operation.source, instances, completed: true },
@@ -226,7 +332,9 @@ export function createHostSshTools({
           );
         } catch (error) {
           if (dispatched)
-            audit(operation, 'Проверьте текущее состояние сервиса');
+            record(
+              'Результат операции не подтверждён. Проверьте состояние сервера.',
+            );
           throw error;
         } finally {
           changing.delete(machineId);

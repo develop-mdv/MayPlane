@@ -90,13 +90,25 @@ export async function connect(server, { signal = operationSignal() } = {}) {
     if (signal?.aborted) abort();
   });
 }
-export async function run(
+export async function run(client, script, options) {
+  const { output, exitCode } = await runCommand(
+    client,
+    'set -euo pipefail\n' + script,
+    options,
+  );
+  if (exitCode !== 0)
+    throw new Error(`Команда завершилась с кодом ${exitCode}`);
+  return output;
+}
+
+export async function runCommand(
   client,
   script,
   {
-    log = () => {},
+    log,
     timeout = 20 * 60 * 1000,
     limit = 2 * 1024 * 1024,
+    truncate = false,
     signal = operationSignal(),
     cancellationGrace = 3000,
   } = {},
@@ -105,17 +117,35 @@ export async function run(
   assert(!script.includes('\0'), 'Команда содержит недопустимый нулевой байт');
   const operation = currentOperation();
   return new Promise((resolve, reject) => {
+    // A server can accept the connection and never acknowledge the exec channel.
+    const channelTimeout = AbortSignal.timeout(Math.min(timeout, 15000));
+    const opening = signal
+      ? AbortSignal.any([signal, channelTimeout])
+      : channelTimeout;
+    const cancelOpening = () =>
+      reject(
+        signal?.aborted
+          ? cancellationError()
+          : new Error('Сервер не открыл канал SSH-команды вовремя'),
+      );
+    opening.addEventListener('abort', cancelOpening, { once: true });
     // Keep timeout as the SSH session leader so SSH signals reach its process group.
     client.exec(
       `exec timeout --signal=TERM --kill-after=10s ${Math.max(1, Math.ceil(timeout / 1000))} bash -c ${q('IFS= read -r -d "" __mayplane_script && eval "$__mayplane_script" </dev/null')}`,
       (err, stream) => {
+        opening.removeEventListener('abort', cancelOpening);
+        if (opening.aborted) {
+          stream?.close();
+          return;
+        }
         if (err) return reject(signal?.aborted ? cancellationError() : err);
         let output = '',
           line = '',
           done = false,
-          terminating = false;
+          terminating = false,
+          truncated = false;
         let killTimer, confirmationTimer;
-        const finish = (error) => {
+        const finish = (error, exitCode) => {
           if (done) return;
           done = true;
           clearTimeout(timer);
@@ -123,9 +153,9 @@ export async function run(
           clearTimeout(confirmationTimer);
           signal?.removeEventListener('abort', abort);
           client.removeListener?.('close', disconnected);
-          if (line) log(line);
+          if (line) log?.(line);
           if (error) reject(error);
-          else resolve(output);
+          else resolve({ output, exitCode, truncated });
         };
         const disconnected = () => {
           if (signal?.aborted && operation) operation.unconfirmed = true;
@@ -146,7 +176,7 @@ export async function run(
           if (done || terminating) return;
           terminating = true;
           clearTimeout(timer);
-          log('Прерываем текущую SSH-команду…');
+          log?.('Прерываем текущую SSH-команду…');
           sendSignal('TERM');
           killTimer = setTimeout(() => sendSignal('KILL'), cancellationGrace);
           confirmationTimer = setTimeout(() => {
@@ -161,14 +191,19 @@ export async function run(
           );
           client.destroy();
         }, timeout + 15000);
-        const read = (chunk) => {
-          const text = chunk.toString();
+        const read = (text) => {
+          if (done || truncated) return;
           if (output.length + text.length > limit) {
-            finish(new Error('Превышен лимит вывода команды'));
-            client.destroy();
-            return;
+            if (!truncate) {
+              finish(new Error('Превышен лимит вывода команды'));
+              client.destroy();
+              return;
+            }
+            text = text.slice(0, limit - output.length);
+            truncated = true;
           }
           output += text;
+          if (!log) return;
           line += text;
           let index;
           while ((index = line.indexOf('\n')) >= 0) {
@@ -176,8 +211,8 @@ export async function run(
             line = line.slice(index + 1);
           }
         };
-        stream.on('data', read);
-        stream.stderr.on('data', read);
+        stream.setEncoding('utf8').on('data', read);
+        stream.stderr.setEncoding('utf8').on('data', read);
         stream.on('error', (error) => {
           if (signal?.aborted && operation) operation.unconfirmed = true;
           finish(signal?.aborted ? cancellationError(true) : error);
@@ -189,9 +224,10 @@ export async function run(
           finish(
             signal?.aborted
               ? cancellationError(!!unconfirmed)
-              : code === 0
+              : Number.isInteger(code)
                 ? null
-                : new Error(`Команда завершилась с кодом ${code}`),
+                : new Error('Сервер не вернул код завершения команды'),
+            code,
           );
         });
         client.once?.('close', disconnected);
@@ -202,7 +238,7 @@ export async function run(
         } else {
           // ssh2 cannot send channel signals after EOF. Frame stdin with NUL instead,
           // then evaluate with /dev/null so commands still receive EOF on stdin.
-          stream.write('set -euo pipefail\n' + script + '\n\0');
+          stream.write(script + '\n\0');
         }
       },
     );

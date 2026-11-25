@@ -93,6 +93,11 @@ export type AgentApproval = {
     toolCall?: unknown;
     changes?: unknown;
     sshOperation?: {
+      action: 'exec';
+      machine: string;
+      address: string;
+      command: string;
+    } | {
       action: 'start' | 'stop' | 'restart';
       service: string;
       machine: string;
@@ -110,6 +115,7 @@ export type AgentApproval = {
   };
 };
 export type SessionDetail = AgentSession & {
+  sshTargets?: (ChatReference & { name?: string; unavailable?: boolean })[];
   changedTurns?: string[];
   usage?: {
     used: number;

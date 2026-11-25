@@ -213,7 +213,7 @@ export function localProcess({
   let { executable, args } = processSpec(provider, operation);
   if (hostMcp && provider === 'codex' && operation === 'agent') {
     args = [
-      '-c', `mcp_servers.${hostSshMcpName}={url=${JSON.stringify(hostMcp.url)},bearer_token_env_var="${hostSshMcpTokenEnv}",tool_timeout_sec=150}`,
+      '-c', `mcp_servers.${hostSshMcpName}={url=${JSON.stringify(hostMcp.url)},bearer_token_env_var="${hostSshMcpTokenEnv}",tool_timeout_sec=300}`,
       ...args,
     ];
   }

@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 export const hostSshMcpName = 'mayplane_ssh';
 export const hostSshMcpTokenEnv = 'MAYPLANE_SSH_MCP_BEARER';
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
-const maxRequestBytes = 16 * 1024;
+const maxRequestBytes = 64 * 1024;
 
 export function hostSshAcpServer({ url, token }) {
   return {

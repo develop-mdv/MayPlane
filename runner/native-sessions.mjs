@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { AgentRpc } from './agent-rpc.mjs';
 import { assert } from './security.mjs';
 import { projectPath, providers } from './machine-process.mjs';
+import { hostSshMcpName } from './host-ssh-mcp.mjs';
+import { sshCommandOutcome } from '../lib/chat-references.mjs';
 
 const iso = (value) => {
   const date = new Date(
@@ -14,6 +16,29 @@ const iso = (value) => {
 const validId = (value) =>
   typeof value === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(value);
 const title = (value) => String(value || 'Диалог с машины').slice(0, 100);
+
+function sshCommandHistory(item) {
+  const content = item.result?.content;
+  let outcome =
+    Array.isArray(content) &&
+    content.find((part) => part?.type === 'text')?.text;
+  if (typeof outcome === 'string') {
+    try {
+      const data = JSON.parse(outcome);
+      if (Number.isInteger(data?.exitCode) && typeof data.output === 'string')
+        outcome = sshCommandOutcome(data);
+      else if (typeof data?.message === 'string') outcome = data.message;
+    } catch {}
+  }
+  return [
+    `SSH · ${item.arguments?.target || hostSshMcpName}`,
+    item.arguments?.command,
+    outcome || item.error?.message || item.status,
+  ]
+    .filter((part) => typeof part === 'string' && part)
+    .join('\n');
+}
+
 export function createNativeSessions({ openProcess, connectors }) {
   const probes = new Set();
   let opening = 0,
@@ -238,6 +263,12 @@ export function createNativeSessions({ openProcess, connectors }) {
                 );
               if (item.type === 'agentMessage')
                 add('assistant', item.text, item.id, turn.startedAt);
+              if (
+                item.type === 'mcpToolCall' &&
+                item.server === hostSshMcpName &&
+                item.tool === 'server_exec'
+              )
+                add('tool', sshCommandHistory(item), item.id, turn.startedAt);
               if (item.type === 'commandExecution')
                 add(
                   'tool',

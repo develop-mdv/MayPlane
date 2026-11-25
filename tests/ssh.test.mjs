@@ -5,6 +5,26 @@ import ssh2 from 'ssh2';
 import { Writable } from 'node:stream';
 import { withCancellation } from '../runner/cancellation.mjs';
 import { connect, fingerprint, run, put } from '../runner/ssh.mjs';
+test('cancelling a pending exec channel never sends the script if the server accepts later', async () => {
+  const controller = new AbortController();
+  let acknowledge;
+  const client = {
+    exec: (_command, callback) => {
+      acknowledge = callback;
+    },
+  };
+  const pending = run(client, 'hostname', { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, { code: 'JOB_CANCELLED' });
+  let closed = false;
+  acknowledge(null, {
+    close: () => {
+      closed = true;
+    },
+  });
+  assert(closed);
+});
+
 test('SSH verifies pinned host key, authenticates and captures command status', async (t) => {
   // ssh2 accepts RSA PEM on every supported OpenSSL build.
   const rsa = generateKeyPairSync('rsa', {

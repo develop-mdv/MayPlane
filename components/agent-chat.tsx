@@ -259,8 +259,8 @@ export function NewSession({
             />
             {viaSsh && (
               <small>
-                Цель SSH будет доступна в чате. Действия, меняющие состояние
-                сервиса, требуют подтверждения.
+                {service ? 'Управление источниками сервиса требует подтверждения. Для shell-команд выберите сервер через @.'
+                  : 'Перед запуском команды по SSH панель покажет сервер и команду для подтверждения.'}
               </small>
             )}
           </Field>
@@ -473,6 +473,14 @@ export function NewSession({
   );
 }
 
+function splitTextRanges(text: string, separator: RegExp, offset = 0) {
+  return text.split(separator).map((part) => {
+    const start = offset;
+    offset += part.length;
+    return { part, start, end: offset };
+  });
+}
+
 function RichText({
   text,
   mentions = [],
@@ -481,15 +489,13 @@ function RichText({
   mentions?: ChatMention[];
 }) {
   const references = inlineMentionRanges(text, mentions);
-  let offset = 0;
   const markup = references
-    .map(({ start, end }) => {
-      const prefix = text.slice(offset, start);
-      offset = end;
+    .map(({ start, end }, index) => {
+      const prefix = text.slice(index ? references[index - 1].end : 0, start);
       // A name can contain Markdown delimiters. Keep token offsets while parsing.
       return prefix + '\uFFFC'.repeat(end - start);
     })
-    .join('') + text.slice(offset);
+    .join('') + text.slice(references.at(-1)?.end ?? 0);
   function renderRange(start: number, end: number) {
     const parts = [];
     for (const mention of references) {
@@ -502,14 +508,11 @@ function RichText({
     }
     return parts.length ? [...parts, text.slice(start, end)] : text.slice(start, end);
   }
-  offset = 0;
   return (
     <div className="message-text">
-      {markup.split(/(```[\s\S]*?```)/g).map((part, i) => {
-        const start = offset;
-        offset += part.length;
+      {splitTextRanges(markup, /(```[\s\S]*?```)/g).map(({ part, start, end }, i) => {
         if (part.startsWith('```')) {
-          const codeEnd = offset - 3;
+          const codeEnd = end - 3;
           const codeStart = Math.min(
             codeEnd,
             start + (part.match(/^```[^\n]*\n?/)?.[0].length ?? 3),
@@ -517,26 +520,22 @@ function RichText({
           return (
             <div className="code-block" key={i}>
               <div>
-                <span>{text.slice(start + 3, offset).split('\n')[0] || 'code'}</span>
+                <span>{text.slice(start + 3, end).split('\n')[0] || 'code'}</span>
                 <CopyButton value={text.slice(codeStart, codeEnd)} />
               </div>
               <pre><code>{renderRange(codeStart, codeEnd)}</code></pre>
             </div>
           );
         }
-        let inline = start;
         return (
           <span key={i}>
-            {part
-              .split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g)
-              .map((segment, index) => {
-                const start = inline;
-                inline += segment.length;
+            {splitTextRanges(part, /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g, start)
+              .map(({ part: segment, start, end }, index) => {
                 if (segment.startsWith('`'))
-                  return <code key={index}>{renderRange(start + 1, inline - 1)}</code>;
+                  return <code key={index}>{renderRange(start + 1, end - 1)}</code>;
                 if (segment.startsWith('**'))
-                  return <strong key={index}>{renderRange(start + 2, inline - 2)}</strong>;
-                return renderRange(start, inline);
+                  return <strong key={index}>{renderRange(start + 2, end - 2)}</strong>;
+                return renderRange(start, end);
               })}
           </span>
         );
@@ -559,6 +558,11 @@ function ApprovalCard({
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const ssh = a.kind === 'ssh' ? a.params.sshOperation : undefined;
+  const command = ssh?.action === 'exec' ? ssh.command : a.params.command;
+  const title = ssh?.action === 'exec'
+    ? `Выполнить команду на сервере «${ssh.machine}»?`
+    : ssh ? `${sshActions[ssh.action]} «${ssh.service}»?`
+    : a.kind === 'input' ? 'Агенту нужен ваш ответ' : 'Запрос разрешения';
   async function answer(decision?: string) {
     setBusy(true);
     try {
@@ -578,12 +582,10 @@ function ApprovalCard({
     <div className="approval-card">
       <div className="approval-title">
         <ShieldCheck size={19} />
-        <strong>
-          {ssh ? `${sshActions[ssh.action]} «${ssh.service}»?` : a.kind === 'input' ? 'Агенту нужен ваш ответ' : 'Запрос разрешения'}
-        </strong>
+        <strong>{title}</strong>
         <span>Ожидает вас</span>
       </div>
-      {ssh && <p>SSH · {ssh.machine} · <code>{ssh.address}</code> · <code>{ssh.source}</code></p>}
+      {ssh && <p>SSH · <code>{ssh.address}</code>{ssh.action !== 'exec' && <> · {ssh.machine} · <code>{ssh.source}</code></>}</p>}
       {a.params.reason && <p>{a.params.reason}</p>}
       {a.params.networkApprovalContext && (
         <p>
@@ -595,16 +597,16 @@ function ApprovalCard({
         </p>
       )}
       {!!(
-        a.params.command ||
+        command ||
         a.params.grantRoot ||
         a.params.toolCall ||
         a.params.changes
       ) && (
         <pre>
-          {a.params.command
-            ? Array.isArray(a.params.command)
-              ? a.params.command.join(' ')
-              : a.params.command
+          {command
+            ? Array.isArray(command)
+              ? command.join(' ')
+              : command
             : a.params.grantRoot ||
               JSON.stringify(a.params.toolCall || a.params.changes, null, 2)}
         </pre>
@@ -848,6 +850,8 @@ export function AgentChat({
   const pinnedTarget = pinned?.kind === 'machine'
     ? machines.find((m) => m.id === pinned.id)
     : hub.data.services.find((s) => s.id === pinned?.id);
+  const sshTargets = mentions.some(({ kind }) => kind !== 'project') ? []
+    : currentDetail?.sshTargets ?? (pinned ? [{ ...pinned, name: pinnedTarget?.name, unavailable: !pinnedTarget }] : []);
   const commandUnavailable = !!command && !serviceChatAvailable;
   const commandMenuOpen =
     composerFocused &&
@@ -955,6 +959,18 @@ export function AgentChat({
       setExecutionError((reason as Error).message);
     } finally {
       setChangingExecution(false);
+    }
+  }
+  async function clearSshTargets() {
+    if (!session || chatBusy) return;
+    setChangingMode(true);
+    try {
+      await hub.mutate(`/sessions/${session.id}`, { clearSshTargets: true }, 'PATCH');
+      await reload();
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setChangingMode(false);
     }
   }
   async function send(confirmNativeHandoff = false) {
@@ -1446,14 +1462,21 @@ export function AgentChat({
                   }
                 }}
               />
-              {!session.archived && (autoApprove || harnessEnabled || drafting || customizeService || pinned) && (
+              {!session.archived && (autoApprove || harnessEnabled || drafting || customizeService || sshTargets.length > 0) && (
                 <div className="composer-context" aria-label="Режимы чата">
                   {autoApprove && <span className="risk"><ShieldAlert size={13} />Автоаппрув включён</span>}
                   {harnessEnabled && <span>Harness²</span>}
                   {drafting && <span>Оформление сервисов</span>}
                   {customizeService && <span>{customizeService.name}</span>}
-                  {pinned && !mentions.some(({ kind }) => kind !== 'project') && (
-                    <span className="chat-ssh-target"><Terminal size={13} />{pinnedTarget ? `SSH · ${pinnedTarget.name}` : 'Цель SSH недоступна'}</span>
+                  {sshTargets.map((target) => (
+                    <span key={`${target.kind}:${target.id}`} className="chat-ssh-target">
+                      <Terminal size={13} />SSH · {target.name || 'Цель'}{target.unavailable && ' · выберите заново'}
+                    </span>
+                  ))}
+                  {sshTargets.length > 0 && currentDetail?.sshTargets && (
+                    <button type="button" className="text-button" disabled={chatBusy} onClick={() => void clearSshTargets()}>
+                      Сбросить цели SSH
+                    </button>
                   )}
                 </div>
               )}

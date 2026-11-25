@@ -364,16 +364,43 @@ test('native CLI and desktop chats import once, encrypt history, synchronize and
     f.store.list('settings').find((x) => x.id === s.id).secret,
     undefined,
   );
-  f.items.push({
-    item: {
-      id: 'external-2',
-      type: 'agentMessage',
-      text: 'More work from desktop',
+  f.items.push(
+    {
+      item: {
+        id: 'remote-command',
+        type: 'mcpToolCall',
+        server: 'mayplane_ssh',
+        tool: 'server_exec',
+        arguments: { target: 'machine:abc', command: 'hostname' },
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                exitCode: 0,
+                output: 'example-server',
+                truncated: false,
+              }),
+            },
+          ],
+        },
+      },
     },
-  });
+    {
+      item: {
+        id: 'external-2',
+        type: 'agentMessage',
+        text: 'More work from desktop',
+      },
+    },
+  );
   await f.request(`/sessions/${s.id}/sync`, 'POST', {});
   detail = await (await f.request('/sessions/' + s.id)).json();
   assert.equal(detail.messages.at(-1).content, 'More work from desktop');
+  assert.equal(
+    detail.messages.at(-2).content,
+    'SSH · machine:abc\nhostname\nКод завершения 0\nexample-server',
+  );
   assert.equal(
     (
       await f.request(`/sessions/${s.id}/message`, 'POST', {

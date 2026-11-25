@@ -209,9 +209,10 @@ export function createHub(
   const services = createServices({
     store, machine, save, accounts, openProcess, connectors, ...serviceOptions,
   });
+  const findMachine = (id) =>
+    !deletingMachines.has(id) && store.list('servers').find((m) => m.id === id);
   const chatTargets = createChatTargets({
-    findMachine: (id) =>
-      !deletingMachines.has(id) && store.list('servers').find((m) => m.id === id),
+    findMachine,
     getService: services.get,
     getProject: (id) => load(id, 'workspace'),
   });
@@ -333,12 +334,11 @@ export function createHub(
       'Ход агента завершён',
       409,
     );
-    assert(!turn.approval, 'Сначала ответьте на ожидающий запрос SSH', 409);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(120000)]);
     deadline.throwIfAborted();
     const id = randomUUID();
     const { promise, resolve } = Promise.withResolvers();
-    turn.approval = { id, resolve, signal: deadline };
+    turn.approvals.set(id, { resolve, signal: deadline });
     const cancel = () => resolve(false);
     deadline.addEventListener('abort', cancel, { once: true });
     try {
@@ -355,7 +355,7 @@ export function createHub(
       return await promise;
     } finally {
       deadline.removeEventListener('abort', cancel);
-      turn.approval = null;
+      turn.approvals.delete(id);
       if (canUpdateSession(sessionId))
         updateSession(sessionId, (s) => {
           s.secret.approvals = s.secret.approvals.filter((a) => a.id !== id);
@@ -719,7 +719,9 @@ export function createHub(
                 addMessage(
                   session.id,
                   'tool',
-                  `SSH · ${sshActions[operation.action]} ${operation.service}\n${operation.machine} · ${operation.source}\n${outcome}`,
+                  operation.action === 'exec'
+                    ? `SSH · ${operation.machine} · ${operation.address}\n${operation.command}\n${outcome}`
+                    : `SSH · ${sshActions[operation.action]} ${operation.service}\n${operation.machine} · ${operation.source}\n${outcome}`,
                 );
             },
           );
@@ -1795,6 +1797,9 @@ export function createHub(
       if (!sm[2] && method === 'GET') {
         send({
           ...publicRecord(s),
+          sshTargets: findMachine(s.machineId)?.transport === 'local'
+            ? chatTargets.restore(s).map(({ kind, id, name, unavailable }) => ({ kind, id, name, unavailable }))
+            : [],
           cwd:
             s.cwd ||
             (s.projectId ? load(s.projectId, 'workspace').path : undefined),
@@ -1972,6 +1977,7 @@ export function createHub(
               createdAt: now(),
             });
         }
+        if (body.clearSshTargets === true) s.secret.sshTargets = [];
         if (typeof body.archived === 'boolean') s.archived = body.archived;
         // Preserve settings saved through /execution while an edit was awaiting a probe.
         const latest = load(s.id, 'session');
@@ -2041,10 +2047,10 @@ export function createHub(
         const command = serviceRequest ? serviceChatCommand : undefined;
         const message = serviceRequest || body.message.trim();
         const drafting = !customization && (!!serviceRequest || !!s.serviceDrafting);
-        const { targets, mentions: rawMentions, defaultTarget, instructions } = chatTargets.prepare(
+        const { targets, mentions: rawMentions, defaultTargets, selection, instructions } = chatTargets.prepare(
           body.message,
           body.mentions,
-          s.sshTarget,
+          s,
           sessionMachine.transport === 'local',
         );
         // The chat stores the trimmed message, with an attached slash command removed.
@@ -2117,6 +2123,7 @@ export function createHub(
             if (load(s.id, 'session').status !== 'connecting') return;
             updateSession(s.id, (x) => {
               x.status = 'running';
+              if (selection) x.secret.sshTargets = selection;
             });
             runningRuntime = r;
             r.cancelled = false;
@@ -2142,15 +2149,15 @@ export function createHub(
                   command,
                 )
                 : message;
-            const input = mentions.length || defaultTarget
-              ? chatTargetsInput({ mentions, defaultTarget, instructions }, task)
+            const input = mentions.length || defaultTargets.length
+              ? chatTargetsInput({ mentions, defaultTargets, instructions }, task)
               : task;
             r.harnessTurn = s.harnessEnabled === true
               ? beginHarnessTurn(s, r.cwd, input)
               : null;
             const text = r.harnessTurn?.input ?? input;
             if (targets.size)
-              r.sshTurn = { targets, controller: new AbortController(), calls: 0 };
+              r.sshTurn = { targets, controller: new AbortController(), approvals: new Map(), calls: 0 };
             const timer = setTimeout(
               () => {
                 r.rpc.close();
@@ -2303,9 +2310,9 @@ export function createHub(
         const r = runtimes.get(s.id);
         assert(r?.rpc && !r.rpc.dead, 'Связь с агентом потеряна', 409);
         if (a.kind === 'ssh') {
-          const pending = r.sshTurn?.approval;
+          const pending = r.sshTurn?.approvals.get(a.id);
           assert(
-            pending?.id === a.id && !pending.signal.aborted && !pending.answered,
+            pending && !pending.signal.aborted && !pending.answered,
             'Запрос уже закрыт',
             409,
           );

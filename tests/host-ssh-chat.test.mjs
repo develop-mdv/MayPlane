@@ -20,6 +20,7 @@ import {
   unwrapChatTargetsInput,
 } from '../lib/chat-references.mjs';
 import { serviceHasChat } from '../lib/service-workspace.mjs';
+import { createChatTargets } from '../runner/chat-targets.mjs';
 import { createHub } from '../runner/hub.mjs';
 import { controlServiceSource } from '../runner/service-runtime.mjs';
 import { openStore } from '../runner/store.mjs';
@@ -47,6 +48,44 @@ test('inline history uses the saved position of repeated names and restores unam
   assert.deepEqual(inlineMentionRanges('dev@prod и @prod.', [mention]), [
     { ...mention, start: 11, end: 16 },
   ]);
+});
+
+test('legacy panel chats restore owner-selected machines without trusting native transcript mentions', () => {
+  const prod = { kind: 'machine', id: randomUUID(), name: 'Prod' };
+  const other = { kind: 'machine', id: randomUUID(), name: 'Other' };
+  const chat = createChatTargets({
+    findMachine: (id) => ({
+      id,
+      name: id === prod.id ? prod.name : other.name,
+      fingerprint: 'SHA256:' + 'a'.repeat(43),
+    }),
+  });
+  const session = {
+    secret: {
+      messages: [
+        { role: 'user', mentions: [prod, prod] },
+        { role: 'assistant', mentions: [other] },
+        { role: 'user', content: 'Продолжай' },
+      ],
+    },
+  };
+  const keys = (s, onHost = true) => [
+    ...chat.prepare('Ещё раз', [], s, onHost).targets.keys(),
+  ];
+  assert.deepEqual(keys(session), ['machine:' + prod.id]);
+  assert.deepEqual(keys(session, false), []);
+  assert.deepEqual(keys({ ...session, nativeSource: true }), []);
+  assert.deepEqual(
+    keys({ ...session, nativeSource: false, nativeSyncedAt: new Date().toISOString() }),
+    [],
+  );
+  assert.deepEqual(keys({ ...session, nativeSource: true, sshTarget: other }), [
+    'machine:' + other.id,
+  ]);
+  assert.deepEqual(
+    keys({ ...session, secret: { ...session.secret, sshTargets: [] } }),
+    [],
+  );
 });
 
 test('Compose control acts only on the replicas of the selected component', async () => {
@@ -111,7 +150,7 @@ function fakeAgent(calls, prompts) {
   return { input, stdout, stderr, events, emit, close() {} };
 }
 
-async function sshFixture(t, password) {
+async function sshFixture(t, password, commandResponse) {
   const key = generateKeyPairSync('rsa', {
     modulusLength: 2048,
   }).privateKey.export({ type: 'pkcs1', format: 'pem' });
@@ -143,6 +182,14 @@ async function sshFixture(t, password) {
             script += chunk.toString();
             if (!script.endsWith('\0')) return;
             scriptRequests.push(script);
+            if (commandResponse) {
+              const { stdout, stderr, exitCode } = commandResponse(script);
+              if (stdout) channel.write(stdout);
+              if (stderr) channel.stderr.write(stderr);
+              channel.exit(exitCode);
+              channel.end();
+              return;
+            }
             if (script.includes("'journalctl'")) {
               channel.write(
                 `2025-01-01T12:00:00.000000+00:00 Application log ${password}\n`,
@@ -176,7 +223,12 @@ async function sshFixture(t, password) {
   };
 }
 
-function chatFixture(t, ssh, password) {
+function chatFixture(
+  t,
+  ssh,
+  password,
+  { otherSsh = ssh, withService = true } = {},
+) {
   const cwd = mkdtempSync(join(tmpdir(), 'mayplane-host-ssh-'));
   const store = openStore(cwd, randomBytes(32));
   const local = randomUUID(),
@@ -197,19 +249,20 @@ function chatFixture(t, ssh, password) {
     },
     {},
   );
-  for (const [id, name] of [
-    [remote, 'Prod'],
-    [unrelated, 'Other'],
+  for (const [id, name, endpoint] of [
+    [remote, 'Prod', ssh],
+    [unrelated, 'Other', otherSsh],
   ])
     store.save(
       'servers',
       {
         id,
         name,
-        host: ssh.host,
-        port: ssh.port,
-        fingerprint: ssh.fingerprint,
+        host: endpoint.host,
+        port: endpoint.port,
+        fingerprint: endpoint.fingerprint,
         username: 'owner',
+        checkedAt: new Date().toISOString(),
       },
       { password },
     );
@@ -232,7 +285,7 @@ function chatFixture(t, ssh, password) {
     name: 'Веб сервис',
     source: { type: 'systemd', unit: 'worker.service' },
   };
-  store.save('settings', card, {});
+  if (withService) store.save('settings', card, {});
   const hub = createHub(new EventEmitter(), store, {
     resolveHome: async () => cwd,
     openProcess: async (machine, options) => {
@@ -379,6 +432,15 @@ test(
     );
 
     const target = `service:${f.service}`;
+    assert.equal(
+      (
+        await f.tool(connection, 'server_exec', {
+          target,
+          command: 'hostname',
+        })
+      ).isError,
+      true,
+    );
     const wrongTarget = await f.tool(connection, 'server_status', {
       target: `machine:${f.unrelated}`,
     });
@@ -440,6 +502,185 @@ test(
     assert.equal(changed().length, 1);
     assert.deepEqual((await f.request(path)).approvals, []);
     assert.equal((await f.mcp(connection, 'tools/list', {})).status, 401);
+  },
+);
+
+test(
+  'a host chat runs an approved command on each selected SSH server across turns',
+  { timeout: 20000 },
+  async (t) => {
+    const password = 'fixture-password';
+    const command = "ss -lntup | grep -E ':(443|4443)\\b'";
+    const first = await sshFixture(t, password, () => ({
+      stdout:
+        'listening :443\n'.padEnd(32766, 'a') + password + 'a'.repeat(8000),
+      exitCode: 0,
+    }));
+    const second = await sshFixture(t, password, () => ({
+      stderr: 'diagnostic: ' + password + '\n',
+      exitCode: 1,
+    }));
+    const f = chatFixture(t, first, password, {
+      otherSsh: second,
+      withService: false,
+    });
+    const { id } = await f.request('/sessions', 'POST', {
+      machineId: f.local,
+      provider: 'codex',
+    });
+    const path = '/sessions/' + id;
+    await f.request(path + '/execution', 'PATCH', {
+      autoApprove: true,
+      confirmAutoApprove: true,
+    });
+    const prod = { kind: 'machine', id: f.remote, start: 0, end: 5 };
+    const other = { kind: 'machine', id: f.unrelated, start: 6, end: 12 };
+    const prodKey = 'machine:' + prod.id,
+      otherKey = 'machine:' + other.id;
+    await f.request(path + '/message', 'POST', {
+      message: '@Prod @Other проверь порты',
+      mentions: [prod, other],
+    });
+    await f.waitFor(() => f.prompts.length === 1);
+    const finish = async () => {
+      f.launches.at(-1).process.emit({
+        method: 'turn/completed',
+        params: {
+          threadId: 'native',
+          turn: { id: 'turn', status: 'completed' },
+        },
+      });
+      await f.waitFor(async () => (await f.request(path)).status === 'idle');
+    };
+    await finish();
+    assert.deepEqual(
+      (await f.request(path)).sshTargets.map(({ id }) => id),
+      [prod.id, other.id],
+    );
+
+    await f.request(path + '/message', 'POST', {
+      message: 'Выполни эту команду на этих серверах',
+    });
+    const prompt = await f.waitFor(() => f.prompts[1]);
+    assert.match(prompt, /server_exec/);
+    assert(prompt.includes(prodKey) && prompt.includes(otherKey));
+    assert.equal(unwrapChatTargetsInput(prompt).mentions, undefined);
+    const connection = f.launches[0].options.hostMcp;
+    const execute = (target, script = command) =>
+      f.tool(connection, 'server_exec', { target, command: script });
+    const definition = (
+      await (await f.mcp(connection, 'tools/list', {})).json()
+    ).result.tools.find(({ name }) => name === 'server_exec');
+    assert.deepEqual(definition.inputSchema.required, ['target', 'command']);
+    assert.equal(definition.annotations.readOnlyHint, false);
+    assert.equal(definition.annotations.destructiveHint, true);
+    assert.equal((await execute('machine:' + f.local)).isError, true);
+    for (const invalid of ['', 'a\0b', 'a\u202Eb', 'x'.repeat(8193)])
+      assert.equal((await execute(prodKey, invalid)).isError, true);
+    assert.deepEqual((await f.request(path)).approvals, []);
+
+    const prodCall = execute(prodKey);
+    const otherCall = execute(otherKey);
+    const approvals = await f.waitFor(async () => {
+      const { approvals } = await f.request(path);
+      return approvals.length === 2 && approvals;
+    });
+    const answer = (id, decision) =>
+      f.request(path + '/approval', 'POST', { id, decision });
+    const forMachine = (name) =>
+      approvals.find((entry) => entry.params.sshOperation.machine === name);
+    for (const [name, endpoint] of [
+      ['Prod', first],
+      ['Other', second],
+    ]) {
+      assert.deepEqual(forMachine(name).params.sshOperation, {
+        action: 'exec',
+        command,
+        machine: name,
+        address: 'owner@127.0.0.1:' + endpoint.port,
+      });
+      assert.equal(endpoint.authentications, 0);
+    }
+    await answer(forMachine('Prod').id, 'decline');
+    assert.equal((await prodCall).isError, true);
+    assert.equal((await f.request(path)).status, 'approval');
+    await answer(forMachine('Other').id, 'accept');
+    const failed = await otherCall;
+    assert.equal(failed.isError, true);
+    assert.deepEqual(JSON.parse(failed.content[0].text), {
+      target: otherKey,
+      exitCode: 1,
+      output: 'diagnostic: [REDACTED]\n',
+      truncated: false,
+    });
+    assert.deepEqual(second.scripts, [command + '\n\0']);
+    assert.equal(first.authentications, 0);
+    await assert.rejects(answer(forMachine('Other').id, 'accept'), {
+      status: 409,
+    });
+
+    const accepted = execute(prodKey);
+    const approval = await f.waitFor(
+      async () => (await f.request(path)).approvals[0],
+    );
+    await answer(approval.id, 'accept');
+    const successful = await accepted;
+    assert.equal(successful.isError, undefined);
+    const result = JSON.parse(successful.content[0].text);
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.truncated, true);
+    assert(
+      result.output.startsWith('listening :443\n') &&
+        result.output.length < 40000,
+    );
+    assert(!result.output.includes(password.slice(0, 2)));
+    assert.deepEqual(first.scripts, [command + '\n\0']);
+    const history = (await f.request(path)).messages.filter(
+      (message) => message.role === 'tool',
+    );
+    assert(
+      history.some(
+        ({ content }) =>
+          content.includes(command) &&
+          content.includes('diagnostic: [REDACTED]'),
+      ),
+    );
+    assert(!JSON.stringify(history).includes(password));
+    await finish();
+
+    await f.request(path + '/message', 'POST', {
+      message: '@Prod проверь снова',
+      mentions: [prod],
+    });
+    await f.waitFor(() => f.prompts.length === 3);
+    assert.equal((await execute(otherKey)).isError, true);
+    const stale = execute(prodKey);
+    const pending = await f.waitFor(
+      async () => (await f.request(path)).approvals[0],
+    );
+    const server = f.store.get('servers', prod.id);
+    f.store.save('servers', { ...server, port: second.port });
+    await answer(pending.id, 'accept');
+    assert.equal((await stale).isError, true);
+    assert.equal(first.scripts.length, 1);
+    assert.equal(second.scripts.length, 1);
+    await finish();
+    const saved = (await f.request(path)).sshTargets;
+    assert.equal(saved.length, 1);
+    assert(saved[0].unavailable);
+    await f.request(path, 'PATCH', { clearSshTargets: true });
+    assert.deepEqual((await f.request(path)).sshTargets, []);
+    await f.request(path + '/message', 'POST', { message: 'Продолжай' });
+    assert.equal(await f.waitFor(() => f.prompts[3]), 'Продолжай');
+    assert.equal(
+      (
+        await f.tool(f.launches.at(-1).options.hostMcp, 'server_exec', {
+          target: prodKey,
+          command,
+        })
+      ).isError,
+      true,
+    );
   },
 );
 
