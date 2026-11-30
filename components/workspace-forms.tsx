@@ -4,6 +4,7 @@ import { OwnerSettings } from './panel-auth';
 import { useState } from 'react';
 import {
   ArrowUpRight,
+  Bell,
   Fingerprint,
   KeyRound,
   LockKeyhole,
@@ -18,6 +19,8 @@ import type { Workspace } from '@/lib/use-workspace';
 import { ErrorText, Field, Modal, Submit } from './hub-ui';
 import { AccountsSettings } from './agent-accounts';
 import { PathField } from './path-picker';
+import { ReplySettings } from './reply-notifications';
+import type { ReplyNotifications } from '@/hooks/use-reply-notifications';
 
 export function NewProject({
   hub,
@@ -133,7 +136,7 @@ export function NewProject({
     </Modal>
   );
 }
-export type SettingsSection = 'accounts' | 'access' | 'security';
+export type SettingsSection = 'accounts' | 'access' | 'security' | 'notifications';
 const settingsSections = [
   {
     id: 'accounts',
@@ -141,6 +144,7 @@ const settingsSections = [
     short: 'Аккаунты',
     icon: UsersRound,
   },
+  { id: 'notifications', label: 'Уведомления', short: 'Уведомления', icon: Bell },
   { id: 'access', label: 'Доступ к панели', short: 'Доступ', icon: KeyRound },
   {
     id: 'security',
@@ -176,11 +180,13 @@ const securityNotes = [
 export function SettingsPanel({
   ws,
   hub,
+  notifications,
   section,
   onSection,
 }: {
   ws: Workspace;
   hub: Hub;
+  notifications: ReplyNotifications;
   section: SettingsSection;
   onSection: (value: SettingsSection) => void;
 }) {
@@ -211,6 +217,9 @@ export function SettingsPanel({
           </TabsContent>
           <TabsContent value="access">
             <OwnerSettings />
+          </TabsContent>
+          <TabsContent value="notifications">
+            <ReplySettings notifications={notifications} />
           </TabsContent>
           <TabsContent value="security">
             <section className="settings-section">

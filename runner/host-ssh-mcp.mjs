@@ -23,6 +23,9 @@ export function createHostSshMcp(tools) {
   const server = createServer(
     { maxHeaderSize: 8192, headersTimeout: 5000, requestTimeout: 10000 },
     (req, res) => {
+      // Model turns can outlast an idle socket. Each authenticated POST is
+      // independent, so a later command can always use a fresh connection.
+      res.setHeader('Connection', 'close');
       void serve(req, res).catch(() => {
         if (!res.destroyed && !res.headersSent) res.writeHead(400).end();
       });

@@ -579,7 +579,7 @@ function ApprovalCard({
     }
   }
   return (
-    <div className="approval-card">
+    <div className="approval-card" data-approval-version={a.version} tabIndex={-1}>
       <div className="approval-title">
         <ShieldCheck size={19} />
         <strong>{title}</strong>
@@ -696,6 +696,8 @@ export function AgentChat({
   machine,
   machines,
   initialCustomizeServiceId,
+  noticeTarget,
+  onReadingLatest,
   hub,
   onNewProject,
   onNewSession,
@@ -709,6 +711,8 @@ export function AgentChat({
   machine?: Server;
   machines: Server[];
   initialCustomizeServiceId?: string;
+  noticeTarget?: { request?: number } | null;
+  onReadingLatest: (atEnd: boolean) => void;
   hub: Hub;
   onNewProject: () => void;
   onNewSession: () => void;
@@ -749,6 +753,7 @@ export function AgentChat({
     follow = useRef(true),
     composer = useRef<ChatEditorHandle>(null);
   const mounted = useRef(false);
+  const handledTarget = useRef<typeof noticeTarget>(null);
   const { text: draft, mentions } = composition;
   function rememberDraft(text: string, references: DraftMention[] = []) {
     const next = { text, mentions: references };
@@ -804,6 +809,21 @@ export function AgentChat({
     if (follow.current)
       bottom.current?.scrollIntoView({ behavior: 'instant', block: 'end' });
   }, [detail]);
+  useEffect(() => {
+    if (!noticeTarget || handledTarget.current === noticeTarget || !detail) return;
+    const requested = noticeTarget.request;
+    const card = requested && scroller.current?.querySelector<HTMLElement>(`[data-approval-version="${requested}"]`);
+    if (requested && !card && session?.pendingRequest?.version === requested) return;
+    handledTarget.current = noticeTarget;
+    if (card) {
+      follow.current = false;
+      card.focus({ preventScroll: true });
+      card.scrollIntoView({ block: 'start', behavior: 'instant' });
+    } else {
+      follow.current = true;
+      bottom.current?.scrollIntoView({ block: 'end', behavior: 'instant' });
+    }
+  }, [noticeTarget, detail, session?.pendingRequest?.version]);
   useEffect(() => {
     if (!sessionId) return;
     let choices = chatCustomization.get(api);
@@ -1149,9 +1169,11 @@ export function AgentChat({
         ref={scroller}
         onScroll={() => {
           const el = scroller.current;
-          if (el)
+          if (el) {
             follow.current =
               el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+            onReadingLatest(follow.current);
+          }
         }}
       >
         {session && !currentDetail && !detailError ? (

@@ -6,6 +6,8 @@ import {
   isClaudeSubscription,
 } from '../lib/claude-runtime.mjs';
 import { AgentRpc } from './agent-rpc.mjs';
+import { notificationPreview, pendingChatRequest } from './chat-notifications.mjs';
+import { createNotificationPush } from './notification-push.mjs';
 import { automaticApproval } from './agent-approvals.mjs';
 import {
   chatTargetsInput,
@@ -14,8 +16,16 @@ import {
   visibleChatMentions,
 } from '../lib/chat-references.mjs';
 import { chatReference, createChatTargets } from './chat-targets.mjs';
-import { createHostSshMcp, hostSshAcpServer } from './host-ssh-mcp.mjs';
-import { createHostSshTools, hostSshTools } from './host-ssh-tools.mjs';
+import {
+  createHostSshMcp,
+  hostSshAcpServer,
+  hostSshMcpName,
+} from './host-ssh-mcp.mjs';
+import {
+  createHostSshTools,
+  hostSshTools,
+  isSshToolApproval,
+} from './host-ssh-tools.mjs';
 import { unwrapHarnessInput, harnessReport } from '../lib/chat-harness.mjs';
 import {
   beginHarnessTurn,
@@ -96,12 +106,14 @@ export function createHub(
     accountOptions = {},
     publicUrl = '',
     serviceOptions = {},
+    notificationOptions,
   } = {},
 ) {
   const connectors = attachConnectors(server, store);
   const inspect = createWorkspaceInspector(connectors);
   const connectorUrl = publicUrl ? connectorEndpoint(publicUrl) : null;
   const nativeSessions = createNativeSessions({ openProcess, connectors });
+  const push = createNotificationPush(store, notificationOptions);
   const nativeChanges = new Set();
   const deletingSessions = new Set(),
     deletingProjects = new Set(),
@@ -149,15 +161,16 @@ export function createHub(
     store
       .list('settings')
       .filter((x) => x.recordType === kind)
-      .map((x) =>
-        kind === 'session'
-          ? {
-              ...x,
-              title:
-                store.get('settings', x.id).secret.title || x.title || 'Диалог',
-            }
-          : x,
-      );
+      .map((x) => {
+        if (kind !== 'session') return x;
+        const session = store.get('settings', x.id);
+        const pending = pendingChatRequest(session, false);
+        return {
+          ...x,
+          title: session.secret.title || x.title || 'Диалог',
+          pendingRequest: pending,
+        };
+      });
   const save = (record) => {
     if (['session', 'workspace', 'service'].includes(record.recordType)) {
       assert(
@@ -274,9 +287,20 @@ export function createHub(
   }
   function updateSession(id, update) {
     const session = load(id, 'session');
+    const previousReply = session.replyVersion;
+    const previousApproval = session.secret.approvalVersion;
     update(session);
     session.updatedAt = now();
     save(session);
+    if (!session.archived && (previousReply !== session.replyVersion ||
+        previousApproval !== session.secret.approvalVersion)) {
+      const event = previousReply !== session.replyVersion
+        ? { version: session.replyVersion, kind: 'reply', preview: session.secret.replyPreview }
+        : pendingChatRequest(session);
+      if (event) void push.publish({
+        ...event, id, chat: notificationPreview(session.title, 72), provider: session.provider,
+      }).catch(() => {});
+    }
     return session;
   }
   function addMessage(
@@ -327,6 +351,13 @@ export function createHub(
     const session = store.get('settings', id);
     return !!session && !deletingMachines.has(session.machineId) && !deletingProjects.has(session.projectId);
   }
+  function requestApproval(session, approval) {
+    if (session.secret.approvals.some((item) => item.id === approval.id)) return;
+    session.status = 'approval';
+    const version = (session.secret.approvalVersion || 0) + 1;
+    session.secret.approvalVersion = version;
+    session.secret.approvals.push({ ...approval, version });
+  }
   async function approveSsh(runtime, turn, operation, signal) {
     const sessionId = runtime.sessionId;
     assert(
@@ -343,8 +374,7 @@ export function createHub(
     deadline.addEventListener('abort', cancel, { once: true });
     try {
       updateSession(sessionId, (s) => {
-        s.status = 'approval';
-        s.secret.approvals.push({
+        requestApproval(s, {
           id,
           kind: 'ssh',
           method: 'mayplane/ssh',
@@ -396,12 +426,29 @@ export function createHub(
     const turn = serviceTurnFor(runtime, params);
     const harness = currentTurnEvent(runtime, params) ? runtime.harnessTurn : null;
     const itemId = id || runtime.messageId || randomUUID();
+    if (
+      text && runtime.turnTimer && runtime.changeTurn &&
+      currentTurnEvent(runtime, params) && !params.update?._meta?.['opencode/child-session']
+    )
+      runtime.changeTurn.replyMessages.add(itemId);
     if (turn && text) turn.messages.add(itemId);
     if (harness && text) harness.messages.add(itemId);
     addMessage(runtime.sessionId, 'assistant', text, itemId, append, {
       ...(turn?.customization ? { serviceCustomizationOutput: true } : turn ? { serviceOutput: true } : {}),
       ...(harness ? { harnessOutput: true } : {}),
     });
+  }
+  function markCompletedReply(session, turn) {
+    if (!turn) return;
+    const { messages } = session.secret;
+    const answer = messages.findLast(
+      (message) => turn.replyMessages.has(message.id) && message.content.trim(),
+    );
+    if (!answer) return;
+    const prompt = messages.find((message) => message.id === turn.id);
+    session.secret.replyPreview = notificationPreview(answer.content) ||
+      notificationPreview(prompt?.content);
+    session.replyVersion = (session.replyVersion || 0) + 1;
   }
   function closeHarnessTurn(runtime, session, complete = false) {
     if (!runtime?.harnessTurn) return;
@@ -475,6 +522,25 @@ export function createHub(
     }
     if (id !== undefined) {
       if (runtime.cancelled || runtime.finishingTurn) return runtime.rpc.reject(id);
+      if (
+        runtime.provider === 'codex' &&
+        method === 'mcpServer/elicitation/request' &&
+        runtime.sshMcp &&
+        p.serverName === hostSshMcpName
+      ) {
+        // Codex asks before sending tools/call. Let it reach the broker's
+        // one-shot owner dialog for the exact command or service operation.
+        const turn = runtime.sshTurn;
+        const allowed =
+          turn && !turn.controller.signal.aborted &&
+          p.threadId === runtime.nativeId &&
+          p.turnId && p.turnId === runtime.turnId &&
+          isSshToolApproval(p, turn.targets);
+        return runtime.rpc.respond(
+          id,
+          allowed ? { action: 'accept', content: {} } : { action: 'decline' },
+        );
+      }
       const approval = runtime.provider === 'codex'
         ? ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)
         : method === 'session/request_permission';
@@ -502,8 +568,7 @@ export function createHub(
         }
       }
       updateSession(sid, (s) => {
-        s.status = 'approval';
-        s.secret.approvals.push({
+        requestApproval(s, {
           id: String(id),
           rpcId: id,
           method,
@@ -580,6 +645,7 @@ export function createHub(
               : undefined,
           );
           s.status = outcome === 'completed' ? 'idle' : outcome === 'interrupted' ? 'interrupted' : 'error';
+          if (s.status === 'idle') markCompletedReply(s, turn);
           s.secret.approvals = [];
           if (authorizationError(p.turn?.error?.message)) s.authError = signInHelp;
         });
@@ -594,6 +660,7 @@ export function createHub(
         s.secret.approvals = s.secret.approvals.filter(
           (a) => a.id !== String(p.requestId),
         );
+        if (s.status === 'approval' && !s.secret.approvals.length) s.status = 'running';
       });
     if (method === 'error' && !p.willRetry)
       addMessage(sid, 'system', p.error?.message || 'Ошибка агента');
@@ -966,6 +1033,7 @@ export function createHub(
       projects: records('workspace'),
       services: services.list(),
       capabilities: {
+        replyPush: true,
         serviceChat: true,
         chatExecution: true,
         serviceWorkspace: true,
@@ -1356,8 +1424,21 @@ export function createHub(
       if (plan.kind === 'machine') deletingMachines.delete(plan.id);
     }
   }
-  async function handle(path, method, body, send) {
+  async function handle(path, method, body, send, ownerId) {
     if (!path.startsWith('/api/hub')) return false;
+    if (path === '/api/hub/notifications/push') {
+      push.handle(method, body, ownerId, send);
+      return true;
+    }
+    const preview = path.match(/^\/api\/hub\/sessions\/([a-f0-9-]+)\/notice-preview$/);
+    if (preview && method === 'GET') {
+      const session = load(preview[1], 'session');
+      send({
+        reply: { version: session.replyVersion, preview: session.secret.replyPreview },
+        request: pendingChatRequest(session),
+      });
+      return true;
+    }
     const browse = path.match(/^\/api\/hub\/machines\/([a-f0-9-]+)\/files\/(browse|roots)$/);
     if (browse && method === 'POST') {
       send(await inspect(machine(browse[1]), browse[2], body));
@@ -2129,7 +2210,13 @@ export function createHub(
             r.cancelled = false;
             messageId = randomUUID();
             r.messageId = messageId;
-            const changeTurn = { id: userMessageId, at: now(), cwd: r.cwd, pending: new Map() };
+            const changeTurn = {
+              id: userMessageId,
+              at: now(),
+              cwd: r.cwd,
+              pending: new Map(),
+              replyMessages: new Set(),
+            };
             r.changeTurn = changeTurn;
             changeTurn.baseline = await inspect(sessionMachine, 'snapshot', { root: r.cwd }).catch(() => null);
             if (r.cancelled || r.rpc.dead || r.changeTurn !== changeTurn || !canUpdateSession(s.id)) return;
@@ -2229,6 +2316,7 @@ export function createHub(
                       result.stopReason === 'cancelled'
                         ? 'interrupted'
                         : 'idle';
+                  if (x.status === 'idle') markCompletedReply(x, changeTurn);
                   x.secret.approvals = [];
                 });
             }
@@ -2638,6 +2726,7 @@ export function createHub(
       nativeSessions.close();
       if (closed) return;
       closed = true;
+      push.close();
       sshMcp.close();
       services.close();
       modelCatalog.close();

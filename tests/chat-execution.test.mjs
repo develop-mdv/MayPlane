@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import webPush from 'web-push';
 import { unwrapHarnessInput } from '../lib/chat-harness.mjs';
 import { visibleServiceChatInput } from '../lib/service-chat.mjs';
 import { createHub } from '../runner/hub.mjs';
@@ -50,7 +51,7 @@ function agent(operation) {
   return { input, stdout, stderr, events, calls, emit, reply, close() {} };
 }
 
-async function fixture(t, provider) {
+async function fixture(t, provider, notificationOptions) {
   const dir = mkdtempSync(join(tmpdir(), 'mayplane-chat-execution-'));
   const store = openStore(dir, randomBytes(32));
   const machineId = randomUUID(),
@@ -62,6 +63,7 @@ async function fixture(t, provider) {
     {},
   );
   const hub = createHub(server, store, {
+    notificationOptions,
     resolveHome: async () => dir,
     openProcess: async (_, { operation }) => {
       const p = agent(operation);
@@ -74,11 +76,17 @@ async function fixture(t, provider) {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  async function request(path, method = 'GET', body = {}) {
+  async function request(path, method = 'GET', body = {}, owner) {
     let response;
-    await hub.handle('/api/hub' + path, method, body, (data, status = 200) => {
-      response = { data, status };
-    });
+    await hub.handle(
+      '/api/hub' + path,
+      method,
+      body,
+      (data, status = 200) => {
+        response = { data, status };
+      },
+      owner,
+    );
     return response;
   }
   const { data: session } = await request('/sessions', 'POST', {
@@ -115,7 +123,65 @@ function permission(id, codex, allow = true) {
 test('chat modes work with Codex, OpenCode and Claude and revoke auto approval during a turn', async (t) => {
   for (const provider of ['codex', 'opencode', 'claude'])
     await t.test(provider, async (t) => {
-      const { request, session, processes, store } = await fixture(t, provider);
+      const notifications = [];
+      let ownerActive = true;
+      const { request, session, processes, store } = await fixture(
+        t,
+        provider,
+        {
+          ownerActive: (id) => id === 'owner' && ownerActive,
+          sendNotification: async (subscription, payload, options) => {
+            const encrypted = webPush.generateRequestDetails(
+              subscription,
+              payload,
+              options,
+            );
+            notifications.push({ notice: JSON.parse(payload), encrypted });
+          },
+        },
+      );
+      const route = '/notifications/push';
+      const receiver = createECDH('prime256v1');
+      const subscription = {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/fake',
+        keys: {
+          p256dh: receiver.generateKeys().toString('base64url'),
+          auth: randomBytes(16).toString('base64url'),
+        },
+      };
+      await assert.rejects(request(route), { status: 401 });
+      await assert.rejects(
+        request(
+          route,
+          'POST',
+          {
+            subscription: {
+              ...subscription,
+              endpoint: 'https://fcm.googleapis.com.localhost/test',
+            },
+          },
+          'owner',
+        ),
+        { status: 400 },
+      );
+      const {
+        data: { publicKey },
+      } = await request(route, 'GET', {}, 'owner');
+      assert.equal(Buffer.from(publicKey, 'base64url').length, 65);
+      await request(route, 'POST', { subscription }, 'owner');
+      await request(
+        route,
+        'POST',
+        {
+          subscription: {
+            ...subscription,
+            endpoint: subscription.endpoint + '-private',
+          },
+          previews: false,
+          sound: false,
+        },
+        'owner',
+      );
       const url = `/sessions/${session.id}`;
       const patch = (value) => request(url + '/execution', 'PATCH', value);
       const read = async () => (await request(url)).data;
@@ -225,7 +291,27 @@ test('chat modes work with Codex, OpenCode and Claude and revoke auto approval d
           : { outcome: { outcome: 'selected', optionId: 'once' } },
       );
       assert.deepEqual((await read()).approvals, []);
+      assert.equal(
+        (await request('')).data.sessions[0].pendingRequest,
+        undefined,
+      );
+      assert.equal(notifications.length, 0);
       process.emit(permission('no-once', codex, false));
+      const summary = async () => (await request('')).data.sessions[0];
+      const previews = async () =>
+        (await request(url + '/notice-preview')).data;
+      const firstRequest = (await summary()).pendingRequest;
+      assert.equal(firstRequest.version, 1);
+      assert.equal(firstRequest.kind, 'approval');
+      assert.equal(firstRequest.preview, undefined);
+      const approvalPreview = (await previews()).request.preview;
+      assert.match(approvalPreview, /Агент просит разрешить/);
+      assert.equal(notifications[0].notice.preview, approvalPreview);
+      assert.equal(notifications[1].notice.preview, undefined);
+      assert.equal(notifications[1].notice.sound, false);
+      process.emit(permission('no-once', codex, false));
+      assert.equal((await read()).approvals.length, 1);
+      assert.equal(notifications.length, 2);
       if (codex)
         process.emit({
           id: 'question',
@@ -235,9 +321,22 @@ test('chat modes work with Codex, OpenCode and Claude and revoke auto approval d
           },
         });
       assert.equal((await read()).approvals.length, codex ? 2 : 1);
+      if (codex)
+        assert.deepEqual((await previews()).request, {
+          version: 2,
+          kind: 'input',
+          preview: 'Какой компонент?',
+        });
       assert.ok(
         !process.calls.some((m) => ['no-once', 'question'].includes(m.id)),
       );
+      if (codex) {
+        process.emit({
+          method: 'serverRequest/resolved',
+          params: { requestId: 'question' },
+        });
+        assert.deepEqual((await summary()).pendingRequest, firstRequest);
+      }
       await assert.rejects(patch({ harnessEnabled: false }), { status: 409 });
       assert.equal(
         (await patch({ autoApprove: false })).data.autoApprove,
@@ -276,7 +375,34 @@ test('chat modes work with Codex, OpenCode and Claude and revoke auto approval d
             },
       );
       deliver(process, 'Готово.' + report(lesson), 'first-assistant');
+      assert.equal((await read()).replyVersion, undefined);
+      assert.ok(notifications.every(({ notice }) => notice.kind !== 'reply'));
       const firstResult = await finish(process, first);
+      assert.equal(firstResult.replyVersion, 1);
+      assert.equal((await request('')).data.sessions[0].replyVersion, 1);
+      assert.equal((await summary()).replyPreview, undefined);
+      assert.deepEqual((await previews()).reply, {
+        version: 1,
+        preview: 'Готово.',
+      });
+      assert.equal(notifications.at(-2).notice.preview, 'Готово.');
+      assert.equal(
+        notifications.at(-2).encrypted.headers['Content-Encoding'],
+        'aes128gcm',
+      );
+      assert.equal(
+        notifications.at(-2).encrypted.body.includes(Buffer.from('Готово.')),
+        false,
+      );
+      assert.equal(
+        store.list('settings').find((item) => item.id === session.id)
+          .replyPreview,
+        undefined,
+      );
+      assert.equal(
+        (await request('')).data.sessions[0].pendingRequest,
+        undefined,
+      );
       assert.deepEqual(
         firstResult.messages
           .filter((m) => m.role === 'user')
@@ -312,7 +438,10 @@ test('chat modes work with Codex, OpenCode and Claude and revoke auto approval d
         'Проверил.' + report('Наблюдение без свежего подтверждения'),
         'second-assistant',
       );
-      await finish(process, second);
+      const notificationCount = notifications.length;
+      ownerActive = false;
+      assert.equal((await finish(process, second)).replyVersion, 2);
+      assert.equal(notifications.length, notificationCount);
       assert.deepEqual(
         store.get('settings', session.id).secret.harnessMemory.lessons,
         [lesson],
@@ -325,7 +454,7 @@ test('chat modes work with Codex, OpenCode and Claude and revoke auto approval d
       await request(url + '/message', 'POST', { message: 'Обычная задача' });
       const ordinary = await pending(process, 1);
       assert.equal(promptText(ordinary), 'Обычная задача');
-      await finish(process, ordinary);
+      assert.equal((await finish(process, ordinary)).replyVersion, 2);
 
       if (codex) {
         await patch({ harnessEnabled: true });

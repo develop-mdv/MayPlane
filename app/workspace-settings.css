@@ -391,6 +391,55 @@ button.workspace-select-trigger[data-popup-open] > svg {
   line-height: 1.62;
   font-size: var(--type-control);
 }
+.reply-setting {
+  align-items: center;
+}
+.reply-setting-copy {
+  flex: 1;
+  min-width: 0;
+}
+.workspace-app .reply-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-top: 3px;
+  border-radius: 4px;
+  color: var(--primary);
+  font-size: var(--type-label);
+}
+.reply-preview:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.reply-setting [role='switch'] {
+  position: relative;
+  justify-content: flex-start;
+  width: 36px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid #59655d;
+  border-radius: 20px;
+  background: #333c36;
+}
+.reply-setting [role='switch'][aria-checked='true'] {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.reply-setting [data-slot='switch-thumb'] {
+  width: 16px;
+  height: 16px;
+  background: #c0cbc4;
+  transition: translate 150ms ease;
+}
+.reply-setting [aria-checked='true'] [data-slot='switch-thumb'] {
+  background: var(--primary-foreground);
+}
+.reply-setting [role='switch']::after {
+  content: '';
+  position: absolute;
+  inset: -11px -3px;
+}
 .settings-machine-table {
   width: 100%;
   table-layout: fixed;
@@ -584,7 +633,7 @@ button.workspace-select-trigger[data-popup-open] > svg {
   }
   .settings-heading .settings-tab-list {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     width: 100%;
   }
   .settings-tab-list button[role='tab'] {
@@ -593,7 +642,7 @@ button.workspace-select-trigger[data-popup-open] > svg {
     padding-inline: 3px;
   }
   .settings-tab-list button svg {
-    display: none;
+    width: 14px;
   }
   .settings-section + .settings-section {
     margin-top: 24px;

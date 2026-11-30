@@ -125,6 +125,7 @@ export function ProjectActions({
 export function ProjectNavigation({
   projects,
   sessions,
+  unread,
   machines,
   selectedSession,
   scope,
@@ -144,6 +145,7 @@ export function ProjectNavigation({
 }: {
   projects: HubProject[];
   sessions: AgentSession[];
+  unread: Set<string>;
   machines: Server[];
   selectedSession: string | null;
   scope: string;
@@ -195,13 +197,20 @@ export function ProjectNavigation({
         <button className="tree-chat-main" onClick={() => onOpenSession(s)}>
           <i className={`session-dot ${s.status}`} />
           <span>
-            <strong>{s.title}</strong>
+            <strong className={unread.has(s.id) ? 'has-unread-reply' : undefined}>
+              {unread.has(s.id) && <span className="sr-only">Непрочитанный ответ. </span>}
+              {s.title}
+            </strong>
             <small>
               {providerNames[s.provider]} ·{' '}
               {machines.find((m) => m.id === s.machineId)?.name || 'Машина'}
+              {s.status === 'approval' && (
+                <span className="sr-only">
+                  {s.pendingRequest?.kind === 'approval' ? '. Нужно подтверждение' : '. Агент ждёт ответа'}
+                </span>
+              )}
             </small>
           </span>
-          {s.status === 'approval' && <i className="attention-dot" />}
         </button>
         <ChatActions
           session={s}

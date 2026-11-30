@@ -114,6 +114,7 @@ try {
   );
   assert.equal(page.headers.get('x-frame-options'), 'DENY');
   assert.equal((await request('/api/hub')).status, 401);
+  assert.equal((await request('/api/hub/notifications/push')).status, 401);
   const login = await request('/api/auth/login', {
     body: { username: 'smoke-owner', password: initial },
   });
@@ -121,6 +122,12 @@ try {
   const cookie = login.headers.get('set-cookie').split(';')[0],
     session = await login.json();
   assert.equal((await request('/api/hub', { cookie })).status, 200);
+  const push = await request('/api/hub/notifications/push', { cookie });
+  assert.match((await push.json()).publicKey, /^[\w-]{87}$/);
+  assert.equal(
+    (await request('/api/hub/notifications/push', { cookie, body: {} })).status,
+    403,
+  );
   assert.equal(
     (await request('/api/auth/logout', { cookie, body: {} })).status,
     403,

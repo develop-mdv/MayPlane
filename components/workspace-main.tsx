@@ -3,6 +3,7 @@ import { WorkspaceSelect } from './workspace-select';
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -11,6 +12,7 @@ import {
   Activity,
   ArrowLeft,
   ArrowUpRight,
+  Bell,
   Boxes,
   ChevronRight,
   FileDiff,
@@ -32,6 +34,8 @@ import {
 } from 'lucide-react';
 import { Dialog as Drawer } from '@base-ui/react/dialog';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { useReplyNotifications } from '@/hooks/use-reply-notifications';
+import { ReplyBanner } from './reply-notifications';
 import { usePanelAuth } from './panel-auth';
 import { useWorkspace } from '@/lib/use-workspace';
 import type { Server as Machine } from '@/lib/domain';
@@ -163,6 +167,12 @@ export default function WorkspaceMain() {
   const browserMachineId = browserChat?.machineId || browserProject?.machineId;
   const connected = !!ws.connection && !ws.error;
   const inConversation = view === 'chat' && !!session;
+  const [readingLatest, setReadingLatest] = useState(true);
+  const [noticeTarget, setNoticeTarget] = useState<{ id: string; request?: number } | null>(null);
+  const notifications = useReplyNotifications(hub.data.sessions, hub.ready,
+    inConversation && readingLatest && !browser && !search && !newSession && !newProject &&
+    !edit && !move && !removal && !(mobile && (sidebar || info)) ? session.id : null,
+    hub.api, !!hub.data.capabilities?.replyPush);
   const sectionName =
     sections.find((item) => item.id === view)?.label || 'Настройки';
   const ownerName = owner.user?.username || 'Владелец';
@@ -255,6 +265,8 @@ export default function WorkspaceMain() {
     customizeServiceId?: string,
     tab: ChatTab = 'panel',
   ) {
+    setReadingLatest(true);
+    setNoticeTarget(null);
     listOrigin.current =
       tab === 'machine'
         ? { scope: 'all', archive: false, tab }
@@ -270,6 +282,44 @@ export default function WorkspaceMain() {
     setQuery('');
     navigate('chat');
   }
+  function openNotice(target?: AgentSession, request = target?.pendingRequest?.version) {
+    setBrowser(null);
+    if (!target) return openChatList();
+    openSession(target);
+    setNoticeTarget({ id: target.id, request });
+  }
+  const followNoticeLink = useEffectEvent(async () => {
+    const hash = window.location.hash;
+    if (!hub.ready || (hash !== '#replies' && !hash.startsWith('#reply='))) return;
+    const params = new URLSearchParams(hash.slice(1));
+    const chatId = params.get('reply');
+    const request = Number(params.get('request'));
+    const requestVersion = Number.isSafeInteger(request) && request > 0 ? request : undefined;
+    let target = hub.data.sessions.find((s) => s.id === chatId);
+    if (chatId && (!target || (requestVersion && target.pendingRequest?.version !== requestVersion))) {
+      const refreshed = await hub.refresh().catch(() => null);
+      if (refreshed) target = refreshed.sessions.find((s) => s.id === chatId);
+    }
+    if (location.hash !== hash) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    openNotice(target, requestVersion);
+  });
+  useEffect(() => {
+    const follow = () => { void followNoticeLink(); };
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type !== 'mayplane:open-reply' || typeof event.data.hash !== 'string' ||
+          !/^#(?:replies|reply=[a-zA-Z0-9-]+(?:&request=\d+)?)$/.test(event.data.hash)) return;
+      history.replaceState(history.state, '', event.data.hash);
+      follow();
+    };
+    follow();
+    window.addEventListener('hashchange', follow);
+    navigator.serviceWorker?.addEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('hashchange', follow);
+      navigator.serviceWorker?.removeEventListener('message', onMessage);
+    };
+  }, [hub.ready]);
   function selectProject(id: string | null, archived = false) {
     setArchive(archived);
     setScope(id || 'loose');
@@ -470,6 +520,7 @@ export default function WorkspaceMain() {
       <ProjectNavigation
         projects={hub.data.projects}
         sessions={hub.data.sessions}
+        unread={notifications.unread}
         machines={ws.data.servers}
         selectedSession={view === 'chat' ? selectedSession : null}
         scope={view === 'chat' ? scope : ''}
@@ -593,6 +644,22 @@ export default function WorkspaceMain() {
             )}
           </div>
           <div className="header-actions">
+            {view === 'chat' && !session && notifications.offerPermission && (
+              <button type="button" className="icon-button reply-permission-trigger"
+                aria-label="Включить пуши" title="Включить пуши"
+                onClick={() => {
+                  const showSettings = () => {
+                    setSettingsSection('notifications');
+                    navigate('settings');
+                  };
+                  void notifications.change('desktop', true).then((enabled) => {
+                    if (!enabled) showSettings();
+                  }).catch(showSettings);
+                }}>
+                <Bell size={17} />
+                {!mobile && <span>Включить пуши</span>}
+              </button>
+            )}
             {view === 'chat' && session ? (
               <>
                 <span className={`session-state ${session.status}`}>
@@ -721,6 +788,7 @@ export default function WorkspaceMain() {
             <SettingsPanel
               ws={ws}
               hub={hub}
+              notifications={notifications}
               section={settingsSection}
               onSection={setSettingsSection}
             />
@@ -882,6 +950,8 @@ export default function WorkspaceMain() {
               machine={machine}
               machines={ws.data.servers}
               initialCustomizeServiceId={chatCustomizationId}
+              noticeTarget={noticeTarget?.id === session.id ? noticeTarget : null}
+              onReadingLatest={setReadingLatest}
               hub={hub}
               onNewProject={() => setNewProject(true)}
               onNewSession={() => startSession()}
@@ -1012,7 +1082,10 @@ export default function WorkspaceMain() {
                           <MessageSquare size={18} />
                         </span>
                         <span className="chat-row-copy">
-                          <strong>{s.title}</strong>
+                          <strong className={notifications.unread.has(s.id) ? 'has-unread-reply' : undefined}>
+                            {notifications.unread.has(s.id) && <span className="sr-only">Непрочитанный ответ. </span>}
+                            {s.title}
+                          </strong>
                           <small>
                             {providerNames[s.provider]} ·{' '}
                             {hub.data.projects.find((p) => p.id === s.projectId)
@@ -1026,7 +1099,7 @@ export default function WorkspaceMain() {
                         </span>
                         {s.status !== 'idle' && (
                           <span className={`row-status ${s.status}`}>
-                            {sessionLabels[s.status]}
+                            {s.pendingRequest?.kind === 'approval' ? 'Нужно подтверждение' : sessionLabels[s.status]}
                           </span>
                         )}
                         <time
@@ -1436,6 +1509,10 @@ export default function WorkspaceMain() {
         </Modal>
       )}
       <Toast message={toast} onClose={closeToast} />
+      {hub.ready && notifications.banners.length > 0 && (
+        <ReplyBanner notices={notifications.banners} sessions={hub.data.sessions}
+          onOpen={openNotice} onDismiss={notifications.dismiss} />
+      )}
     </div>
   );
 }

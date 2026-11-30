@@ -48,6 +48,8 @@ export type AgentSession = {
   provider: AgentProvider;
   title: string;
   model: string;
+  replyVersion?: number;
+  pendingRequest?: { version: number; kind: 'approval' | 'input' };
   reasoning?: string;
   accountId?: string | null;
   profileId?: string;
@@ -83,6 +85,7 @@ export type AgentMessage = {
 };
 export type AgentApproval = {
   id: string;
+  version?: number;
   kind: 'permission' | 'input' | 'ssh';
   method: string;
   params: {
@@ -292,6 +295,7 @@ export type ServiceLogs = {
 };
 export type HubSnapshot = {
   capabilities?: {
+    replyPush?: boolean;
     serviceChat?: boolean;
     chatExecution?: boolean;
     serviceWorkspace?: boolean;

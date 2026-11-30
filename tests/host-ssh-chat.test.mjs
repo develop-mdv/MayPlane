@@ -506,6 +506,100 @@ test(
 );
 
 test(
+  'Codex can submit an SSH command for one owner decision through its native MCP approval request',
+  { timeout: 15000 },
+  async (t) => {
+    const password = 'fixture-password';
+    const ssh = await sshFixture(t, password, () => ({
+      stdout: 'example.txt\n',
+      exitCode: 0,
+    }));
+    const f = chatFixture(t, ssh, password, { withService: false });
+    const session = await f.request('/sessions', 'POST', {
+      machineId: f.local,
+      provider: 'codex',
+    });
+    const path = '/sessions/' + session.id;
+    await f.request(path + '/message', 'POST', {
+      message: '@Prod ls',
+      mentions: [{ kind: 'machine', id: f.remote, start: 0, end: 5 }],
+    });
+    await f.waitFor(() => f.prompts.length);
+    const agent = f.launches[0];
+    const connection = agent.options.hostMcp;
+    const catalog = await f.mcp(connection, 'tools/list', {});
+    assert.equal(catalog.headers.get('connection'), 'close');
+    assert((await catalog.json()).result.tools.some(({ name }) => name === 'server_exec'));
+    const args = { target: 'machine:' + f.remote, command: 'ls' };
+    const meta = {
+      codex_approval_kind: 'mcp_tool_call',
+      tool_name: 'server_exec',
+      tool_params: args,
+      persist: ['session', 'always'],
+    };
+    const elicit = (overrides = {}) => {
+      const id = randomUUID();
+      agent.process.emit({
+        id,
+        method: 'mcpServer/elicitation/request',
+        params: {
+          threadId: 'native',
+          turnId: 'turn',
+          serverName: 'mayplane_ssh',
+          mode: 'form',
+          _meta: meta,
+          requestedSchema: { type: 'object', properties: {} },
+          ...overrides,
+        },
+      });
+      return f.calls.find((packet) => packet.id === id);
+    };
+    for (const invalid of [
+      { threadId: 'other' },
+      { turnId: 'old' },
+      { turnId: null },
+      { mode: 'url' },
+      { _meta: { ...meta, codex_approval_kind: 'other' } },
+      { _meta: { ...meta, tool_name: 'server_status' } },
+      { _meta: { ...meta, tool_params: { ...args, target: 'machine:' + f.unrelated } } },
+      { requestedSchema: { type: 'object', properties: { answer: { type: 'string' } } } },
+    ]) {
+      assert.equal(elicit(invalid).result.action, 'decline');
+    }
+    assert.equal(elicit({ serverName: 'other_mcp' }).error.code, -32601);
+    for (const decision of ['decline', 'accept']) {
+      assert.deepEqual(elicit().result, { action: 'accept', content: {} });
+      const call = f.tool(connection, 'server_exec', args);
+      const { id, params } = await f.waitFor(
+        async () => (await f.request(path)).approvals[0],
+      );
+      assert.equal(params.sshOperation.command, 'ls');
+      assert.equal(params.sshOperation.machine, 'Prod');
+      assert.equal(ssh.authentications, 0);
+      await f.request(path + '/approval', 'POST', { id, decision });
+      const result = await call;
+      if (decision === 'decline') {
+        assert.equal(result.isError, true);
+      } else {
+        assert.deepEqual(JSON.parse(result.content[0].text), {
+          target: args.target,
+          output: 'example.txt\n',
+          exitCode: 0,
+          truncated: false,
+        });
+      }
+    }
+    assert.deepEqual(ssh.scripts, ['ls\n\0']);
+    agent.process.emit({
+      method: 'turn/completed',
+      params: { threadId: 'native', turn: { id: 'turn', status: 'completed' } },
+    });
+    await f.waitFor(async () => (await f.request(path)).status === 'idle');
+    assert.equal(elicit().result.action, 'decline');
+  },
+);
+
+test(
   'a host chat runs an approved command on each selected SSH server across turns',
   { timeout: 20000 },
   async (t) => {

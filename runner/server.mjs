@@ -174,11 +174,17 @@ export function createApp({
       if (authRoute && (await auth.handle(path, req, res, body, send))) return;
       if (
         path.startsWith('/api/hub') &&
-        (await hub.handle(path, req.method, body, (value, status) => {
-          for (const id of value?.deletedMachines || [])
-            terminals.invalidate(id);
-          send(value, status);
-        }))
+        (await hub.handle(
+          path,
+          req.method,
+          body,
+          (value, status) => {
+            for (const id of value?.deletedMachines || [])
+              terminals.invalidate(id);
+            send(value, status);
+          },
+          ownerSession?.id,
+        ))
       )
         return;
       if (
@@ -814,7 +820,14 @@ export function createApp({
     ownerActive: auth ? (id) => auth.active(id) : undefined,
   });
   const editServer = createServerEditor(store, engine, terminals);
-  const hub = createHub(server, store, { publicUrl, ...hubOptions });
+  const hub = createHub(server, store, {
+    publicUrl,
+    ...hubOptions,
+    notificationOptions: {
+      ownerActive: (id) => auth?.active(id),
+      ...hubOptions.notificationOptions,
+    },
+  });
   server.once('close', () => hub.close());
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;

@@ -27,8 +27,29 @@ const source = {
     'The source number from the selected service card. Required for cards with several sources.',
 };
 
+function needsOwnerApproval(name) {
+  return name === 'service_control' || name === 'server_exec';
+}
+
+export function isSshToolApproval(params, targets) {
+  const meta = params._meta;
+  const schema = params.requestedSchema;
+  return (
+    params.mode === 'form' &&
+    meta?.codex_approval_kind === 'mcp_tool_call' &&
+    needsOwnerApproval(meta.tool_name) &&
+    targets.has(meta.tool_params?.target) &&
+    schema?.type === 'object' &&
+    schema.properties != null &&
+    typeof schema.properties === 'object' &&
+    !Array.isArray(schema.properties) &&
+    Object.keys(schema.properties).length === 0 &&
+    !schema.required?.length
+  );
+}
+
 function tool(name, description, fields = {}, required = []) {
-  const needsApproval = name === 'service_control' || name === 'server_exec';
+  const needsApproval = needsOwnerApproval(name);
   return {
     name,
     description,
@@ -251,7 +272,7 @@ export function createHostSshTools({
         return { ...selected, secret };
       };
 
-      if (name === 'service_control' || name === 'server_exec') {
+      if (needsOwnerApproval(name)) {
         const action = args.action;
         if (name === 'service_control')
           assert(
