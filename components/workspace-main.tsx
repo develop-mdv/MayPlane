@@ -149,6 +149,7 @@ export default function WorkspaceMain() {
   } | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const searchResults = useRef<HTMLDivElement>(null);
+  const editTitleInput = useRef<HTMLInputElement>(null);
   const session = hub.data.sessions.find((s) => s.id === selectedSession);
   const project = hub.data.projects.find(
     (p) => p.id === (session ? session.projectId : scope),
@@ -771,6 +772,7 @@ export default function WorkspaceMain() {
             </output>
           ) : view === 'servers' ? (
             <MachinesPanel
+              key={selectedMachine}
               onAccounts={openAccounts}
               ws={ws}
               hub={hub}
@@ -1295,6 +1297,7 @@ export default function WorkspaceMain() {
             edit.kind === 'chat' ? 'Переименовать чат' : 'Переименовать проект'
           }
           onClose={() => setEdit(null)}
+          initialFocus={editTitleInput}
         >
           <form
             className="hub-form"
@@ -1322,7 +1325,7 @@ export default function WorkspaceMain() {
           >
             <Field label="Название">
               <input
-                autoFocus
+                ref={editTitleInput}
                 required
                 maxLength={edit.kind === 'chat' ? 100 : 80}
                 value={editTitle}

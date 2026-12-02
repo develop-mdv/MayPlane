@@ -772,7 +772,8 @@ function MigrationForm({
   >('ask');
   const [manual, setManual] = useState(false);
   const directionRef = useRef<HTMLDivElement>(null);
-  const restoredProject = useRef('');
+  const [restoredProject, setRestoredProject] = useState('');
+  const [activePlanId, setActivePlanId] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [paths, setPaths] = useState('');
   const [selectPath, setSelectPath] = useState(false);
@@ -795,9 +796,9 @@ function MigrationForm({
   const saved = [p?.savedMigrationPlan, p?.migrationPlan].find(
     (candidate) => matches(candidate) && candidate?.assistant,
   );
-  useEffect(() => {
-    if (!p || restoredProject.current === p.id) return;
-    restoredProject.current = p.id;
+  const planId = plan?.id ?? null;
+  if (p && restoredProject !== p.id) {
+    setRestoredProject(p.id);
     const completedAt = ['complete', 'awaiting_dns'].includes(
       p.migration?.phase || '',
     )
@@ -842,15 +843,16 @@ function MigrationForm({
       }
     }
     setConfirmed(false);
-  }, [p]);
-  useEffect(() => {
-    if (!plan) return;
-    setConflictPolicy(
-      plan.conflictResolution?.policy ||
-        (plan.conflictResolution?.selected ? 'archive-stopped' : 'ask'),
-    );
-    setConfirmed(false);
-  }, [plan?.id]);
+  } else if (activePlanId !== planId) {
+    setActivePlanId(planId);
+    if (plan) {
+      setConflictPolicy(
+        plan.conflictResolution?.policy ||
+          (plan.conflictResolution?.selected ? 'archive-stopped' : 'ask'),
+      );
+      setConfirmed(false);
+    }
+  }
   const repairPlan =
     p?.migrationRepairPlan?.jobId === repairScanId
       ? p.migrationRepairPlan
@@ -973,10 +975,10 @@ function MigrationForm({
         </div>
       )}
       {active && (
-        <p className="inline-notice" role="status">
+        <output className="inline-notice">
           Выполняется операция. Можно закрыть окно: продолжение останется во
           вкладке «Перенос проектов».
-        </p>
+        </output>
       )}
       {plan?.conflictResolution && !recovery && (
         <MigrationDecisions
@@ -1001,7 +1003,7 @@ function MigrationForm({
                 .catch((e) => setError((e as Error).message));
             } else {
               setConflictPolicy(choice);
-              prepare(plan.id, choice);
+              void prepare(plan.id, choice);
             }
           }}
           onRecheck={() => prepare(plan.id, 'ask')}

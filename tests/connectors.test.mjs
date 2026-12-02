@@ -88,7 +88,7 @@ test('outbound connector pairs once, authenticates reconnect, clamps metrics, is
     });
     peers.push(socket);
     socket.on('error', () => {});
-    const [req, response] = await once(socket, 'unexpected-response');
+    const [, response] = await once(socket, 'unexpected-response');
     assert.equal(response.statusCode, 403);
     response.resume();
     socket.terminate();

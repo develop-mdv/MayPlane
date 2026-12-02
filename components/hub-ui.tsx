@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { Copy, Check, X, LoaderCircle } from 'lucide-react';
 import {
   Dialog,
@@ -16,6 +16,7 @@ export function Modal({
   onClose,
   wide = false,
   className = '',
+  initialFocus,
 }: {
   title: string;
   description?: string;
@@ -23,6 +24,7 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
   className?: string;
+  initialFocus?: ComponentProps<typeof DialogContent>['initialFocus'];
 }) {
   return (
     <Dialog
@@ -31,7 +33,7 @@ export function Modal({
         if (!open) onClose();
       }}
     >
-      <DialogContent className={`hub-modal ${wide ? 'hub-modal-wide' : ''} ${className}`}>
+      <DialogContent className={`hub-modal ${wide ? 'hub-modal-wide' : ''} ${className}`} initialFocus={initialFocus}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
@@ -135,9 +137,9 @@ export function Toast({
     return () => clearTimeout(timer);
   }, [message, onClose]);
   return message ? (
-    <div className="hub-toast" role="status">
+    <div className="hub-toast">
       <Check size={17} />
-      <span>{message}</span>
+      <output>{message}</output>
       <button
         className="icon-button"
         onClick={onClose}

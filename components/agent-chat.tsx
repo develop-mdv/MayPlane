@@ -16,9 +16,8 @@ import {
   Bug,
   Folder,
   LoaderCircle,
-  Boxes,
+  Slash,
   ShieldAlert,
-  Settings2,
   ArrowUpRight,
   FileDiff,
   RefreshCw,
@@ -41,11 +40,10 @@ import {
   type ChatMention,
 } from '@/lib/hub';
 import {
-  attachServiceChatCommand,
+  chatCommandQuery,
   serviceChatBlock,
   serviceChatCommand,
   splitServiceChatCommand,
-  suggestsServiceChatCommand,
 } from '@/lib/service-chat.mjs';
 import { serviceCustomizationBlock } from '@/lib/service-customization.mjs';
 import { serviceChatLocation, serviceHasChat } from '@/lib/service-workspace.mjs';
@@ -56,7 +54,9 @@ import { AccountSelect } from './agent-accounts';
 import { AgentLimitsControl } from './agent-limits';
 import {
   ServiceChatBatch,
-  ServiceCommandSuggestion,
+  ChatCommandPicker,
+  chatCommands,
+  type ChatCommand,
   ServiceCommandTag,
 } from './service-chat';
 import { ServiceCustomizationCard } from './service-customization';
@@ -743,9 +743,10 @@ export function AgentChat({
   const [composerFocused, setComposerFocused] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsId = useId();
-  const [commandsDismissed, setCommandsDismissed] = useState(false);
+  const [commandsRequested, setCommandsRequested] = useState(false);
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [caret, setCaret] = useState<number | null>(null);
-  const [mentionSelection, setMentionSelection] = useState({ key: '', index: 0 });
+  const [suggestionSelection, setSuggestionSelection] = useState({ key: '', index: 0 });
   const commandMenuId = useId();
   const mentionMenuId = useId();
   const bottom = useRef<HTMLDivElement>(null),
@@ -855,57 +856,56 @@ export function AgentChat({
   const executionAvailable = !!hub.data.capabilities?.chatExecution;
   const customizationsAvailable = !!hub.data.capabilities?.serviceWorkspace;
   const availableServices = session && customizationsAvailable ? hub.data.services : [];
-  const relatedServices = session
-    ? availableServices.filter((service) => serviceHasChat(
-        service, session, hub.data.projects,
-        machines.find((item) => item.id === service.machineId)?.platform,
-      ))
-    : [];
-  const otherServices = availableServices.filter((service) => !relatedServices.includes(service));
   const customizeService = availableServices.find((service) => service.id === customizeServiceId);
   const missingCustomization = !!customizeServiceId && !customizeService;
   const pinned = session?.sshTarget;
-  const serviceLink = customizeService || relatedServices.find((service) =>
-    service.id === session?.serviceId || (pinned?.kind === 'service' && pinned.id === service.id));
+  const serviceLink = customizeService || (session && availableServices.find((service) =>
+    (service.id === session.serviceId || (pinned?.kind === 'service' && pinned.id === service.id)) &&
+    serviceHasChat(service, session, hub.data.projects, machines.find((item) => item.id === service.machineId)?.platform)));
   const pinnedTarget = pinned?.kind === 'machine'
     ? machines.find((m) => m.id === pinned.id)
     : hub.data.services.find((s) => s.id === pinned?.id);
   const sshTargets = mentions.some(({ kind }) => kind !== 'project') ? []
     : currentDetail?.sshTargets ?? (pinned ? [{ ...pinned, name: pinnedTarget?.name, unavailable: !pinnedTarget }] : []);
   const commandUnavailable = !!command && !serviceChatAvailable;
-  const commandMenuOpen =
-    composerFocused &&
-    !commandsDismissed &&
-    !disabled &&
-    !session?.archived &&
-    suggestsServiceChatCommand(draft);
   const draftContent = commandAttached && command ? command.content : draft;
   const draftOffset = draft.length - draftContent.length;
   const editorMentions = useMemo(() => shiftMentions(mentions, -draftOffset), [mentions, draftOffset]);
+  const suggestionsEnabled = composerFocused && !suggestionsDismissed && !disabled && !session?.archived;
+  const commandQuery = !commandAttached && caret !== null ? chatCommandQuery(draft, caret) : null;
+  const commandPrefix = commandsRequested ? '' : commandQuery?.prefix;
+  const commandMatches = suggestionsEnabled && !commandAttached && commandPrefix !== undefined
+    ? chatCommands.filter(({ name }) => name.startsWith(commandPrefix))
+    : [];
+  const commandMenuOpen = commandMatches.length > 0;
   const query = mentionsAvailable && caret !== null ? mentionQuery(draft, draftOffset + caret, mentions) : null;
-  const mentionMenuOpen = !!query && composerFocused && !commandsDismissed && !disabled && !session?.archived;
+  const mentionMenuOpen = !!query && suggestionsEnabled && !commandMenuOpen;
   const mentionMatches = mentionMenuOpen
     ? mentionOptions(machines, hub.data.services, hub.data.projects, query.query, chatOnHost)
     : [];
-  const queryKey = query ? `${query.start}:${query.query}` : '';
-  const activeMention = mentionSelection.key === queryKey && mentionSelection.index < mentionMatches.length
-    ? mentionSelection.index : 0;
+  const menuId = commandMenuOpen ? commandMenuId : mentionMenuOpen ? mentionMenuId : undefined;
+  const matchCount = commandMenuOpen ? commandMatches.length : mentionMatches.length;
+  const queryKey = commandMenuOpen ? `${commandMenuId}:${commandPrefix}`
+    : query ? `${mentionMenuId}:${query.start}:${query.query}` : '';
+  const activeSuggestion = suggestionSelection.key === queryKey && suggestionSelection.index < matchCount
+    ? suggestionSelection.index : 0;
   function chooseMention(option: (typeof mentionMatches)[number]) {
     if (!query) return;
     if (mentions.length >= maxChatMentions) {
       setError(`До ${maxChatMentions} упоминаний в сообщении`);
-      setCommandsDismissed(true);
+      setSuggestionsDismissed(true);
       return;
     }
     const text = mentionText(option.name);
     const rest = draft.slice(query.end);
     const suffix = !rest || /^[\p{L}\p{N}_@]/u.test(rest) ? ' ' : '';
     composer.current?.replace(query.start - draftOffset, query.end - draftOffset, suffix, { ...option, text });
-    setCommandsDismissed(true);
+    setSuggestionsDismissed(true);
   }
   function openMentions() {
     setToolsOpen(false);
-    setCommandsDismissed(false);
+    setCommandsRequested(false);
+    setSuggestionsDismissed(false);
     if (query) {
       composer.current?.focus();
       return;
@@ -914,16 +914,23 @@ export function AgentChat({
     const insert = start && !/[\s([{«]/u.test(draftContent[start - 1]) ? ' @' : '@';
     composer.current?.replace(start, end, insert);
   }
-  function chooseCustomization(id: string) {
+  function openCommands() {
     setToolsOpen(false);
-    setCustomizeServiceId(id);
-    if (id && command) rememberDraft(command.content, editorMentions);
+    setCommandsRequested(true);
+    setSuggestionsDismissed(false);
     composer.current?.focus();
   }
-  function chooseCommand() {
+  function chooseCommand(option: ChatCommand) {
+    const query = chatCommandQuery(draft);
+    const end = query && option.name.startsWith(query.prefix) ? query.end : 0;
+    const next = `${option.name} ${draft.slice(end)}`;
+    if (next.length > 32000) {
+      setError('Сообщение: до 32000 символов');
+      return;
+    }
     setToolsOpen(false);
+    setCommandsRequested(false);
     if (customizeServiceId) setCustomizeServiceId('');
-    const next = attachServiceChatCommand(draft);
     rememberDraft(next, shiftMentions(mentions, next.length - draft.length));
     composer.current?.focus();
   }
@@ -1285,6 +1292,10 @@ export function AgentChat({
                 : m.serviceOutput
                 ? (serviceChatBlock(content)?.text ?? content)
                 : content;
+              const canCopy = m.role === 'user' || m.role === 'assistant';
+              const copyText = m.role === 'user' && m.command
+                ? (text ? `${m.command} ${text}` : m.command)
+                : text;
               return (
                 <article key={m.id} className={`chat-message ${m.role}`}>
                   {m.role === 'tool' ? (
@@ -1327,9 +1338,9 @@ export function AgentChat({
                         .filter((batch) => batch.messageId === m.id)
                         .map(renderServiceBatch)}
                       {customizations.filter((draft) => draft.messageId === m.id).map(renderCustomization)}
-                      {m.role === 'assistant' && text && (
+                      {canCopy && copyText && (
                         <div className="message-actions">
-                          <CopyButton value={text} />
+                          <CopyButton value={copyText} />
                         </div>
                       )}
                     </>
@@ -1373,7 +1384,7 @@ export function AgentChat({
         <div className="composer-area">
           <ErrorText
             error={
-              missingCustomization ? 'Карточка недоступна из этого чата. Выберите другой сервис или сбросьте настройку.' : commandUnavailable
+              missingCustomization ? 'Карточка недоступна из этого чата.' : commandUnavailable
                 ? 'Команда /services доступна после обновления серверной части MayPlane.'
                 : error || detailError || live?.authError || currentDetail?.errorMessage || ''
             }
@@ -1399,11 +1410,8 @@ export function AgentChat({
               )}
               <ChatEditor
                 ref={composer}
-                controls={mentionMenuOpen ? mentionMenuId : commandMenuOpen ? commandMenuId : undefined}
-                activeDescendant={
-                  mentionMenuOpen && mentionMatches.length ? `${mentionMenuId}-${activeMention}`
-                    : commandMenuOpen ? commandMenuId + '-services' : undefined
-                }
+                controls={menuId}
+                activeDescendant={menuId && matchCount ? `${menuId}-${activeSuggestion}` : undefined}
                 text={draftContent}
                 mentions={editorMentions}
                 maxLength={32000 - draftOffset}
@@ -1419,12 +1427,16 @@ export function AgentChat({
                 disabled={disabled || session.archived}
                 onFocus={() => {
                   setComposerFocused(true);
-                  setCommandsDismissed(false);
+                  setSuggestionsDismissed(false);
                 }}
-                onBlur={() => setComposerFocused(false)}
+                onBlur={() => {
+                  setComposerFocused(false);
+                  setCommandsRequested(false);
+                }}
                 onCaret={setCaret}
                 onChange={({ text, mentions }) => {
-                  setCommandsDismissed(false);
+                  setCommandsRequested(false);
+                  setSuggestionsDismissed(false);
                   if (customizeServiceId && splitServiceChatCommand(text)) setCustomizeServiceId('');
                   rememberDraft(
                     draft.slice(0, draftOffset) + text,
@@ -1433,35 +1445,27 @@ export function AgentChat({
                 }}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.key === 'Process') return;
-                  if ((commandMenuOpen || mentionMenuOpen) && e.key === 'Escape') {
+                  if (menuId && e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
-                    setCommandsDismissed(true);
+                    setCommandsRequested(false);
+                    setSuggestionsDismissed(true);
                     return;
                   }
-                  if (mentionMenuOpen && mentionMatches.length) {
+                  if (matchCount) {
                     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
                       e.preventDefault();
-                      const length = mentionMatches.length;
-                      setMentionSelection({ key: queryKey,
-                        index: (activeMention + (e.key === 'ArrowUp' ? -1 : 1) + length) % length,
+                      setSuggestionSelection({ key: queryKey,
+                        index: (activeSuggestion + (e.key === 'ArrowUp' ? -1 : 1) + matchCount) % matchCount,
                       });
                       return;
                     }
                     if (!e.shiftKey && (e.key === 'Enter' || e.key === 'Tab')) {
                       e.preventDefault();
-                      chooseMention(mentionMatches[activeMention]);
+                      if (commandMenuOpen) chooseCommand(commandMatches[activeSuggestion]);
+                      else chooseMention(mentionMatches[activeSuggestion]);
                       return;
                     }
-                  }
-                  if (
-                    commandMenuOpen &&
-                    !e.shiftKey &&
-                    (e.key === 'Enter' || e.key === 'Tab')
-                  ) {
-                    e.preventDefault();
-                    chooseCommand();
-                    return;
                   }
                   if (
                     commandAttached &&
@@ -1484,12 +1488,17 @@ export function AgentChat({
                   }
                 }}
               />
-              {!session.archived && (autoApprove || harnessEnabled || drafting || customizeService || sshTargets.length > 0) && (
+              {!session.archived && (autoApprove || harnessEnabled || drafting || customizeServiceId || sshTargets.length > 0) && (
                 <div className="composer-context" aria-label="Режимы чата">
                   {autoApprove && <span className="risk"><ShieldAlert size={13} />Автоаппрув включён</span>}
                   {harnessEnabled && <span>Harness²</span>}
                   {drafting && <span>Оформление сервисов</span>}
                   {customizeService && <span>{customizeService.name}</span>}
+                  {customizeServiceId && (
+                    <button type="button" className="text-button" onClick={() => setCustomizeServiceId('')}>
+                      Сбросить настройку карточки
+                    </button>
+                  )}
                   {sshTargets.map((target) => (
                     <span key={`${target.kind}:${target.id}`} className="chat-ssh-target">
                       <Terminal size={13} />SSH · {target.name || 'Цель'}{target.unavailable && ' · выберите заново'}
@@ -1514,12 +1523,14 @@ export function AgentChat({
                   <button
                     type="button"
                     className="chat-service-trigger"
-                    title={'Добавить команду ' + serviceChatCommand}
-                    disabled={disabled || !serviceChatAvailable}
-                    onClick={chooseCommand}
+                    aria-expanded={commandMenuOpen}
+                    aria-controls={commandMenuOpen ? commandMenuId : undefined}
+                    disabled={disabled || !serviceChatAvailable || commandAttached}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={openCommands}
                   >
-                    <Boxes size={14} />
-                    Оформить сервисы
+                    <Slash size={15} />
+                    Команды
                   </button>
                   {drafting && (
                     <button
@@ -1531,42 +1542,6 @@ export function AgentChat({
                       {changingMode && <LoaderCircle size={14} className="spin" />}
                       Завершить оформление
                     </button>
-                  )}
-                  {(availableServices.length > 0 || missingCustomization) && (
-                    <div className="composer-service-picker">
-                      <Settings2 size={14} aria-hidden="true" />
-                      <WorkspaceSelect
-                        aria-label="Настроить карточку сервиса"
-                        disabled={disabled}
-                        value={customizeServiceId}
-                        onValueChange={(choice) => chooseCustomization(choice)}
-                        options={[
-                          { value: '', label: 'Настроить сервис…' },
-                          ...(missingCustomization
-                            ? [
-                                {
-                                  value: customizeServiceId,
-                                  label: 'Карточка недоступна',
-                                },
-                              ]
-                            : []),
-                          ...relatedServices.map((service) => ({
-                            value: service.id,
-                            label: service.name,
-                            group: 'Связанные с чатом',
-                          })),
-                          ...otherServices.map((service) => ({
-                            value: service.id,
-                            label: service.name,
-                            description:
-                              machines.find(
-                                (item) => item.id === service.machineId,
-                              )?.name || 'Машина недоступна',
-                            group: 'Другие сервисы',
-                          })),
-                        ]}
-                      />
-                    </div>
                   )}
                   {serviceLink && <button type="button" className="chat-service-trigger" onClick={() => onOpenService(serviceLink.id)}>
                     Карточка сервиса <ArrowUpRight size={13} />
@@ -1707,14 +1682,16 @@ export function AgentChat({
               </div>
             </form>
             {commandMenuOpen && (
-              <ServiceCommandSuggestion
+              <ChatCommandPicker
                 id={commandMenuId}
                 available={serviceChatAvailable}
+                options={commandMatches}
+                active={activeSuggestion}
                 onSelect={chooseCommand}
               />
             )}
             {mentionMenuOpen && (
-              <MentionPicker id={mentionMenuId} options={mentionMatches} active={activeMention} onSelect={chooseMention} />
+              <MentionPicker id={mentionMenuId} options={mentionMatches} active={activeSuggestion} onSelect={chooseMention} />
             )}
           </div>
           <p className="composer-footnote">
@@ -1723,10 +1700,8 @@ export function AgentChat({
               {session.cwd || project?.path || 'Без проекта'}
             </span>
             <span>
-              {mentionMenuOpen && mentionMatches.length
-                ? '↑ ↓ — выбрать · Enter — добавить · Esc — закрыть'
-                : commandMenuOpen
-                ? 'Enter — выбрать · Esc — закрыть'
+              {matchCount
+                ? '↑ ↓ — выбрать · Enter или Tab — добавить · Esc — закрыть'
                 : 'Enter — отправить · Shift + Enter — новая строка'}
             </span>
           </p>

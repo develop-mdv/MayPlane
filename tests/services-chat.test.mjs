@@ -16,13 +16,12 @@ import {
   unwrapServiceCustomizationInput,
 } from '../lib/service-customization.mjs';
 import {
-  attachServiceChatCommand,
+  chatCommandQuery,
   serviceChatCommand,
   serviceChatDefaultRequest,
   serviceChatInput,
   serviceChatRequest,
   splitServiceChatCommand,
-  suggestsServiceChatCommand,
   visibleServiceChatInput,
 } from '../lib/service-chat.mjs';
 
@@ -660,14 +659,17 @@ test('Codex slash command persists across follow-ups and prevents saving a super
 });
 
 test('slash completion distinguishes a partial prefix, an attached command and ordinary text', () => {
-  for (const input of ['/', '/s', '  /SERVICES'])
-    assert(suggestsServiceChatCommand(input));
-  for (const input of [
-    'текст /services',
-    '/services/other',
-    '/services Оформи',
-  ])
-    assert(!suggestsServiceChatCommand(input));
+  assert.deepEqual(chatCommandQuery('/', 1), { prefix: '/', end: 1 });
+  assert.deepEqual(chatCommandQuery('  /SERV', 7), { prefix: '/serv', end: 7 });
+  const draft = '/serv Оформи сайт и API';
+  const query = chatCommandQuery(draft, 5);
+  assert.deepEqual(query, { prefix: '/serv', end: 6 });
+  assert(serviceChatCommand.startsWith(query.prefix));
+  assert.equal(draft.slice(query.end), 'Оформи сайт и API');
+  assert.equal(chatCommandQuery(draft, draft.length), null);
+  assert.equal(chatCommandQuery('/services', 0), null);
+  assert.equal(chatCommandQuery('текст /services', 15), null);
+  assert.equal(chatCommandQuery('/services/other', 9), null);
   assert.equal(splitServiceChatCommand('/services').separated, false);
   assert.deepEqual(splitServiceChatCommand('/services '), {
     content: '',
@@ -677,11 +679,7 @@ test('slash completion distinguishes a partial prefix, an attached command and o
     content: 'Сайт и API',
     separated: true,
   });
-  assert.equal(attachServiceChatCommand(''), '/services ');
-  assert.equal(attachServiceChatCommand('/serv'), '/services ');
-  const attached = attachServiceChatCommand('Оформи сайт и API');
-  assert.equal(attached, '/services Оформи сайт и API');
-  assert.equal(attachServiceChatCommand(attached), attached);
+  assert.equal(serviceChatRequest('/services Оформи сайт и API'), 'Оформи сайт и API');
   assert.equal(serviceChatRequest('/services '), serviceChatDefaultRequest);
   assert.equal(serviceChatRequest('/services/other'), null);
   assert.deepEqual(

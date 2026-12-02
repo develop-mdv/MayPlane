@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Boxes,
@@ -33,15 +33,35 @@ export function ServiceCommandTag({ onRemove }: { onRemove?: () => void }) {
   );
 }
 
-export function ServiceCommandSuggestion({
+export const chatCommands = [
+  {
+    name: serviceChatCommand,
+    title: 'Оформить сервисы',
+    description: 'Осмотр машины и черновики карточек в этом чате',
+    icon: Boxes,
+  },
+];
+
+export type ChatCommand = (typeof chatCommands)[number];
+
+export function ChatCommandPicker({
   id,
   available,
+  options,
+  active,
   onSelect,
 }: {
   id: string;
   available: boolean;
-  onSelect: () => void;
+  options: ChatCommand[];
+  active: number;
+  onSelect: (option: ChatCommand) => void;
 }) {
+  const selected = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    selected.current?.scrollIntoView({ block: 'nearest' });
+  }, [active, options.length]);
+
   // The composer owns keyboard focus and points to this styled option.
   /* oxlint-disable jsx-a11y/prefer-tag-over-role */
   return (
@@ -51,29 +71,30 @@ export function ServiceCommandSuggestion({
       role="listbox"
       aria-label="Команды чата"
     >
-      <button
-        type="button"
-        id={id + '-services'}
-        className="composer-command-option"
-        role="option"
-        aria-selected="true"
-        tabIndex={-1}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={onSelect}
-      >
-        <Boxes size={17} aria-hidden />
-        <span>
-          <strong>
-            <code>{serviceChatCommand}</code> Оформить сервисы
-          </strong>
-          <small>
-            {available
-              ? 'Осмотр машины и черновики карточек в этом чате'
-              : 'Требуется обновление серверной части MayPlane'}
-          </small>
-        </span>
-        <kbd aria-hidden>Tab</kbd>
-      </button>
+      {options.map((option, index) => {
+        const { name, title, description, icon: Icon } = option;
+        return (
+          <button
+            key={name}
+            id={`${id}-${index}`}
+            ref={active === index ? selected : undefined}
+            type="button"
+            className="composer-command-option"
+            role="option"
+            aria-selected={active === index}
+            tabIndex={-1}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onSelect(option)}
+          >
+            <Icon size={17} aria-hidden />
+            <span>
+              <strong><code>{name}</code> {title}</strong>
+              <small>{available ? description : 'Требуется обновление серверной части MayPlane'}</small>
+            </span>
+            {active === index && <kbd aria-hidden>Tab</kbd>}
+          </button>
+        );
+      })}
     </div>
   );
   /* oxlint-enable jsx-a11y/prefer-tag-over-role */

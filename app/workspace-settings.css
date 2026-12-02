@@ -143,12 +143,6 @@ button.workspace-select-trigger[data-popup-open] > svg {
 .workspace-select-popup [data-slot='select-scroll-down-button'] {
   bottom: 3px;
 }
-.composer-service-picker .workspace-select-trigger {
-  max-width: min(230px, 53vw);
-  min-height: 32px;
-  padding-block: 4px;
-  font-size: var(--type-label);
-}
 .files-turn-picker .workspace-select-trigger {
   max-width: min(53vw, 470px);
 }

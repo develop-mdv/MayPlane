@@ -209,8 +209,9 @@ async function sshFixture(t, password, commandResponse) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
-    for (const client of clients) client.destroy();
-    await new Promise((resolve) => server.close(resolve));
+    const closed = new Promise((resolve) => server.close(resolve));
+    for (const client of clients) client.end();
+    await closed;
   });
   return {
     host: '127.0.0.1',

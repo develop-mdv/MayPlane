@@ -114,7 +114,7 @@ export function MentionPicker({
   }, [active]);
   return (
     <div
-      className="composer-command-picker composer-mention-picker"
+      className="composer-command-picker"
       id={id}
       role="listbox"
       aria-label="Упомянуть объект"

@@ -32,11 +32,11 @@ export class AgentRpc extends EventEmitter {
           if (!request) continue;
           clearTimeout(request.timer);
           this.pending.delete(message.id);
-          message.error
-            ? request.reject(
-                new Error(message.error.message || 'Ошибка агента'),
-              )
-            : request.resolve(message.result);
+          if (message.error) {
+            request.reject(new Error(message.error.message || 'Ошибка агента'));
+          } else {
+            request.resolve(message.result);
+          }
         } else this.emit('message', message);
       }
     });

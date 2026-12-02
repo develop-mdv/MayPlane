@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Archive,
   ChevronDown,
@@ -167,19 +167,22 @@ export function ProjectNavigation({
   const selectedProject = sessions.find(
     (s) => s.id === selectedSession,
   )?.projectId;
-  useEffect(() => {
-    if (selectedProject)
-      setCollapsed((previous) => {
-        if (!previous.has(selectedProject)) return previous;
-        const next = new Set(previous);
-        next.delete(selectedProject);
-        return next;
-      });
-  }, [selectedSession, selectedProject]);
+  const [previousSession, setPreviousSession] = useState(selectedSession);
+  const [previousProject, setPreviousProject] = useState(selectedProject);
+  if (selectedSession !== previousSession || selectedProject !== previousProject) {
+    setPreviousSession(selectedSession);
+    setPreviousProject(selectedProject);
+    if (selectedProject && collapsed.has(selectedProject)) {
+      const next = new Set(collapsed);
+      next.delete(selectedProject);
+      setCollapsed(next);
+    }
+  }
   function toggle(id: string) {
     setCollapsed((previous) => {
       const next = new Set(previous);
-      next.has(id) ? next.delete(id) : next.add(id);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   }
@@ -194,12 +197,12 @@ export function ProjectNavigation({
         className={`tree-chat-row ${s.id === selectedSession ? 'selected' : ''}`}
         key={s.id}
       >
-        <button className="tree-chat-main" onClick={() => onOpenSession(s)}>
+        <button className="tree-chat-main" aria-labelledby={`chat-label-${s.id}`} onClick={() => onOpenSession(s)}>
           <i className={`session-dot ${s.status}`} />
-          <span>
+          <span id={`chat-label-${s.id}`}>
             <strong className={unread.has(s.id) ? 'has-unread-reply' : undefined}>
               {unread.has(s.id) && <span className="sr-only">Непрочитанный ответ. </span>}
-              {s.title}
+              {s.title || 'Чат без названия'}
             </strong>
             <small>
               {providerNames[s.provider]} ·{' '}

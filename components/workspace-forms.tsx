@@ -1,7 +1,7 @@
 'use client';
 import { WorkspaceSelect } from './workspace-select';
 import { OwnerSettings } from './panel-auth';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Bell,
@@ -41,12 +41,14 @@ export function NewProject({
     [repo, setRepo] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const nameInput = useRef<HTMLInputElement>(null);
   const machine = machines.find((m) => m.id === machineId);
   return (
     <Modal
       title="Добавить проект"
       description="Проект — это рабочая папка на одной из ваших машин. Все диалоги сохраняют её контекст."
       onClose={onClose}
+      initialFocus={nameInput}
     >
       <form
         className="hub-form"
@@ -72,7 +74,7 @@ export function NewProject({
         <Field label="Название проекта">
           <input
             required
-            autoFocus
+            ref={nameInput}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Мой проект"

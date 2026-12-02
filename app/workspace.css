@@ -918,6 +918,8 @@ button {
   bottom: calc(100% + 7px);
   left: 0;
   width: min(430px, 100%);
+  max-height: min(300px, 42dvh);
+  overflow-y: auto;
   padding: 4px;
   border: 1px solid #4c6155;
   border-radius: 10px;
@@ -932,13 +934,14 @@ button {
   width: 100%;
   padding: 9px 10px;
   border-radius: 6px;
-  background: #314438;
+  background: transparent;
   color: #d4e9db;
   text-align: left;
 }
 .composer-command-option:hover,
-.composer-command-option:focus-visible {
-  background: #3a5141;
+.composer-command-option:focus-visible,
+.composer-command-option[aria-selected='true'] {
+  background: #314438;
 }
 .composer-command-option strong,
 .composer-command-option small {
@@ -962,17 +965,6 @@ button {
 }
 .composer-command-token {
   padding: 10px 18px 0;
-}
-.composer-mention-picker {
-  max-height: min(300px, 42dvh);
-  overflow-y: auto;
-}
-.composer-command-option.mention-option {
-  background: transparent;
-}
-.composer-command-option.mention-option[aria-selected='true'],
-.composer-command-option.mention-option:hover {
-  background: #314438;
 }
 .mention-option span {
   min-width: 0;
@@ -1084,24 +1076,6 @@ button {
 .composer-service-mode > span {
   color: #9aa9a0;
   font-size: var(--type-caption);
-}
-.composer-service-picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  padding: 4px 6px;
-  color: #afc5b6;
-}
-.composer-service-picker select {
-  max-width: min(230px, 53vw);
-  border: 1px solid #506658;
-  border-radius: 5px;
-  padding: 2px 4px;
-  background: #28342c;
-  color: #d7eadc;
-  font-size: var(--type-label);
-  text-overflow: ellipsis;
 }
 .chat-service-trigger {
   display: inline-flex;

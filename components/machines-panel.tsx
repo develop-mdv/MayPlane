@@ -8,7 +8,6 @@ import {
   Plus,
   ArrowLeft,
   ArrowUpRight,
-  Copy,
   Eye,
   EyeOff,
   Terminal,
@@ -36,7 +35,7 @@ import {
   type AgentProvider,
   type AgentStatus,
 } from '@/lib/hub';
-import { Field, Modal, Submit, CopyButton, ErrorText } from './hub-ui';
+import { Field, Modal, CopyButton, ErrorText } from './hub-ui';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { ServerConsole } from './server-console';
 import { agentPathSetup } from '@/lib/agent-path.mjs';
@@ -50,6 +49,9 @@ import { automaticConnectorEndpoint } from '@/lib/machine-connection.mjs';
 const available = (s: Server) => ['online', 'needs_setup'].includes(s.status);
 const pct = (v: number | null | undefined) =>
   v == null ? '—' : `${Math.round(v)}%`;
+// oxlint-disable-next-line eslint/no-control-regex -- ANSI formatting sequences start with ESC.
+const ansiSequence = /\x1b\[[0-9;?]*[a-zA-Z]/g;
+
 function AddressRow({ label, value }: { label: string; value?: string }) {
   return (
     <div className="address-row">
@@ -305,7 +307,7 @@ export function PairComputer({
   onPaired: () => void;
 }) {
   const [name, setName] = useState('Домашний ПК'),
-    [code, setCode] = useState(''),
+    [ticket, setTicket] = useState<{ code: string; endpoint: string } | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const [expires, setExpires] = useState(0);
@@ -321,24 +323,23 @@ export function PairComputer({
     );
     return () => clearInterval(timer);
   }, [expiresAt]);
-  const [endpoint, setEndpoint] = useState('');
-  const [addressError, setAddressError] = useState('');
-  useEffect(() => {
-    if (code) return;
+  const [pageOrigin] = useState(() => typeof window === 'undefined' ? '' : window.location.origin);
+  const code = ticket?.code || '';
+  let endpoint = ticket?.endpoint || '';
+  let addressError = '';
+  if (!ticket && pageOrigin) {
     try {
-      setEndpoint(
-        automaticConnectorEndpoint({
-          publicUrl: hub.data.connection?.connectorUrl,
-          apiUrl: ws.connection?.url,
-          pageOrigin: window.location.origin,
-        }),
-      );
-      setAddressError('');
+      endpoint = automaticConnectorEndpoint({
+        publicUrl: hub.data.connection?.connectorUrl,
+        apiUrl: ws.connection?.url,
+        pageOrigin,
+      });
     } catch (e) {
-      setEndpoint('');
-      setAddressError((e as Error).message);
+      addressError = (e as Error).message;
     }
-  }, [ws.connection, hub.data.connection?.connectorUrl, code]);
+  }
+  const { api, refresh } = hub;
+  const { action } = ws;
   useEffect(() => {
     if (!pairId) return;
     let live = true,
@@ -347,7 +348,7 @@ export function PairComputer({
       if (inFlight) return;
       inFlight = true;
       try {
-        const state = await hub.api<{
+        const state = await api<{
           status: string;
           machineId: string | null;
         }>(`/hub/pair/${pairId}`);
@@ -355,8 +356,8 @@ export function PairComputer({
         if (state.status === 'paired') {
           live = false;
           onPaired();
-          await ws.action('/hub', {}, 'GET');
-          await hub.refresh();
+          await action('/hub', {}, 'GET');
+          await refresh();
         }
       } catch (e) {
         if (live) setError((e as Error).message);
@@ -370,7 +371,7 @@ export function PairComputer({
       live = false;
       clearInterval(timer);
     };
-  }, [pairId, hub.api, hub.refresh, onPaired, ws.action]);
+  }, [pairId, api, refresh, onPaired, action]);
   return (
     <Modal
       title="Подключить машину"
@@ -494,7 +495,7 @@ export function PairComputer({
                       pairingId: string;
                       expiresAt: number;
                     }>('/pair', { name });
-                    setCode(r.code);
+                    setTicket({ code: r.code, endpoint });
                     setExpires(r.expiresIn);
                     setExpiresAt(r.expiresAt);
                     setPairId(r.pairingId);
@@ -570,7 +571,7 @@ export function PairComputer({
                       setError((e as Error).message);
                       return;
                     }
-                    setCode('');
+                    setTicket(null);
                     setExpires(0);
                     setExpiresAt(0);
                     setPairId('');
@@ -651,12 +652,6 @@ function ProviderPanel({
       setBusy(false);
     }
   }
-  useEffect(() => {
-    setStatus(null);
-    setLogin(null);
-    setTask(null);
-    setTaskId('');
-  }, [machine.id]);
   useEffect(() => {
     if (!taskId) return;
     let active = true,
@@ -897,7 +892,7 @@ function ProviderPanel({
             )}
           </div>
           <pre>
-            {task.output.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '') ||
+            {task.output.replace(ansiSequence, '') ||
               'Ожидаем вывод…'}
           </pre>
           {task.loginUrl && task.status === 'running' && (
@@ -1032,15 +1027,8 @@ export function MachinesPanel({
     [password, setPassword] = useState(''),
     [revoke, setRevoke] = useState(false);
   const [consoleCommand, setConsoleCommand] = useState<string | undefined>();
-  const pageRef = useRef<HTMLDivElement>(null);
   const machine = ws.data.servers.find((s) => s.id === selectedId);
   const api = hub.api;
-  useEffect(() => {
-    pageRef.current?.scrollTo({ top: 0 });
-    setPassword('');
-    setError('');
-    setRevoke(false);
-  }, [selectedId]);
   useEffect(() => {
     if (!password) return;
     const timer = setTimeout(() => setPassword(''), 15000);
@@ -1070,7 +1058,7 @@ export function MachinesPanel({
     };
   }, [selectedId, api]);
   return (
-    <div className="hub-page machines-page" ref={pageRef}>
+    <div className="hub-page machines-page">
       {machine ? (
         <>
           <button className="back-link" onClick={() => onSelect(null)}>
