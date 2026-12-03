@@ -44,6 +44,12 @@ import { assert, redact } from './security.mjs';
 import { machineHome, separateServices } from './workspace-model.mjs';
 import { createWorkspaceInspector } from './workspace-transport.mjs';
 import {
+  chatFileMetadata,
+  chatPromptWithFiles,
+  stageChatFiles,
+  unwrapChatAttachments,
+} from './chat-attachments.mjs';
+import {
   acpFileEdits,
   addAgentFileChanges,
   agentChangeSummaries,
@@ -111,6 +117,17 @@ export function createHub(
 ) {
   const connectors = attachConnectors(server, store);
   const inspect = createWorkspaceInspector(connectors);
+  const pendingFiles = new Map(), stagedFiles = new Map();
+  function releaseStagedFiles(sessionId, messageId) {
+    const staged = stagedFiles.get(sessionId);
+    if (!staged) return;
+    for (const [id, release] of staged) {
+      if (messageId && messageId !== id) continue;
+      staged.delete(id);
+      void release().catch(() => {});
+    }
+    if (!staged.size) stagedFiles.delete(sessionId);
+  }
   const connectorUrl = publicUrl ? connectorEndpoint(publicUrl) : null;
   const nativeSessions = createNativeSessions({ openProcess, connectors });
   const push = createNotificationPush(store, notificationOptions);
@@ -311,19 +328,25 @@ export function createHub(
     append = false,
     metadata,
   ) {
-    if (!content) return;
+    if (!content && !metadata?.attachments?.length) return;
+    const old = [];
     updateSession(id, (s) => {
       const found = s.secret.messages.find((m) => m.id === itemId);
       if (found) found.content = (append ? found.content : '') + content;
       else
         s.secret.messages.push({ id: itemId, role, content, createdAt: now() });
-      s.secret.messages = s.secret.messages.slice(-2000);
+      if (s.secret.messages.length > 2000)
+        old.push(...s.secret.messages.splice(0, s.secret.messages.length - 2000));
       const last = s.secret.messages.find((m) => m.id === itemId);
       if (last) {
         last.content = last.content.slice(-262144);
         if (metadata) Object.assign(last, metadata);
       }
     });
+    for (const message of old) {
+      for (const file of message.attachments || []) store.deleteChatAttachment(id, file.id);
+      if (message.attachments?.length) releaseStagedFiles(id, message.id);
+    }
   }
   function serviceTurnFor(runtime, params, turnId = params.turnId) {
     const turn = runtime.serviceTurn;
@@ -901,6 +924,7 @@ export function createHub(
             clientCapabilities: {},
             clientInfo: { name: 'mayplane', version: '0.2.0' },
           });
+          runtime.supportsImages = result.agentCapabilities?.promptCapabilities?.image === true;
           if (session) {
             runtime.sshMcpSupported = !!runtime.sshMcp &&
               result.agentCapabilities?.mcpCapabilities?.http === true;
@@ -1038,6 +1062,7 @@ export function createHub(
         chatExecution: true,
         serviceWorkspace: true,
         chatMentions: true,
+        chatAttachments: true,
         hostSsh: true,
       },
       sessions: sessions().sort((a, b) =>
@@ -1095,9 +1120,13 @@ export function createHub(
         s.cwd = data.cwd;
         if (importing && !allowActive && s.provider === 'codex' && mode)
           s.mode = mode;
+        const savedPrompts = new Map(s.secret.messages.filter((message) => message.attachments?.length).map((message) => [message.id, message]));
         let draftingTurn = false, harnessTurn = false, customizingTurn = false;
         s.secret.messages = data.messages.map((message) => {
           if (message.role === 'user') {
+            const attachmentPrompt = unwrapChatAttachments(message.content);
+            if (attachmentPrompt) message = { ...message, content: attachmentPrompt.text };
+            const savedPrompt = attachmentPrompt && savedPrompts.get(attachmentPrompt.id);
             const task = unwrapHarnessInput(message.content);
             harnessTurn = task !== null;
             const targets = unwrapChatTargetsInput(task ?? message.content);
@@ -1107,11 +1136,11 @@ export function createHub(
             customizingTurn = customization !== null;
             if (customizingTurn) {
               draftingTurn = false;
-              return { ...message, content: customization, ...mentions };
+              return savedPrompt || { ...message, content: customization, ...mentions };
             }
             const visible = visibleServiceChatInput(input);
             draftingTurn = visible.content !== input;
-            return { ...message, ...visible, ...mentions };
+            return savedPrompt || { ...message, ...visible, ...mentions };
           }
           if (message.role === 'assistant') {
             let content = harnessTurn
@@ -1404,6 +1433,7 @@ export function createHub(
         throw error;
       }
       services.forgetServices(result.deletedServices);
+      for (const id of result.deletedChats) releaseStagedFiles(id);
       if (plan.kind === 'machine') {
         services.forgetMachine(plan.id);
         connectors.revoke(plan.id);
@@ -1424,7 +1454,7 @@ export function createHub(
       if (plan.kind === 'machine') deletingMachines.delete(plan.id);
     }
   }
-  async function handle(path, method, body, send, ownerId) {
+  async function handle(path, method, body, send, ownerId, attachments = []) {
     if (!path.startsWith('/api/hub')) return false;
     if (path === '/api/hub/notifications/push') {
       push.handle(method, body, ownerId, send);
@@ -2071,6 +2101,13 @@ export function createHub(
         return true;
       }
       if (method === 'POST' && sm[2] === 'message') {
+        const files = attachments;
+        assert(
+          typeof body?.message === 'string' &&
+            (body.message.trim() || files.length) &&
+            body.message.length <= 32000,
+          'Введите сообщение до 32 000 символов или прикрепите файл.',
+        );
         assert(
           !nativeChanges.has(s.id),
           'Дождитесь синхронизации истории',
@@ -2116,12 +2153,6 @@ export function createHub(
           'Дождитесь ответа или остановите выполнение',
           409,
         );
-        assert(
-          typeof body.message === 'string' &&
-            body.message.trim() &&
-            body.message.length <= 32000,
-          'Сообщение: от 1 до 32000 символов',
-        );
         const serviceRequest = serviceChatRequest(body.message);
         assert(!serviceRequest || !body.customizeServiceId, 'Выберите оформление или настройку сервиса для этого сообщения');
         const customization = body.customizeServiceId ? customizationTarget(body.customizeServiceId) : null;
@@ -2153,9 +2184,12 @@ export function createHub(
             !x.customTitle &&
             !x.secret.messages.some((m) => m.role === 'user')
           )
-            x.title = message.slice(0, 70);
+            x.title = (message || files[0]?.name || 'Диалог').slice(0, 70);
         });
-        let connectingRuntime;
+        const userMessageId = randomUUID();
+        const transfer = files.length ? new AbortController() : null;
+        if (transfer) pendingFiles.set(s.id, transfer);
+        let connectingRuntime, staged;
         try {
           connectingRuntime = await runtimeFor(
               sessionMachine,
@@ -2175,25 +2209,56 @@ export function createHub(
             'Обновите агент на хосте до версии с поддержкой MCP по HTTP для работы через SSH.',
             409,
           );
+          if (transfer) {
+            const signal = AbortSignal.any([transfer.signal, AbortSignal.timeout(45000)]);
+            try {
+              staged = await stageChatFiles(sessionMachine, files, connectors, signal);
+            } catch (error) {
+              if (error.status) throw error;
+              assert(false, 'Не удалось передать вложения на машину агента.', 502);
+            }
+            transfer.signal.throwIfAborted();
+            assert(canUpdateSession(s.id) && !ready.rpc.dead && load(s.id, 'session').status === 'connecting',
+              'Связь с агентом прервана. Черновик можно отправить снова.', 409);
+          }
+          const metadata = {
+            ...(command ? { command } : {}),
+            ...(mentions.length ? { mentions: visibleChatMentions(mentions) } : {}),
+            ...(staged ? { attachments: files.map(chatFileMetadata) } : {}),
+          };
+          if (staged) {
+            store.db.exec('BEGIN IMMEDIATE');
+            try {
+              for (const file of files) store.saveChatAttachment(s.id, file);
+              addMessage(s.id, 'user', message, userMessageId, false, metadata);
+              store.db.exec('COMMIT');
+            } catch (error) {
+              store.db.exec('ROLLBACK');
+              throw error;
+            }
+            const previous = stagedFiles.get(s.id) || new Map();
+            previous.set(userMessageId, staged.release);
+            stagedFiles.set(s.id, previous);
+          } else {
+            addMessage(s.id, 'user', message, userMessageId, false, metadata);
+          }
         } catch (error) {
-          if (connectingRuntime?.cancelled)
+          if (staged) void staged.release().catch(() => {});
+          if (connectingRuntime?.cancelled || transfer?.signal.aborted)
             throw Object.assign(
               new Error('Отправка отменена. Черновик можно отправить снова.'),
               { status: 409 },
             );
-          if (!connectingRuntime?.cancelled)
+          if (canUpdateSession(s.id))
             updateSession(s.id, (x) => {
               x.status = 'error';
               x.authError = error.status === 403 ? error.message : null;
               x.secret.errorMessage = error.message?.slice(0, 2000);
             });
           throw error;
+        } finally {
+          if (transfer && pendingFiles.get(s.id) === transfer) pendingFiles.delete(s.id);
         }
-        const userMessageId = randomUUID();
-        addMessage(s.id, 'user', message, userMessageId, false, {
-          ...(command ? { command } : {}),
-          ...(mentions.length ? { mentions: visibleChatMentions(mentions) } : {}),
-        });
         // Accept promptly; native agent events update the durable session asynchronously.
         void (async () => {
           let runningRuntime, messageId;
@@ -2243,6 +2308,7 @@ export function createHub(
               ? beginHarnessTurn(s, r.cwd, input)
               : null;
             const text = r.harnessTurn?.input ?? input;
+            const prompt = chatPromptWithFiles(text, userMessageId, files, staged?.paths, s.provider, r.supportsImages);
             if (targets.size)
               r.sshTurn = { targets, controller: new AbortController(), approvals: new Map(), calls: 0 };
             const timer = setTimeout(
@@ -2261,7 +2327,7 @@ export function createHub(
             if (s.provider === 'codex') {
               const result = await r.rpc.request('turn/start', {
                 threadId: r.nativeId,
-                input: [{ type: 'text', text }],
+                input: prompt,
                 ...(s.model ? { model: s.model } : {}),
                 effort: s.reasoning || r.defaultReasoning || null,
               });
@@ -2278,7 +2344,7 @@ export function createHub(
                 'session/prompt',
                 {
                   sessionId: r.nativeId,
-                  prompt: [{ type: 'text', text }],
+                  prompt,
                 },
                 30 * 60 * 1000,
               );
@@ -2357,6 +2423,7 @@ export function createHub(
         return true;
       }
       if (method === 'POST' && sm[2] === 'stop') {
+        pendingFiles.get(s.id)?.abort();
         const r = runtimes.get(s.id);
         const closeAfterStop = r?.serviceTurn || r?.harnessTurn || r?.sshTurn ||
           r?.autoApproved > 0 || s.autoApprove === true;
@@ -2734,6 +2801,8 @@ export function createHub(
       accounts.close();
       clearInterval(sampler);
       for (const r of runtimes.values()) r.rpc?.close();
+      for (const transfer of pendingFiles.values()) transfer.abort();
+      for (const id of stagedFiles.keys()) releaseStagedFiles(id);
       for (const t of tasks.values()) {
         clearTimeout(t.timer);
         t.process.close();

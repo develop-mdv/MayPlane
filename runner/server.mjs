@@ -40,6 +40,8 @@ import { createHub } from './hub.mjs';
 import { createOwnerAuth } from './owner-auth.mjs';
 import { proxyFrontend, browserSecurityHeaders } from './web-proxy.mjs';
 import { runtimeConfig } from './config.mjs';
+import { chatAttachmentDownload, chatAttachmentMessage, chatMessageBodySize } from '../lib/chat-attachments.mjs';
+import { attachmentResponse, readChatForm } from './chat-attachments.mjs';
 
 export function createApp({
   store,
@@ -132,9 +134,14 @@ export function createApp({
     };
     try {
       const webhook = path.match(/^\/api\/webhooks\/github\/([a-f0-9-]+)$/);
+      const contentType = req.headers['content-type'] || '';
+      const chatForm = req.method === 'POST' && chatAttachmentMessage.test(path) &&
+        /^multipart\/form-data(?:;|$)/i.test(contentType);
       let ownerSession;
       const authRoute = auth && path.startsWith('/api/auth/');
-      if (!webhook && !authRoute && auth) ownerSession = auth.requireOwner(req);
+      if (!webhook && !authRoute && auth) ownerSession = chatForm
+        ? auth.requireOwner(req, true, 'multipart/form-data')
+        : auth.requireOwner(req);
       if (!webhook && !authRoute && !auth) {
         const ip = req.socket.remoteAddress;
         const failure = failures.get(ip);
@@ -154,17 +161,33 @@ export function createApp({
         }
         failures.delete(ip);
       }
-      let raw = Buffer.alloc(0);
-      for await (const chunk of req) {
+      const download = req.method === 'GET' && path.match(chatAttachmentDownload);
+      if (download) {
+        const file = store.chatAttachment(download[1], download[2]);
+        assert(file, 'Вложение не найдено', 404);
+        const forceDownload = new URL(req.url, 'http://localhost').searchParams.has('download');
+        res.writeHead(200, attachmentResponse(file, forceDownload));
+        return res.end(file.bytes);
+      }
+      const bodyLimit = chatForm ? chatMessageBodySize : authRoute ? 8192 : 131072;
+      assert(!(Number(req.headers['content-length']) > bodyLimit), 'Слишком большой запрос', 413);
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        size += chunk.length;
         assert(
-          raw.length + chunk.length <= (authRoute ? 8192 : 131072),
+          size <= bodyLimit,
           'Слишком большой запрос',
           413,
         );
-        raw = Buffer.concat([raw, chunk]);
+        chunks.push(chunk);
       }
+      const raw = Buffer.concat(chunks, size);
       let body = {};
-      if (raw.length) {
+      let attachments;
+      if (chatForm) {
+        ({ body, attachments } = await readChatForm(raw, contentType));
+      } else if (raw.length) {
         try {
           body = JSON.parse(raw);
         } catch {
@@ -184,6 +207,7 @@ export function createApp({
             send(value, status);
           },
           ownerSession?.id,
+          attachments,
         ))
       )
         return;

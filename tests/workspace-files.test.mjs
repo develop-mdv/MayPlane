@@ -199,9 +199,9 @@ async function fixture(t, { runCommand } = {}) {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         Authorization: `Bearer ${auth}`,
-        'Content-Type': 'application/json',
+        ...(body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
     });
   const json = async (path, body, status = 200) => {
     const response = await request(path, body);
@@ -445,7 +445,7 @@ test('an unscanned subtree cannot make an existing file look newly created', () 
   );
 });
 
-test('paired connector serves the same directory and preview requests on its own machine', async (t) => {
+test('paired connector serves workspace previews and stages chat attachments on its own machine', async (t) => {
   const { dir, work, store, origin, json } = await fixture(t, {
     runCommand: async (cwd) =>
       writeFile(join(cwd, 'hello_world.py'), 'print("Connector")\n'),
@@ -501,16 +501,18 @@ test('paired connector serves the same directory and preview requests on its own
       201,
     );
     const endpoint = `/sessions/${session.id}`;
-    await json(
-      `${endpoint}/message`,
-      { message: 'Create a file on the connected computer' },
-      202,
-    );
+    const form = new FormData();
+    form.set('message', JSON.stringify({ message: 'Create a file on the connected computer' }));
+    form.append('files', new Blob([Buffer.alloc(1024 * 1024, 0x9a)]), 'connector-data.bin');
+    await json(`${endpoint}/message`, form, 202);
     const detail = await waitFor(
       () => json(endpoint),
       (value) => value.status === 'idle' && value.messages.length,
     );
     const report = await json(`${endpoint}/changes/${detail.changedTurns[0]}`);
+    const [attachment] = detail.messages.find((message) => message.role === 'user').attachments;
+    assert.equal(attachment.name, 'connector-data.bin');
+    assert.equal(attachment.size, 1024 * 1024);
     assert.equal(report.workspaceEdits[0].path, 'hello_world.py');
     assert.equal(report.workspaceEdits[0].after.text, 'print("Connector")\n');
   } finally {

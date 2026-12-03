@@ -72,7 +72,14 @@ export type AgentSession = {
   createdAt: string;
   updatedAt: string;
 };
+export type ChatAttachment = {
+  id: string;
+  name: string;
+  size: number;
+  imageType: string | null;
+};
 export type AgentMessage = {
+  attachments?: ChatAttachment[];
   id: string;
   role: 'user' | 'assistant' | 'tool' | 'system';
   content: string;
@@ -300,6 +307,7 @@ export type HubSnapshot = {
     chatExecution?: boolean;
     serviceWorkspace?: boolean;
     chatMentions?: boolean;
+    chatAttachments?: boolean;
     hostSsh?: boolean;
   };
   accounts?: AgentAccount[];
@@ -434,7 +442,7 @@ export function useHub(ws: Workspace) {
   const mutate = useCallback(
     async <T>(
       path: string,
-      body: Record<string, unknown> = {},
+      body: Record<string, unknown> | FormData = {},
       method = 'POST',
     ) => {
       const result = await api<T>('/hub' + path, method, body);

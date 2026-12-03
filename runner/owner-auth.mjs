@@ -184,7 +184,7 @@ export function createOwnerAuth(
         403,
       );
   }
-  function mutation(req, session) {
+  function mutation(req, session, contentType = 'application/json') {
     transport(req);
     assert(
       origins.includes(req.headers.origin) &&
@@ -193,9 +193,8 @@ export function createOwnerAuth(
       403,
     );
     assert(
-      String(req.headers['content-type'] || '').split(';')[0] ===
-        'application/json',
-      'Требуется application/json',
+      String(req.headers['content-type'] || '').split(';')[0].toLowerCase() === contentType,
+      'Требуется ' + contentType,
       415,
     );
     if (session)
@@ -208,6 +207,7 @@ export function createOwnerAuth(
   function requireOwner(
     req,
     write = !['GET', 'HEAD', 'OPTIONS'].includes(req.method),
+    contentType,
   ) {
     transport(req);
     assert(
@@ -217,7 +217,7 @@ export function createOwnerAuth(
     );
     const session = identify(req);
     assert(session, 'Войдите в MayPlane', 401);
-    if (write) mutation(req, session);
+    if (write) mutation(req, session, contentType);
     return session;
   }
   function setCookie(res, value, age) {

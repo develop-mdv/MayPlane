@@ -32,19 +32,24 @@ export function equal(a, b) {
   return timingSafeEqual(x, y);
 }
 export function seal(text, key) {
+  return sealBytes(Buffer.from(text, 'utf8'), key).toString('base64');
+}
+export function sealBytes(bytes, key) {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
-  const payload = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), payload]).toString('base64');
+  const payload = Buffer.concat([cipher.update(bytes), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), payload]);
 }
 export function unseal(text, key) {
-  const bytes = Buffer.from(text, 'base64');
+  return unsealBytes(Buffer.from(text, 'base64'), key).toString('utf8');
+}
+export function unsealBytes(bytes, key) {
   const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
   cipher.setAuthTag(bytes.subarray(12, 28));
   return Buffer.concat([
     cipher.update(bytes.subarray(28)),
     cipher.final(),
-  ]).toString('utf8');
+  ]);
 }
 export function envEntries(text) {
   return parseEnvDocument(text).rows.map(({ key, value }) => [key, value]);

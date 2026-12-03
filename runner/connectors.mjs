@@ -20,6 +20,26 @@ export function attachConnectors(server, store) {
   const send = (socket, data) => {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data));
   };
+  function workspaceRequest(peer, request, requestId, signal) {
+    assert(!signal.aborted, workspaceTimeoutError().message, 504);
+    return new Promise((resolve, reject) => {
+      const finish = (result, error, status) => {
+        signal.removeEventListener('abort', abort);
+        peer.inspections.delete(requestId);
+        if (result && typeof result === 'object') resolve(result);
+        else reject(Object.assign(new Error(typeof error === 'string' ? error.slice(0, 300) : 'Коннектор не вернул данные.'), {
+          status: Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502,
+        }));
+      };
+      const abort = () => {
+        send(peer.ws, { type: 'workspace-cancel', id: requestId });
+        finish(null, workspaceTimeoutError().message, 504);
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      peer.inspections.set(requestId, finish);
+      send(peer.ws, { ...request, id: requestId });
+    });
+  }
   const upgrade = (req, socket, head) => {
     if (requestPath(req.url) !== '/api/connector') return;
     const key = String(req.headers.authorization || '').replace(/^Bearer /, '');
@@ -106,6 +126,7 @@ export function attachConnectors(server, store) {
           if (!s) return ws.close();
           const m = data.metrics;
           peer.workspaceFiles = data.workspaceFiles === true;
+          peer.chatFiles = data.chatFiles === true;
           Object.assign(s, {
             ...resourceMetrics(m),
             status: 'online',
@@ -247,25 +268,28 @@ export function attachConnectors(server, store) {
       assert(peer, 'Компьютер отключён. Запустите коннектор.', 409);
       assert(peer.workspaceFiles, 'Обновите коннектор на компьютере для просмотра файлов и Git.', 409);
       assert(workspaceOperations.includes(operation), 'Неизвестная операция просмотра');
-      assert(!signal.aborted, workspaceTimeoutError().message, 504);
+      return workspaceRequest(peer, { type: 'workspace', operation, options }, randomUUID(), signal);
+    },
+    async stageChatFiles(id, files, signal) {
+      const peer = peers.get(id);
+      assert(peer, 'Компьютер отключён. Запустите коннектор.', 409);
+      assert(peer.chatFiles, 'Обновите коннектор на компьютере для отправки вложений.', 409);
       const requestId = randomUUID();
-      return new Promise((resolve, reject) => {
-        const finish = (result, error, status) => {
-          signal.removeEventListener('abort', abort);
-          peer.inspections.delete(requestId);
-          if (result && typeof result === 'object') resolve(result);
-          else reject(Object.assign(new Error(typeof error === 'string' ? error.slice(0, 300) : 'Коннектор не вернул данные.'), {
-            status: Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502,
-          }));
-        };
-        const abort = () => {
-          send(peer.ws, { type: 'workspace-cancel', id: requestId });
-          finish(null, workspaceTimeoutError().message, 504);
-        };
-        signal.addEventListener('abort', abort, { once: true });
-        peer.inspections.set(requestId, finish);
-        send(peer.ws, { type: 'workspace', id: requestId, operation, options });
-      });
+      const release = async () => send(peer.ws, { type: 'workspace-cancel', id: requestId });
+      const result = await workspaceRequest(peer, {
+        type: 'chat-files',
+        files: files.map(({ name, imageType, bytes }) => ({
+          name, imageType, data: bytes.toString('base64'),
+        })),
+      }, requestId, signal);
+      try {
+        assert(Array.isArray(result.paths) && result.paths.length === files.length, 'Коннектор не вернул пути вложений', 502);
+        for (const path of result.paths) projectPath(path, store.get('servers', id)?.platform);
+        return { paths: result.paths, release };
+      } catch (error) {
+        await release();
+        throw error;
+      }
     },
     async open(id, options) {
       const peer = peers.get(id);
@@ -286,13 +310,15 @@ export function attachConnectors(server, store) {
           peer.streams.delete(processId);
         },
       };
-      stream.input.on('data', (chunk) =>
-        send(peer.ws, {
-          type: 'stdin',
-          id: processId,
-          data: chunk.toString('base64'),
-        }),
-      );
+      stream.input.on('data', (chunk) => {
+        const frameSize = 512 * 1024;
+        for (let offset = 0; offset < chunk.length; offset += frameSize)
+          send(peer.ws, {
+            type: 'stdin',
+            id: processId,
+            data: chunk.subarray(offset, offset + frameSize).toString('base64'),
+          });
+      });
       peer.streams.set(processId, stream);
       send(peer.ws, { type: 'spawn', id: processId, ...options });
       return stream;

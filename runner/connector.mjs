@@ -7,6 +7,8 @@ import { localMetrics, localProcess, projectPath } from './machine-process.mjs';
 import { assert } from './security.mjs';
 import { configureConnectorService } from './connector-service.mjs';
 import { inspectWorkspace, workspaceTimeout } from './workspace-files.mjs';
+import { chatAttachmentLimit, chatFileWireSize } from '../lib/chat-attachments.mjs';
+import { stageLocalChatFiles } from './chat-attachments.mjs';
 
 if (process.argv.includes('--help')) {
   console.log(
@@ -78,14 +80,20 @@ const processes = new Map();
 function connect() {
   socket = new WebSocket(url, {
     headers: { Authorization: `Bearer ${token}` },
-    maxPayload: 1024 * 1024,
+    maxPayload: chatFileWireSize,
   });
   const connection = socket;
   const inspections = new Map();
+  const stagedChats = new Map();
+  const releaseChatFiles = (id) => {
+    const release = stagedChats.get(id);
+    stagedChats.delete(id);
+    if (release) void release().catch(() => {});
+  };
   const send = (data) => {
     if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify(data));
   };
-  const metrics = () => send({ type: 'metrics', metrics: localMetrics(), workspaceFiles: true });
+  const metrics = () => send({ type: 'metrics', metrics: localMetrics(), workspaceFiles: true, chatFiles: true });
   let interval;
   socket.on('open', () => {
     console.log('MayPlane: защищённое соединение с панелью открыто');
@@ -101,17 +109,37 @@ function connect() {
     }
     if (message.type === 'workspace-cancel') {
       inspections.get(message.id)?.abort();
+      releaseChatFiles(message.id);
       return;
     }
-    if (message.type === 'workspace') {
-      if (typeof message.id !== 'string' || inspections.has(message.id)) return;
+    if (message.type === 'workspace' || message.type === 'chat-files') {
+      if (typeof message.id !== 'string' || inspections.has(message.id) || stagedChats.has(message.id)) return;
       const reply = (body) => send({ type: 'workspace-result', id: message.id, ...body });
       if (inspections.size >= 8)
         return reply({ error: 'Компьютер обрабатывает другие запросы. Повторите попытку.', status: 429 });
       const controller = new AbortController();
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(workspaceTimeout)]);
+      const staging = message.type === 'chat-files';
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(staging ? 45000 : workspaceTimeout)]);
       inspections.set(message.id, controller);
-      void inspectWorkspace(message.operation, message.options, undefined, signal)
+      const perform = async () => {
+        if (!staging) return inspectWorkspace(message.operation, message.options, undefined, signal);
+        assert(Array.isArray(message.files), 'Некорректные вложения');
+        const files = message.files.map(({ name, imageType, data }) => {
+          assert(typeof name === 'string' && typeof data === 'string', 'Некорректное вложение');
+          const bytes = Buffer.from(data, 'base64');
+          return { name, imageType, bytes, size: bytes.length };
+        });
+        const limit = chatAttachmentLimit(files);
+        assert(!limit, limit, 413);
+        const { paths, release } = await stageLocalChatFiles(files, signal);
+        if (signal.aborted) {
+          await release();
+          signal.throwIfAborted();
+        }
+        stagedChats.set(message.id, release);
+        return { paths };
+      };
+      void perform()
         .then((result) => reply({ result }), (error) => reply({ error: error.message, status: error.status }))
         .finally(() => inspections.delete(message.id));
       return;
@@ -186,6 +214,7 @@ function connect() {
     }
     clearInterval(interval);
     for (const controller of inspections.values()) controller.abort();
+    for (const id of stagedChats.keys()) releaseChatFiles(id);
     for (const p of processes.values()) p.close();
     processes.clear();
     if (!stopped) {

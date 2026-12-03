@@ -244,9 +244,9 @@ export async function runCommand(
     );
   });
 }
-export async function put(client, path, text, { preserveMode = false } = {}) {
+export async function put(client, path, text, { preserveMode = false, signal = operationSignal() } = {}) {
   checkCancellation();
-  const signal = operationSignal();
+  if (signal?.aborted) throw cancellationError();
   let sftp, stream;
   const cancelled = Promise.withResolvers();
   const abort = () => {

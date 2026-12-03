@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal } from './security.mjs';
+import { seal, sealBytes, unseal, unsealBytes } from './security.mjs';
 export function openStore(directory, key) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const databasePath = join(directory, 'mayplane.sqlite');
@@ -16,6 +16,13 @@ export function openStore(directory, key) {
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS servers (id TEXT PRIMARY KEY, data TEXT NOT NULL, secret TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS settings (id TEXT PRIMARY KEY, data TEXT NOT NULL, secret TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS chat_attachments (
+   id TEXT PRIMARY KEY,
+   session_id TEXT NOT NULL REFERENCES settings(id) ON DELETE CASCADE,
+   data TEXT NOT NULL,
+   payload BLOB NOT NULL
+ );
+ CREATE INDEX IF NOT EXISTS idx_chat_attachments_session ON chat_attachments(session_id);
  CREATE TABLE IF NOT EXISTS git_connections (id TEXT PRIMARY KEY, data TEXT NOT NULL, secret TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, server_id TEXT NOT NULL REFERENCES servers(id), name TEXT NOT NULL, data TEXT NOT NULL, secret TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS idx_projects_server ON projects(server_id);
@@ -97,6 +104,19 @@ export function openStore(directory, key) {
     db,
     get,
     list,
+    saveChatAttachment(sessionId, { bytes, ...metadata }) {
+      db.prepare('INSERT INTO chat_attachments VALUES (?, ?, ?, ?)')
+        .run(metadata.id, sessionId, seal(JSON.stringify(metadata), key), sealBytes(bytes, key));
+    },
+    chatAttachment(sessionId, id) {
+      const row = db.prepare('SELECT data, payload FROM chat_attachments WHERE session_id=? AND id=?')
+        .get(sessionId, id);
+      if (!row) return null;
+      return { ...JSON.parse(unseal(row.data, key)), bytes: unsealBytes(row.payload, key) };
+    },
+    deleteChatAttachment(sessionId, id) {
+      db.prepare('DELETE FROM chat_attachments WHERE session_id=? AND id=?').run(sessionId, id);
+    },
     save(table, obj, secret) {
       const data = { ...obj };
       delete data.secret;

@@ -20,6 +20,7 @@ import {
   ShieldAlert,
   ArrowUpRight,
   FileDiff,
+  Paperclip,
   RefreshCw,
 } from 'lucide-react';
 import type { Server } from '@/lib/domain';
@@ -62,6 +63,8 @@ import {
 import { ServiceCustomizationCard } from './service-customization';
 import { PathField } from './path-picker';
 import { ChatEditor, type ChatEditorHandle, type DraftMention } from './chat-editor';
+import { DraftAttachmentChip, SentAttachments, type DraftAttachment } from './chat-attachments';
+import { chatAttachmentLimit, clipboardFiles } from '@/lib/chat-attachments.mjs';
 import { MentionPicker, MentionTag, mentionOptions } from './chat-mentions';
 import {
   inlineMentionRanges,
@@ -72,7 +75,9 @@ import {
   sshActions,
 } from '@/lib/chat-references.mjs';
 
-type ChatDraft = { text: string; mentions: DraftMention[] };
+type ChatDraft = { text: string; mentions: DraftMention[]; attachments: DraftAttachment[] };
+const emptyChatDraft: ChatDraft = { text: '', mentions: [], attachments: [] };
+let nextAttachmentId = 0;
 const chatDrafts = new WeakMap<object, Map<string, ChatDraft>>();
 const chatCustomization = new WeakMap<object, Map<string, string>>();
 const shiftMentions = (mentions: DraftMention[], offset: number) => offset
@@ -727,9 +732,9 @@ export function AgentChat({
     (sessionId ? chatCustomization.get(api)?.get(sessionId) || '' : ''));
   const [detail, setDetail] = useState<SessionDetail | null>(null),
     [composition, setComposition] = useState<ChatDraft>(() => {
-      const saved = (sessionId && chatDrafts.get(api)?.get(sessionId)) || { text: '', mentions: [] };
+      const saved = (sessionId && chatDrafts.get(api)?.get(sessionId)) || emptyChatDraft;
       const text = customizeServiceId ? splitServiceChatCommand(saved.text)?.content ?? saved.text : saved.text;
-      return text === saved.text ? saved : { text, mentions: shiftMentions(saved.mentions, text.length - saved.text.length) };
+      return text === saved.text ? saved : { ...saved, text, mentions: shiftMentions(saved.mentions, text.length - saved.text.length) };
     }),
     [error, setError] = useState(''),
     [detailError, setDetailError] = useState(''),
@@ -754,20 +759,34 @@ export function AgentChat({
     follow = useRef(true),
     composer = useRef<ChatEditorHandle>(null);
   const mounted = useRef(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const handledTarget = useRef<typeof noticeTarget>(null);
-  const { text: draft, mentions } = composition;
-  function rememberDraft(text: string, references: DraftMention[] = []) {
-    const next = { text, mentions: references };
+  const { text: draft, mentions, attachments } = composition;
+  function rememberComposition(next: ChatDraft) {
     if (sessionId) {
       let drafts = chatDrafts.get(api);
       if (!drafts) {
         drafts = new Map();
         chatDrafts.set(api, drafts);
       }
-      if (text) drafts.set(sessionId, next);
+      if (next.text || next.attachments.length) drafts.set(sessionId, next);
       else drafts.delete(sessionId);
     }
-    setComposition(next);
+    if (mounted.current) setComposition(next);
+  }
+  function rememberDraft(text: string, references: DraftMention[] = []) {
+    rememberComposition({ text, mentions: references, attachments });
+  }
+  function addAttachments(files: File[]) {
+    if (attachmentsDisabled || !files.length) return;
+    const limit = chatAttachmentLimit([...attachments.map(({ file }) => file), ...files]);
+    setError(limit);
+    if (!limit) rememberComposition({
+      ...composition,
+      attachments: [...attachments, ...files.map((file) => ({ id: ++nextAttachmentId, file }))],
+    });
   }
   async function reload() {
     if (!sessionId) return;
@@ -852,6 +871,8 @@ export function AgentChat({
   const commandAttached = !!command?.separated;
   const serviceChatAvailable = !!hub.data.capabilities?.serviceChat;
   const mentionsAvailable = !!hub.data.capabilities?.chatMentions;
+  const attachmentsAvailable = !!hub.data.capabilities?.chatAttachments;
+  const attachmentsDisabled = !attachmentsAvailable || disabled || sending || !!session?.archived;
   const chatOnHost = session?.machineId === hub.data.localMachineId;
   const executionAvailable = !!hub.data.capabilities?.chatExecution;
   const customizationsAvailable = !!hub.data.capabilities?.serviceWorkspace;
@@ -1001,7 +1022,7 @@ export function AgentChat({
     }
   }
   async function send(confirmNativeHandoff = false) {
-    if (!session || !draft.trim() || chatBusy || commandUnavailable || missingCustomization) return;
+    if (!session || (!draft.trim() && !attachments.length) || chatBusy || commandUnavailable || missingCustomization) return;
     if (live?.nativeHandoffPending && !confirmNativeHandoff) {
       setNativeHandoff(true);
       return;
@@ -1012,7 +1033,7 @@ export function AgentChat({
     setSending(true);
     setError('');
     try {
-      await hub.mutate(`/sessions/${session.id}/message`, {
+      const message = {
         message: sent.text,
         ...(confirmNativeHandoff
           ? {
@@ -1024,14 +1045,27 @@ export function AgentChat({
           mentions: sent.mentions.map(({ kind, id, start, end }) => ({ kind, id, start, end })),
         } : {}),
         ...(customizeService ? { customizeServiceId: customizeService.id } : {}),
-      });
+      };
+      let payload: typeof message | FormData = message;
+      if (sent.attachments.length) {
+        const form = new FormData();
+        form.set('message', JSON.stringify(message));
+        for (const { file } of sent.attachments) form.append('files', file);
+        payload = form;
+      }
+      await api(`/hub/sessions/${session.id}/message`, 'POST', payload);
       const drafts = chatDrafts.get(api);
-      if (drafts && drafts.get(session.id) === savedDraft) drafts.delete(session.id);
+      const latest = drafts?.get(session.id);
+      if (latest === savedDraft) rememberComposition(emptyChatDraft);
+      else if (latest && sent.attachments.length) {
+        rememberComposition({ ...latest, attachments: latest.attachments.filter((file) => !sent.attachments.includes(file)) });
+      }
       if (mounted.current) {
-        setComposition((value) => (value === sent ? { text: '', mentions: [] } : value));
         follow.current = true;
-        await reload();
+        await Promise.allSettled([reload(), hub.refresh()]);
         composer.current?.focus();
+      } else {
+        void hub.refresh().catch(() => {});
       }
     } catch (e) {
       setError((e as Error).message);
@@ -1329,6 +1363,7 @@ export function AgentChat({
                           </div>
                         )}
                       {text && <RichText text={text} mentions={m.mentions} />}
+                      {!!m.attachments?.length && <SentAttachments sessionId={session!.id} files={m.attachments} />}
                       {m.role === 'user' && currentDetail?.changedTurns?.includes(m.id) && (
                         <button type="button" className="text-button chat-turn-changes" onClick={() => onOpenChanges(m.id)}>
                           <FileDiff size={14} /> Правки по этому запросу
@@ -1396,13 +1431,48 @@ export function AgentChat({
           )}
           {autoApproveDialog !== session.id && <ErrorText error={executionError} />}
           <div className="composer-entry">
+            {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The file picker provides the keyboard alternative to dropping files. */}
             <form
-              className={`chat-composer ${disabled || session.archived ? 'disabled' : ''}${commandAttached ? ' with-command' : ''}`}
+              className={`chat-composer ${disabled || session.archived ? 'disabled' : ''}${commandAttached ? ' with-command' : ''}${draggingFiles && !attachmentsDisabled ? ' dragging-files' : ''}`}
               onSubmit={(e) => {
                 e.preventDefault();
                 void send();
               }}
+              onDragEnter={(e) => {
+                if (!e.dataTransfer.types.includes('Files')) return;
+                e.preventDefault();
+                if (++dragDepth.current === 1) setDraggingFiles(true);
+              }}
+              onDragOver={(e) => {
+                if (!e.dataTransfer.types.includes('Files')) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = attachmentsDisabled ? 'none' : 'copy';
+              }}
+              onDragLeave={() => {
+                if (dragDepth.current > 0 && --dragDepth.current === 0) setDraggingFiles(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                dragDepth.current = 0;
+                setDraggingFiles(false);
+                addAttachments(Array.from(e.dataTransfer.files));
+              }}
             >
+              {!!attachments.length && (
+                <ul className="chat-attachments draft" aria-label="Прикреплённые файлы">
+                  {attachments.map((file) => (
+                    <DraftAttachmentChip
+                      key={file.id}
+                      attachment={file}
+                      disabled={attachmentsDisabled}
+                      onRemove={() => {
+                        setError('');
+                        rememberComposition({ ...composition, attachments: attachments.filter((item) => item !== file) });
+                      }}
+                    />
+                  ))}
+                </ul>
+              )}
               {commandAttached && (
                 <div className="composer-command-token">
                   <ServiceCommandTag onRemove={removeCommand} />
@@ -1434,6 +1504,13 @@ export function AgentChat({
                   setCommandsRequested(false);
                 }}
                 onCaret={setCaret}
+                onPasteFiles={(data) => {
+                  if (attachmentsDisabled) return false;
+                  const files = clipboardFiles(data);
+                  if (!files.length) return false;
+                  addAttachments(files);
+                  return true;
+                }}
                 onChange={({ text, mentions }) => {
                   setCommandsRequested(false);
                   setSuggestionsDismissed(false);
@@ -1602,6 +1679,30 @@ export function AgentChat({
               )}
               <div className="composer-toolbar">
                 <div>
+                  {attachmentsAvailable && !session.archived && (
+                    <>
+                      <input
+                        type="file"
+                        ref={fileInput}
+                        multiple
+                        hidden
+                        onChange={(e) => {
+                          addAttachments(Array.from(e.currentTarget.files || []));
+                          e.currentTarget.value = '';
+                        }}
+                      />
+                      <button
+                        className="composer-attach"
+                        type="button"
+                        disabled={attachmentsDisabled}
+                        onClick={() => fileInput.current?.click()}
+                        aria-label="Прикрепить файлы"
+                        title="Прикрепить файлы"
+                      >
+                        <Paperclip size={18} />
+                      </button>
+                    </>
+                  )}
                   {!session.archived && (
                     <button
                       type="button"
@@ -1669,7 +1770,7 @@ export function AgentChat({
                   <button
                     className="send-button"
                     type="submit"
-                    disabled={!draft.trim() || chatBusy || commandUnavailable || missingCustomization}
+                    disabled={(!draft.trim() && !attachments.length) || chatBusy || commandUnavailable || missingCustomization}
                     aria-label="Отправить сообщение"
                   >
                     {sending ? (

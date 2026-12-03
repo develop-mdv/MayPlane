@@ -57,7 +57,7 @@ caddyfile() {
   if [[ "$MODE" = ip ]]; then
     printf '  tls {\n    issuer acme {\n      dir https://acme-v02.api.letsencrypt.org/directory\n      profile shortlived\n    }\n  }\n'
   fi
-  printf '  encode zstd gzip\n  request_body {\n    max_size 1MB\n  }\n  reverse_proxy 127.0.0.1:8788\n}\n'
+  printf '  encode zstd gzip\n  @chat_message {\n    method POST\n    path_regexp ^/api/hub/sessions/[a-f0-9-]+/message$\n  }\n  request_body @chat_message {\n    max_size 22MB\n  }\n  @other_requests not path_regexp ^/api/hub/sessions/[a-f0-9-]+/message$\n  request_body @other_requests {\n    max_size 1MB\n  }\n  reverse_proxy 127.0.0.1:8788\n}\n'
 }
 if ((PRINT_CADDY)); then caddyfile; exit 0; fi
 if ((PLAN)); then printf '{"mode":"%s","address":"%s","url":"%s","bind":"127.0.0.1","port":8788,"frontendPort":8789,"automaticTls":%s,"service":"mayplane.service","data":"%s"}\n' "$MODE" "$ADDRESS" "$PUBLIC_URL" "$([[ "$MODE" = local ]] && echo false || echo true)" "$DATA"; exit 0; fi

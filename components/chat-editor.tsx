@@ -185,6 +185,7 @@ export function ChatEditor({
   onFocus,
   onBlur,
   onKeyDown,
+  onPasteFiles,
 }: Draft & {
   ref: Ref<ChatEditorHandle>;
   maxLength: number;
@@ -197,6 +198,7 @@ export function ChatEditor({
   onFocus: () => void;
   onBlur: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  onPasteFiles?: (data: DataTransfer) => boolean;
 }) {
   const editor = useRef<HTMLDivElement>(null);
   const lastSelection = useRef<Selection | null>(null);
@@ -329,6 +331,7 @@ export function ChatEditor({
       }}
       onPaste={(event) => {
         event.preventDefault();
+        if (onPasteFiles?.(event.clipboardData)) return;
         const selection = readSelection(event.currentTarget);
         const text = event.clipboardData.getData('text/plain');
         if (selection && text)

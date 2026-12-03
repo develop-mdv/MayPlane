@@ -27,19 +27,20 @@ async function apiRequest<T>(
     throw new Error(
       'Откройте нужную панель по её адресу и войдите там. Доступ между разными панелями не передаётся.',
     );
+  const multipart = body instanceof FormData;
   const response = await fetch(custom.url + '/api' + path, {
     method,
     credentials: 'same-origin',
     headers: {
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(body !== undefined && !multipart ? { 'Content-Type': 'application/json' } : {}),
       ...(!['GET', 'HEAD'].includes(method)
         ? { 'X-MayPlane-CSRF': panelCsrf() }
         : {}),
     },
     ...(method !== 'GET' && body !== undefined
-      ? { body: JSON.stringify(body) }
+      ? { body: multipart ? body : JSON.stringify(body) }
       : {}),
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(multipart ? 90000 : 30000),
   });
   const result = (await response
     .json()
