@@ -20,9 +20,11 @@ import {
   ShieldAlert,
   ArrowUpRight,
   FileDiff,
+  Mic,
   Paperclip,
   RefreshCw,
 } from 'lucide-react';
+import { useBrowserDictation } from '@/hooks/use-browser-dictation';
 import type { Server } from '@/lib/domain';
 import {
   activeSession,
@@ -764,6 +766,10 @@ export function AgentChat({
   const [draggingFiles, setDraggingFiles] = useState(false);
   const handledTarget = useRef<typeof noticeTarget>(null);
   const { text: draft, mentions, attachments } = composition;
+  const dictation = useBrowserDictation(completeDictation);
+  const capture = dictation.capture;
+  const finishingDictation = capture?.phase === 'stopping';
+  const microphoneLabel = capture ? 'Остановить диктовку' : 'Начать диктовку';
   function rememberComposition(next: ChatDraft) {
     if (sessionId) {
       let drafts = chatDrafts.get(api);
@@ -892,7 +898,7 @@ export function AgentChat({
   const draftContent = commandAttached && command ? command.content : draft;
   const draftOffset = draft.length - draftContent.length;
   const editorMentions = useMemo(() => shiftMentions(mentions, -draftOffset), [mentions, draftOffset]);
-  const suggestionsEnabled = composerFocused && !suggestionsDismissed && !disabled && !session?.archived;
+  const suggestionsEnabled = composerFocused && !suggestionsDismissed && !disabled && !session?.archived && !capture;
   const commandQuery = !commandAttached && caret !== null ? chatCommandQuery(draft, caret) : null;
   const commandPrefix = commandsRequested ? '' : commandQuery?.prefix;
   const commandMatches = suggestionsEnabled && !commandAttached && commandPrefix !== undefined
@@ -1021,14 +1027,30 @@ export function AgentChat({
       setChangingMode(false);
     }
   }
-  async function send(confirmNativeHandoff = false) {
-    if (!session || (!draft.trim() && !attachments.length) || chatBusy || commandUnavailable || missingCustomization) return;
+  function completeDictation(text: string, sendWhenReady: boolean) {
+    const separator = draft && !/\s$/u.test(draft) ? ' ' : '';
+    const room = 32000 - draft.length - separator.length;
+    const insert = text.slice(0, Math.max(0, room)).trimEnd();
+    if (text.length > room) setError('Сообщение: до 32000 символов');
+    if (!insert) return;
+    const next = { ...composition, text: draft + separator + insert };
+    rememberComposition(next);
+    if (sendWhenReady && text.length <= room) void send(false, next);
+  }
+  function submit() {
+    if (chatBusy || commandUnavailable || missingCustomization) return;
+    if (dictation.stop(true)) return;
+    dictation.clearError();
+    void send();
+  }
+  async function send(confirmNativeHandoff = false, sent = composition) {
+    if (!session || (!sent.text.trim() && !sent.attachments.length) || chatBusy || missingCustomization ||
+      (!serviceChatAvailable && splitServiceChatCommand(sent.text))) return;
     if (live?.nativeHandoffPending && !confirmNativeHandoff) {
       setNativeHandoff(true);
       return;
     }
     setNativeHandoff(false);
-    const sent = composition;
     const savedDraft = chatDrafts.get(api)?.get(session.id);
     setSending(true);
     setError('');
@@ -1424,6 +1446,7 @@ export function AgentChat({
                 : error || detailError || live?.authError || currentDetail?.errorMessage || ''
             }
           />
+          <ErrorText error={dictation.error} />
           {live?.authError && (
             <button className="hub-button" type="button" onClick={onAccounts}>
               Подключить аккаунт в настройках
@@ -1436,7 +1459,7 @@ export function AgentChat({
               className={`chat-composer ${disabled || session.archived ? 'disabled' : ''}${commandAttached ? ' with-command' : ''}${draggingFiles && !attachmentsDisabled ? ' dragging-files' : ''}`}
               onSubmit={(e) => {
                 e.preventDefault();
-                void send();
+                submit();
               }}
               onDragEnter={(e) => {
                 if (!e.dataTransfer.types.includes('Files')) return;
@@ -1480,6 +1503,7 @@ export function AgentChat({
               )}
               <ChatEditor
                 ref={composer}
+                hidden={!!capture}
                 controls={menuId}
                 activeDescendant={menuId && matchCount ? `${menuId}-${activeSuggestion}` : undefined}
                 text={draftContent}
@@ -1512,6 +1536,7 @@ export function AgentChat({
                   return true;
                 }}
                 onChange={({ text, mentions }) => {
+                  dictation.clearError();
                   setCommandsRequested(false);
                   setSuggestionsDismissed(false);
                   if (customizeServiceId && splitServiceChatCommand(text)) setCustomizeServiceId('');
@@ -1561,10 +1586,19 @@ export function AgentChat({
                     !window.matchMedia('(pointer: coarse)').matches
                   ) {
                     e.preventDefault();
-                    void send();
+                    submit();
                   }
                 }}
               />
+              {capture && (
+                <div className="chat-editor composer-dictation">
+                  <output className="composer-dictation-status">
+                    {finishingDictation ? 'Завершаем распознавание…'
+                      : capture.phase === 'starting' ? 'Подключаем микрофон…' : 'Диктовка…'}
+                  </output>
+                  {capture.text}
+                </div>
+              )}
               {!session.archived && (autoApprove || harnessEnabled || drafting || customizeServiceId || sshTargets.length > 0) && (
                 <div className="composer-context" aria-label="Режимы чата">
                   {autoApprove && <span className="risk"><ShieldAlert size={13} />Автоаппрув включён</span>}
@@ -1750,36 +1784,58 @@ export function AgentChat({
                     disabled={disabled}
                   />
                 </div>
-                {activeSession(live) ? (
-                  <button
-                    type="button"
-                    className="send-button stop"
-                    aria-label="Остановить выполнение"
-                    onClick={async () => {
-                      try {
-                        await hub.mutate(`/sessions/${session.id}/stop`);
-                        await reload();
-                      } catch (e) {
-                        setError((e as Error).message);
-                      }
-                    }}
-                  >
-                    <Square size={14} fill="currentColor" />
-                  </button>
-                ) : (
-                  <button
-                    className="send-button"
-                    type="submit"
-                    disabled={(!draft.trim() && !attachments.length) || chatBusy || commandUnavailable || missingCustomization}
-                    aria-label="Отправить сообщение"
-                  >
-                    {sending ? (
-                      <LoaderCircle className="spin" size={18} />
-                    ) : (
-                      <ArrowUp size={20} />
-                    )}
-                  </button>
-                )}
+                <div className="composer-actions">
+                  {(!session.archived || capture) && (
+                    <button
+                      type="button"
+                      className="composer-attach composer-microphone"
+                      data-recording={!!capture}
+                      disabled={finishingDictation || (!capture && (disabled || sending))}
+                      aria-label={microphoneLabel}
+                      title={microphoneLabel}
+                      onClick={() => {
+                        if (capture) dictation.stop();
+                        else {
+                          setError('');
+                          dictation.start();
+                        }
+                      }}
+                    >
+                      {finishingDictation ? <LoaderCircle className="spin" size={17} />
+                        : capture ? <Square size={13} fill="currentColor" /> : <Mic size={18} />}
+                    </button>
+                  )}
+                  {activeSession(live) ? (
+                    <button
+                      type="button"
+                      className="send-button stop"
+                      aria-label="Остановить выполнение"
+                      onClick={async () => {
+                        try {
+                          await hub.mutate(`/sessions/${session.id}/stop`);
+                          await reload();
+                        } catch (e) {
+                          setError((e as Error).message);
+                        }
+                      }}
+                    >
+                      <Square size={14} fill="currentColor" />
+                    </button>
+                  ) : (
+                    <button
+                      className="send-button"
+                      type="submit"
+                      disabled={finishingDictation || (!capture && !draft.trim() && !attachments.length) || chatBusy || commandUnavailable || missingCustomization}
+                      aria-label="Отправить сообщение"
+                    >
+                      {sending || finishingDictation ? (
+                        <LoaderCircle className="spin" size={18} />
+                      ) : (
+                        <ArrowUp size={20} />
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
             </form>
             {commandMenuOpen && (

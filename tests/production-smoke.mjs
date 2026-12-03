@@ -113,6 +113,7 @@ try {
     /frame-ancestors 'none'/,
   );
   assert.equal(page.headers.get('x-frame-options'), 'DENY');
+  assert.match(page.headers.get('permissions-policy'), /\bmicrophone=\(self\)/);
   assert.equal((await request('/api/hub')).status, 401);
   assert.equal((await request('/api/hub/notifications/push')).status, 401);
   const login = await request('/api/auth/login', {

@@ -1150,6 +1150,9 @@ a.chat-attachment:hover {
   color: var(--muted-foreground);
   pointer-events: none;
 }
+.chat-editor[hidden] {
+  display: none;
+}
 .chat-composer.with-command .chat-editor {
   padding-top: 8px;
 }
@@ -1586,6 +1589,22 @@ a.chat-attachment:hover {
 .workspace-app .send-button.stop {
   background: #d0d5cf;
   color: #26352b;
+}
+.composer-toolbar > .composer-actions {
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+.composer-microphone[data-recording='true'],
+.composer-microphone[data-recording='true']:hover:enabled {
+  background: #493330;
+  color: #f7b2aa;
+}
+.composer-dictation-status {
+  display: block;
+  margin: 0 0 3px;
+  color: var(--muted-foreground);
+  font-size: var(--type-caption);
 }
 .composer-footnote {
   display: flex;

@@ -70,7 +70,7 @@ export function browserSecurityHeaders(
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader(
     'Permissions-Policy',
-    'camera=(), microphone=(), geolocation=()',
+    'camera=(), microphone=(self), geolocation=()',
   );
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   if (!development)

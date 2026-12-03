@@ -177,6 +177,7 @@ export function ChatEditor({
   mentions,
   maxLength,
   disabled,
+  hidden,
   placeholder,
   controls,
   activeDescendant,
@@ -190,6 +191,7 @@ export function ChatEditor({
   ref: Ref<ChatEditorHandle>;
   maxLength: number;
   disabled: boolean;
+  hidden?: boolean;
   placeholder: string;
   controls?: string;
   activeDescendant?: string;
@@ -305,6 +307,7 @@ export function ChatEditor({
     <div
       ref={editor}
       className="chat-editor"
+      hidden={hidden}
       role="textbox"
       aria-label="Сообщение агенту"
       aria-multiline="true"
