@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactElement,
 } from 'react';
 import {
   Activity,
@@ -22,6 +23,8 @@ import {
   Menu,
   MessageSquare,
   Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Search,
@@ -33,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import { Dialog as Drawer } from '@base-ui/react/dialog';
+import { Tooltip } from '@base-ui/react/tooltip';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useReplyNotifications } from '@/hooks/use-reply-notifications';
 import { ReplyBanner } from './reply-notifications';
@@ -81,6 +85,33 @@ const sections = [
   { id: 'services', label: 'Сервисы', icon: Boxes },
   { id: 'servers', label: 'Серверы', icon: Server },
 ] as const;
+const settings = { id: 'settings', label: 'Настройки', icon: Settings2 } as const;
+
+function NavigationTooltip({
+  label,
+  disabled,
+  children,
+}: {
+  label: string;
+  disabled?: boolean;
+  children: ReactElement;
+}) {
+  return (
+    <Tooltip.Root disabled={disabled}>
+      <Tooltip.Trigger render={children} />
+      <Tooltip.Portal>
+        <Tooltip.Positioner
+          className="workspace-nav-tooltip-positioner"
+          side="right"
+          sideOffset={10}
+        >
+          <Tooltip.Popup className="workspace-nav-tooltip">{label}</Tooltip.Popup>
+        </Tooltip.Positioner>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
+
 const chatPlural = new Intl.PluralRules('ru');
 function chatCount(count: number) {
   const form = chatPlural.select(count);
@@ -94,6 +125,7 @@ export default function WorkspaceMain() {
     [selectedMachine, setSelectedMachine] = useState<string | null>(null),
     [scope, setScope] = useState('all');
   const mobile = useIsMobile();
+  const [navigationExpanded, setNavigationExpanded] = useState(false);
   const shellRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
   const { session: owner } = usePanelAuth();
@@ -175,8 +207,13 @@ export default function WorkspaceMain() {
     !edit && !move && !removal && !(mobile && (sidebar || info)) ? session.id : null,
     hub.api, !!hub.data.capabilities?.replyPush);
   const sectionName =
-    sections.find((item) => item.id === view)?.label || 'Настройки';
+    sections.find((item) => item.id === view)?.label || settings.label;
   const ownerName = owner.user?.username || 'Владелец';
+  const connectionLabel = ws.initializing
+    ? 'Подключение…'
+    : connected
+      ? 'Панель на связи'
+      : 'Нет подключения';
   const listLoading =
     ws.initializing || (connected && !hub.ready && !hub.error);
   const closeToast = useCallback(() => setToast(''), []);
@@ -189,6 +226,7 @@ export default function WorkspaceMain() {
         (scope === 'loose' ? !s.projectId : s.projectId === scope)),
   );
   const running = hub.data.sessions.filter(activeSession).length;
+  const serverCount = ws.data.servers.length;
   const showCreateChat =
     view === 'chat' &&
     !session &&
@@ -497,27 +535,6 @@ export default function WorkspaceMain() {
         <SquarePen size={17} />
         Новый чат
       </button>
-      {!mobile && (
-        <nav className="main-nav" aria-label="Главная навигация">
-          {sections.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              className={view === id ? 'active' : ''}
-              aria-current={view === id ? 'page' : undefined}
-              onClick={() => openSection(id)}
-            >
-              <Icon size={18} />
-              <span>{label}</span>
-              {id === 'servers' && <small>{ws.data.servers.length}</small>}
-              {id === 'chat' && running > 0 && (
-                <span className="running-count" title="Активные чаты">
-                  {running}
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
-      )}
       <ProjectNavigation
         projects={hub.data.projects}
         sessions={hub.data.sessions}
@@ -547,32 +564,33 @@ export default function WorkspaceMain() {
         onRemoveProject={removeFolder}
         onDeleteChat={deleteChat}
       />
-      <div className="sidebar-bottom">
-        <button
-          className={`workspace-owner ${view === 'settings' ? 'active' : ''}`}
-          aria-label="Настройки"
-          aria-current={view === 'settings' ? 'page' : undefined}
-          onClick={() => navigate('settings')}
-        >
-          <span className="owner-avatar" aria-hidden="true">
-            {ownerName.slice(0, 1).toLocaleUpperCase('ru')}
-          </span>
-          <span className="owner-summary">
-            <strong>{ownerName}</strong>
-            <small>
-              <i className={connected ? 'live-dot' : 'offline-dot'} />
-              {ws.initializing
-                ? 'Подключение…'
-                : connected
-                  ? 'Панель на связи'
-                  : 'Нет подключения'}
-            </small>
-          </span>
-          <Settings2 size={17} />
-        </button>
-      </div>
+      {mobile && (
+        <div className="sidebar-bottom">
+          <button
+            className={`workspace-owner ${view === 'settings' ? 'active' : ''}`}
+            aria-label="Настройки"
+            aria-current={view === 'settings' ? 'page' : undefined}
+            onClick={() => openSection('settings')}
+          >
+            <span className="owner-avatar" aria-hidden="true">
+              {ownerName.slice(0, 1).toLocaleUpperCase('ru')}
+            </span>
+            <span className="owner-summary">
+              <strong>{ownerName}</strong>
+              <small>
+                <i className={connected ? 'live-dot' : 'offline-dot'} />
+                {connectionLabel}
+              </small>
+            </span>
+            <Settings2 size={17} />
+          </button>
+        </div>
+      )}
     </>
   );
+  const navigationToggle = navigationExpanded
+    ? 'Свернуть навигацию'
+    : 'Развернуть навигацию';
   return (
     <div className="workspace-app" ref={shellRef}>
       {mobile ? (
@@ -591,7 +609,85 @@ export default function WorkspaceMain() {
           </Drawer.Portal>
         </Drawer.Root>
       ) : (
-        <aside className="workspace-sidebar">{sidebarContents}</aside>
+        <>
+          <div className="workspace-rail" data-expanded={navigationExpanded}>
+            <Tooltip.Provider delay={0}>
+              <NavigationTooltip label={navigationToggle}>
+                <button
+                  type="button"
+                  className="workspace-rail-button rail-toggle"
+                  aria-label={navigationToggle}
+                  aria-expanded={navigationExpanded}
+                  aria-controls="workspace-navigation"
+                  onClick={() => setNavigationExpanded((open) => !open)}
+                >
+                  {navigationExpanded ? (
+                    <PanelLeftClose size={18} />
+                  ) : (
+                    <PanelLeftOpen size={18} />
+                  )}
+                </button>
+              </NavigationTooltip>
+              <nav
+                id="workspace-navigation"
+                className="workspace-rail-nav"
+                aria-label="Главная навигация"
+              >
+                {sections.map(({ id, label, icon: Icon }) => (
+                  <NavigationTooltip
+                    key={id}
+                    label={id === 'servers' ? `${label} · ${serverCount}` : label}
+                    disabled={navigationExpanded}
+                  >
+                    <button
+                      type="button"
+                      className="workspace-rail-button"
+                      aria-label={label}
+                      aria-current={view === id ? 'page' : undefined}
+                      onClick={() => openSection(id)}
+                    >
+                      <Icon size={18} />
+                      {navigationExpanded && <span>{label}</span>}
+                      {id === 'servers' && navigationExpanded && (
+                        <small>{serverCount}</small>
+                      )}
+                      {id === 'chat' &&
+                        running > 0 &&
+                        (navigationExpanded ? (
+                          <span className="running-count" title="Активные чаты">
+                            {running}
+                          </span>
+                        ) : (
+                          <i className="rail-status live-dot" aria-hidden="true" />
+                        ))}
+                    </button>
+                  </NavigationTooltip>
+                ))}
+                <div className="workspace-rail-footer">
+                  <NavigationTooltip
+                    label={`${settings.label} · ${ownerName} · ${connectionLabel}`}
+                  >
+                    <button
+                      type="button"
+                      className="workspace-rail-button"
+                      aria-label={settings.label}
+                      aria-current={view === 'settings' ? 'page' : undefined}
+                      onClick={() => openSection('settings')}
+                    >
+                      <settings.icon size={18} />
+                      <i
+                        className={`rail-status ${connected ? 'live-dot' : 'offline-dot'}`}
+                        aria-hidden="true"
+                      />
+                      {navigationExpanded && <span>{settings.label}</span>}
+                    </button>
+                  </NavigationTooltip>
+                </div>
+              </nav>
+            </Tooltip.Provider>
+          </div>
+          <aside className="workspace-sidebar desktop-sidebar">{sidebarContents}</aside>
+        </>
       )}
       <main className="workspace-main">
         <header className="workspace-header">
@@ -1124,24 +1220,38 @@ export default function WorkspaceMain() {
                     </article>
                   ))}
                 </div>
+              ) : project && !archive ? (
+                <section
+                  className="detail-card project-chat-empty"
+                  aria-labelledby="project-chat-empty-title"
+                >
+                  <div className="project-chat-empty-copy">
+                    <h2 id="project-chat-empty-title">
+                      <MessageSquare size={17} aria-hidden="true" />
+                      Первый чат в проекте
+                    </h2>
+                    <p>Агент будет работать в папке этого проекта.</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="hub-button primary"
+                    disabled={!connected}
+                    onClick={() => startSession(project.id)}
+                  >
+                    <SquarePen size={16} aria-hidden="true" />
+                    Начать чат
+                  </button>
+                </section>
               ) : (
                 <div className="empty-state">
                   <div className="empty-icon">
                     <MessageSquare size={30} />
                   </div>
-                  <h2>
-                    {archive
-                      ? 'В архиве пусто'
-                      : project
-                        ? 'Первый чат в проекте'
-                        : 'Начните первый чат'}
-                  </h2>
+                  <h2>{archive ? 'В архиве пусто' : 'Начните первый чат'}</h2>
                   <p>
                     {archive
                       ? 'Здесь появятся чаты, которые вы отправите в архив.'
-                      : project
-                        ? 'Агент будет работать в папке этого проекта.'
-                        : 'Для обычного чата проект создавать не обязательно.'}
+                      : 'Для обычного чата проект создавать не обязательно.'}
                   </p>
                   <button
                     className="hub-button primary"
@@ -1194,10 +1304,7 @@ export default function WorkspaceMain() {
         </div>
         {!inConversation && (
           <nav className="mobile-sections" aria-label="Разделы пространства">
-            {[
-              ...sections,
-              { id: 'settings', label: 'Настройки', icon: Settings2 } as const,
-            ].map(({ id, label, icon: Icon }) => (
+            {[...sections, settings].map(({ id, label, icon: Icon }) => (
               <button
                 type="button"
                 key={id}
