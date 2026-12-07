@@ -43,10 +43,14 @@ test('Claude login only links complete official OAuth URLs, including terminal h
 test('Claude operations resolve the installed SDK CLI and keep fixed commands separate from arbitrary shell input', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'mayplane-claude-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
+  const options = { home, platform: 'win32', node: '/node' };
+  const previous = claudeAdapterEntry(home, '0.100.0');
+  mkdirSync(dirname(previous), { recursive: true });
+  writeFileSync(previous, '');
+  assert.deepEqual(localClaudeCommand('agent', [], options).args, [previous]);
   const entry = claudeAdapterEntry(home);
   mkdirSync(dirname(entry), { recursive: true });
   writeFileSync(entry, '');
-  const options = { home, platform: 'win32', node: '/node' };
   assert.deepEqual(localClaudeCommand('agent', [], options).args, [entry]);
   assert.deepEqual(
     localClaudeCommand('login', ['auth', 'login'], options).args,

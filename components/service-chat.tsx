@@ -9,9 +9,10 @@ import {
   MessageSquare,
   X,
 } from 'lucide-react';
-import type { Hub, ServiceConversationBatch } from '@/lib/hub';
+import { providerNames, type AgentCommand, type AgentProvider, type Hub, type ServiceConversationBatch } from '@/lib/hub';
 import { serviceChatCommand } from '@/lib/service-chat.mjs';
 import { ErrorText } from './hub-ui';
+import { AgentIcon } from './agent-icon';
 import { ServiceDashboard } from './service-customization';
 import { serviceSourceLabel, serviceSourceNames } from './service-form';
 
@@ -20,6 +21,7 @@ export function ServiceCommandTag({ onRemove }: { onRemove?: () => void }) {
     <span className="chat-command-token">
       <Boxes size={13} aria-hidden />
       <code>{serviceChatCommand}</code>
+      <span className="composer-command-source">MayPlane</span>
       {onRemove && (
         <button
           type="button"
@@ -33,16 +35,16 @@ export function ServiceCommandTag({ onRemove }: { onRemove?: () => void }) {
   );
 }
 
-export const chatCommands = [
+export type ChatCommand = AgentCommand & { source: 'mayplane' | AgentProvider };
+
+export const chatCommands: ChatCommand[] = [
   {
     name: serviceChatCommand,
     title: 'Оформить сервисы',
     description: 'Осмотр машины и черновики карточек в этом чате',
-    icon: Boxes,
+    source: 'mayplane',
   },
 ];
-
-export type ChatCommand = (typeof chatCommands)[number];
 
 export function ChatCommandPicker({
   id,
@@ -50,12 +52,16 @@ export function ChatCommandPicker({
   options,
   active,
   onSelect,
+  loading,
+  error,
 }: {
   id: string;
   available: boolean;
   options: ChatCommand[];
   active: number;
   onSelect: (option: ChatCommand) => void;
+  loading: boolean;
+  error: string;
 }) {
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -72,29 +78,38 @@ export function ChatCommandPicker({
       aria-label="Команды чата"
     >
       {options.map((option, index) => {
-        const { name, title, description, icon: Icon } = option;
+        const { name, title, description, source, hint, kind } = option;
+        const internal = source === 'mayplane';
         return (
           <button
             key={name}
             id={`${id}-${index}`}
             ref={active === index ? selected : undefined}
             type="button"
-            className="composer-command-option"
+            className={`composer-command-option${internal ? ' mayplane-command' : ''}`}
             role="option"
             aria-selected={active === index}
             tabIndex={-1}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => onSelect(option)}
           >
-            <Icon size={17} aria-hidden />
+            {internal ? <Boxes size={17} aria-hidden /> : <AgentIcon provider={source} size={17} />}
             <span>
               <strong><code>{name}</code> {title}</strong>
-              <small>{available ? description : 'Требуется обновление серверной части MayPlane'}</small>
+              <small>{internal && !available ? 'Требуется обновление сервера MayPlane' : description || hint}</small>
+            </span>
+            <span className="composer-command-source">
+              {internal ? 'MayPlane' : kind === 'skill' ? 'Skill' : providerNames[source]}
             </span>
             {active === index && <kbd aria-hidden>Tab</kbd>}
           </button>
         );
       })}
+      {(loading || error || !options.length) && (
+        <div className="composer-command-status" role="status">
+          {loading ? 'Загружаем команды агента…' : error || 'Команды не найдены.'}
+        </div>
+      )}
     </div>
   );
   /* oxlint-enable jsx-a11y/prefer-tag-over-role */

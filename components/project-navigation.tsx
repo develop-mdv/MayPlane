@@ -21,6 +21,7 @@ import {
   type HubProject,
 } from '@/lib/hub';
 import type { Server } from '@/lib/domain';
+import { AgentIcon } from './agent-icon';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -198,7 +199,10 @@ export function ProjectNavigation({
         key={s.id}
       >
         <button className="tree-chat-main" aria-labelledby={`chat-label-${s.id}`} onClick={() => onOpenSession(s)}>
-          <i className={`session-dot ${s.status}`} />
+          <span className="tree-agent-mark">
+            <AgentIcon provider={s.provider} />
+            <i className={`session-dot ${s.status}`} aria-hidden="true" />
+          </span>
           <span id={`chat-label-${s.id}`}>
             <strong className={unread.has(s.id) ? 'has-unread-reply' : undefined}>
               {unread.has(s.id) && <span className="sr-only">Непрочитанный ответ. </span>}

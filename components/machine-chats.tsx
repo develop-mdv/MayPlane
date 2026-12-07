@@ -18,6 +18,7 @@ import {
   type Hub,
 } from '@/lib/hub';
 import { ErrorText } from './hub-ui';
+import { AgentIcon } from './agent-icon';
 
 type NativeSession = {
   nativeId: string;
@@ -258,10 +259,7 @@ function MachineChatList({
                 aria-busy={opening === row.nativeId}
                 onClick={() => void open(row)}
               >
-                <i
-                  className={`session-dot ${row.active ? 'running' : 'idle'}`}
-                  aria-hidden="true"
-                />
+                <AgentIcon provider={provider} labeled />
                 <span>
                   <strong title={row.title}>{row.title}</strong>
                   <small>

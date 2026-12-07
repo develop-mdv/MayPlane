@@ -103,5 +103,5 @@ export function posixAgentCommand(
   ]
     .map(q)
     .join(' ');
-  return `${prefix}${profileId ? posixProfileSetup(provider, profileId) : ''}exec ${provider === 'opencode' ? `env OPENCODE_PERMISSION=${q(JSON.stringify({ '*': 'ask' }))} ` : provider === 'claude' && operation === 'login' ? 'env BROWSER=true ' : ''}${invocation}`;
+  return `${prefix}${profileId ? posixProfileSetup(provider, profileId) : ''}exec ${provider === 'opencode' ? `env OPENCODE_PERMISSION=${q(JSON.stringify({ '*': 'ask' }))} ${operation === 'agent' ? 'OPENCODE_DISABLE_CLAUDE_CODE=1 ' : ''}` : provider === 'claude' && operation === 'login' ? 'env BROWSER=true ' : ''}${invocation}`;
 }

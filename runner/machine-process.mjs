@@ -375,6 +375,8 @@ export function localProcess({
       join(os.homedir(), '.local', 'bin') + ':' + (env.PATH || '/usr/bin:/bin');
   if (provider === 'opencode')
     env.OPENCODE_PERMISSION = JSON.stringify({ '*': 'ask' });
+  if (provider === 'opencode' && operation === 'agent')
+    env.OPENCODE_DISABLE_CLAUDE_CODE = '1';
   // Infrastructure credentials never enter the agent environment.
   for (const name of Object.keys(env))
     if (/^(MAYPLANE_|ALLOWED_ORIGINS$)/.test(name)) delete env[name];

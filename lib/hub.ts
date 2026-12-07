@@ -12,6 +12,20 @@ export type HubProject = {
 };
 export type AgentProvider = 'codex' | 'opencode' | 'claude';
 export const agentProviders = ['codex', 'opencode', 'claude'] as const;
+export type AgentCommand = {
+  name: string;
+  title?: string;
+  description: string;
+  hint?: string;
+  kind?: 'skill';
+};
+export type AgentExtensions = {
+  commands: AgentCommand[] | null;
+  plugins?: string[];
+  agents?: string[];
+  hooks?: { event: string; source: string; enabled: boolean; status: string }[];
+  mcp?: { name: string; status: string; tools: string[] }[];
+};
 export type RemovalKind = 'chat' | 'project' | 'service' | 'machine';
 export type RemovalTarget = { kind: RemovalKind; id: string; name: string };
 export type RemovalPreview = RemovalTarget & {
@@ -92,8 +106,9 @@ export type AgentMessage = {
 };
 export type AgentApproval = {
   id: string;
+  subagent?: string;
   version?: number;
-  kind: 'permission' | 'input' | 'ssh';
+  kind: 'permission' | 'input' | 'ssh' | 'authorization';
   method: string;
   params: {
     command?: string | string[];
@@ -102,6 +117,7 @@ export type AgentApproval = {
     networkApprovalContext?: { host?: string; protocol?: string };
     toolCall?: unknown;
     changes?: unknown;
+    authorization?: { url: string; host: string; reason: string; server: string };
     sshOperation?: {
       action: 'exec';
       machine: string;
@@ -125,6 +141,7 @@ export type AgentApproval = {
   };
 };
 export type SessionDetail = AgentSession & {
+  agentExtensions?: AgentExtensions | null;
   sshTargets?: (ChatReference & { name?: string; unavailable?: boolean })[];
   changedTurns?: string[];
   usage?: {
@@ -302,6 +319,7 @@ export type ServiceLogs = {
 };
 export type HubSnapshot = {
   capabilities?: {
+    agentExtensions?: boolean;
     replyPush?: boolean;
     serviceChat?: boolean;
     chatExecution?: boolean;

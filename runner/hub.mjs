@@ -62,6 +62,13 @@ import { connectorEndpoint } from '../lib/machine-connection.mjs';
 import { createNativeSessions } from './native-sessions.mjs';
 import { metricSample } from '../lib/machine-metrics.mjs';
 import { createAgentLimits, sessionUsage } from './agent-limits.mjs';
+import {
+  acpCommands,
+  discoverCodexExtensions,
+  extensionScope,
+  mcpAuthorization,
+  resolveAgentCommand,
+} from './agent-extensions.mjs';
 import { createServices } from './services.mjs';
 import { serviceCustomization } from './service-model.mjs';
 import { addCustomizationDraft, customizationRevision, customizeServiceInput } from './service-customization.mjs';
@@ -173,6 +180,7 @@ export function createHub(
     },
   });
   const modelChanges = new Set();
+  const extensionChecks = new Map();
   const openingTasks = new Set();
   const records = (kind) =>
     store
@@ -374,6 +382,14 @@ export function createHub(
     const session = store.get('settings', id);
     return !!session && !deletingMachines.has(session.machineId) && !deletingProjects.has(session.projectId);
   }
+  function workspaceBusy(session, target, cwd) {
+    return session.mode !== 'read-only' && sessions().some((other) =>
+      other.id !== session.id &&
+      other.machineId === session.machineId &&
+      other.mode !== 'read-only' &&
+      sameWorkspaceDirectory(other.cwd, cwd, target.platform) &&
+      (extensionChecks.has(other.id) || ['running', 'connecting', 'approval'].includes(other.status)));
+  }
   function requestApproval(session, approval) {
     if (session.secret.approvals.some((item) => item.id === approval.id)) return;
     session.status = 'approval';
@@ -504,6 +520,39 @@ export function createHub(
       session.secret.messages = session.secret.messages.slice(-2000);
     }
   }
+  function saveExtensions(runtime, extensions) {
+    if (!canUpdateSession(runtime.sessionId)) return;
+    const s = load(runtime.sessionId, 'session');
+    if (extensionScope(s) !== runtime.extensionScope) return;
+    const value = { scope: runtime.extensionScope, extensions };
+    if (JSON.stringify(value) === JSON.stringify(s.secret.agentExtensions)) return;
+    // Extension announcements can change frequently without changing the order of chats.
+    s.secret.agentExtensions = value;
+    save(s);
+  }
+  function saveAcpCommands(runtime, commands) {
+    runtime.commands = commands;
+    runtime.onCommands?.();
+    const plugins = runtime.provider === 'claude'
+      ? [...new Set(commands.flatMap(({ name }) => {
+          const nativeName = name.startsWith('/agent:') ? name.slice(7) : name.slice(1);
+          const match = /^([^:]+):/.exec(nativeName);
+          return match ? [match[1]] : [];
+        }))]
+      : [];
+    saveExtensions(runtime, { commands, ...(plugins.length ? { plugins } : {}) });
+  }
+  async function waitForAcpCommands(runtime) {
+    if (runtime.commands) return;
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 400);
+      runtime.onCommands = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    runtime.onCommands = null;
+  }
   function onMessage(runtime, message) {
     const { method, params, id } = message;
     const p = params ?? {};
@@ -539,12 +588,24 @@ export function createHub(
       if (id !== undefined) runtime.rpc?.reject(id);
       return;
     }
+    if (runtime.provider !== 'codex' && id === undefined &&
+      method === 'session/update' && p.update?.sessionUpdate === 'available_commands_update') {
+      if (typeof p.sessionId !== 'string' || p.update._meta?.['opencode/child-session']) return;
+      const commands = acpCommands(p.update);
+      if (runtime.nativeId === p.sessionId) saveAcpCommands(runtime, commands);
+      else if (!runtime.nativeId && runtime.commandAnnouncements.size < 8)
+        runtime.commandAnnouncements.set(p.sessionId, commands);
+      return;
+    }
     if (runtime.replaying) {
       if (id !== undefined) runtime.rpc.reject(id);
       return;
     }
     if (id !== undefined) {
       if (runtime.cancelled || runtime.finishingTurn) return runtime.rpc.reject(id);
+      if (runtime.provider !== 'codex' && p.sessionId &&
+        p.sessionId !== runtime.nativeId && !runtime.subagents.has(p.sessionId))
+        return runtime.rpc.reject(id);
       if (
         runtime.provider === 'codex' &&
         method === 'mcpServer/elicitation/request' &&
@@ -568,7 +629,14 @@ export function createHub(
         ? ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)
         : method === 'session/request_permission';
       const input = method === 'item/tool/requestUserInput';
-      if (!approval && !input) return runtime.rpc.reject(id);
+      const mcpPrompt = method === (runtime.provider === 'codex'
+        ? 'mcpServer/elicitation/request' : 'elicitation/create') && p.mode === 'url';
+      const authorization = mcpPrompt && mcpAuthorization(p);
+      if (mcpPrompt && (!authorization || !runtime.turnTimer ||
+        (runtime.provider === 'codex' && !currentTurnEvent(runtime, p))))
+        return runtime.rpc.respond(id, { action: 'decline' });
+      if (!approval && !input && !authorization) return runtime.rpc.reject(id);
+      const childTitle = runtime.subagents.get(p.sessionId)?.title || p.toolCall?._meta?.['opencode/child-session']?.title;
       const session = load(sid, 'session');
       if (
         approval &&
@@ -595,8 +663,9 @@ export function createHub(
           id: String(id),
           rpcId: id,
           method,
-          params: p,
-          kind: input ? 'input' : 'permission',
+          params: authorization ? { authorization } : p,
+          ...(typeof childTitle === 'string' ? { subagent: childTitle.slice(0, 150) } : {}),
+          kind: authorization ? 'authorization' : input ? 'input' : 'permission',
           createdAt: now(),
         });
       });
@@ -606,6 +675,10 @@ export function createHub(
       runtime.turnId = p.turn?.id;
       const turn = serviceTurnFor(runtime, p);
       if (turn) turn.id = runtime.turnId;
+    }
+    if (runtime.provider === 'codex' && method === 'skills/changed') {
+      runtime.skills = undefined;
+      saveExtensions(runtime, null);
     }
     const changeTurn = runtime.turnTimer && !runtime.cancelled &&
       currentTurnEvent(runtime, p) ? runtime.changeTurn : null;
@@ -637,6 +710,12 @@ export function createHub(
           JSON.stringify(item.changes || [], null, 2),
           item.id,
         );
+      if (changeTurn && item.type === 'mcpToolCall')
+        addMessage(sid, 'tool', `MCP · ${item.server} · ${item.tool}\n${item.status || ''}`, item.id);
+      if (changeTurn && ['collabAgentToolCall', 'multiAgentToolCall'].includes(item.type))
+        addMessage(sid, 'tool', `Субагент · ${item.tool || ''}\n${item.status || ''}`, item.id);
+      if (changeTurn && item.type === 'contextCompaction' && method === 'item/completed')
+        addMessage(sid, 'tool', 'Контекст чата сжат', item.id);
       if (changeTurn && method === 'item/completed') {
         const edits = codexFileEdits(item);
         if (edits.length) updateSession(sid, (s) => addAgentFileChanges(s.secret, changeTurn, { edits }));
@@ -644,6 +723,9 @@ export function createHub(
     }
     if (method === 'item/commandExecution/outputDelta')
       addMessage(sid, 'tool', p.delta, p.itemId, true);
+    if (runtime.provider === 'codex' && changeTurn &&
+      (method === 'hook/started' || method === 'hook/completed') && p.run?.id)
+      addMessage(sid, 'tool', `Хук · ${p.run.eventName || ''}\n${p.run.status || ''}`, 'hook:' + p.run.id);
     if (method === 'turn/completed') {
       if (!runtime.turnTimer || runtime.cancelled) return;
       if (p.threadId && p.threadId !== runtime.nativeId) return;
@@ -689,9 +771,34 @@ export function createHub(
       addMessage(sid, 'system', p.error?.message || 'Ошибка агента');
     if (method === 'session/update') {
       const u = p.update || {};
+      const child = runtime.subagents.get(p.sessionId);
+      if (p.sessionId && p.sessionId !== runtime.nativeId && !child) return;
+      if (u.sessionUpdate === 'subagent_update') {
+        const childId = u.sessionId;
+        if (typeof childId !== 'string' || childId === runtime.nativeId || childId === p.sessionId) return;
+        const previous = runtime.subagents.get(childId);
+        if ((previous && previous.parent !== p.sessionId) || (!previous && runtime.subagents.size >= 100)) return;
+        const subagent = {
+          parent: p.sessionId,
+          title: typeof u.title === 'string' ? u.title.slice(0, 150) || 'Субагент' : previous?.title || 'Субагент',
+          state: u.state?.state || previous?.state || '',
+        };
+        runtime.subagents.set(childId, subagent);
+        if (runtime.turnTimer && !runtime.cancelled)
+          addMessage(sid, 'tool', `Субагент · ${subagent.title}\n${subagent.state}`, 'subagent:' + childId);
+        return;
+      }
+      const legacyChild = u._meta?.['opencode/child-session'];
+      if (u.sessionUpdate === 'session_message' && child && u.senderSessionId === p.sessionId &&
+        typeof u.messageId === 'string' && Array.isArray(u.content) && runtime.turnTimer && !runtime.cancelled) {
+        const text = u.content.filter((part) => part?.type === 'text' && typeof part.text === 'string')
+          .map(({ text }) => text).join('\n');
+        if (text) addMessage(sid, 'tool', `${child.title}\n${text}`, `subagent:${p.sessionId}:${u.messageId}`);
+        return;
+      }
       if (
         u.sessionUpdate === 'usage_update' &&
-        !u._meta?.['opencode/child-session']
+        !child && !legacyChild
       ) {
         const usage = sessionUsage(u);
         if (usage)
@@ -699,8 +806,20 @@ export function createHub(
             s.secret.usage = usage;
           });
       }
-      if (u.sessionUpdate === 'config_option_update')
+      if (u.sessionUpdate === 'config_option_update' && !child && !legacyChild)
         runtime.modelState = { configOptions: u.configOptions };
+      if ((child || legacyChild) && u.sessionUpdate === 'agent_message_chunk' &&
+        u.content?.type === 'text' && runtime.turnTimer && !runtime.cancelled) {
+        const childId = child ? p.sessionId : legacyChild.id;
+        if (typeof childId !== 'string') return;
+        const id = `${runtime.messageId}:subagent:${childId}`;
+        runtime.subagentReplies ??= new Set();
+        const started = runtime.subagentReplies.has(id);
+        runtime.subagentReplies.add(id);
+        addMessage(sid, 'tool', started ? u.content.text :
+          `${child?.title || legacyChild?.title || 'Субагент'}\n${u.content.text}`, id, started);
+        return;
+      }
       if (
         u.sessionUpdate === 'agent_message_chunk' &&
         u.content?.type === 'text' &&
@@ -716,6 +835,7 @@ export function createHub(
           JSON.stringify(
             {
               title: u.title,
+              ...(child ? { subagent: child.title } : {}),
               status: u.status,
               input: u.rawInput,
               content: u.content,
@@ -723,7 +843,7 @@ export function createHub(
             null,
             2,
           ),
-          u.toolCallId,
+          child ? `${p.sessionId}:${u.toolCallId}` : u.toolCallId,
         );
         if (changeTurn) {
           const edits = acpFileEdits(changeTurn, u);
@@ -769,6 +889,9 @@ export function createHub(
       provider,
       machineId: m.id,
       accountId,
+      extensionScope: session && extensionScope(session),
+      commandAnnouncements: new Map(),
+      subagents: new Map(),
     };
     runtimes.set(key, runtime);
     runtime.ready = (async () => {
@@ -921,10 +1044,11 @@ export function createHub(
         } else {
           const result = await runtime.rpc.request('initialize', {
             protocolVersion: 1,
-            clientCapabilities: {},
+            clientCapabilities: session ? { subagents: {}, elicitation: { url: {} } } : {},
             clientInfo: { name: 'mayplane', version: '0.2.0' },
           });
           runtime.supportsImages = result.agentCapabilities?.promptCapabilities?.image === true;
+          runtime.canLoadSession = result.agentCapabilities?.loadSession === true;
           if (session) {
             runtime.sshMcpSupported = !!runtime.sshMcp &&
               result.agentCapabilities?.mcpCapabilities?.http === true;
@@ -945,6 +1069,9 @@ export function createHub(
             );
             runtime.replaying = false;
             runtime.nativeId = session.nativeId || loaded.sessionId;
+            const commands = runtime.commandAnnouncements.get(runtime.nativeId);
+            runtime.commandAnnouncements.clear();
+            if (commands) saveAcpCommands(runtime, commands);
             runtime.modelState = loaded;
             if (session.model || session.reasoning)
               await setAcpSelection(
@@ -1060,6 +1187,7 @@ export function createHub(
         replyPush: true,
         serviceChat: true,
         chatExecution: true,
+        agentExtensions: true,
         serviceWorkspace: true,
         chatMentions: true,
         chatAttachments: true,
@@ -1892,7 +2020,7 @@ export function createHub(
       return true;
     }
     const sm = path.match(
-      /^\/api\/hub\/sessions\/([a-f0-9-]+)(?:\/(message|stop|approval|execution))?$/,
+      /^\/api\/hub\/sessions\/([a-f0-9-]+)(?:\/(message|stop|approval|execution|extensions))?$/,
     );
     if (sm) {
       const s = load(sm[1], 'session');
@@ -1921,7 +2049,60 @@ export function createHub(
           usage: s.secret.usage || null,
           errorMessage: s.secret.errorMessage || null,
           approvals: s.secret.approvals,
+          agentExtensions: s.secret.agentExtensions?.scope === extensionScope(s)
+            ? s.secret.agentExtensions.extensions : null,
         });
+        return true;
+      }
+      if (sm[2] === 'extensions' && method === 'POST') {
+        const checking = extensionChecks.get(s.id);
+        if (checking) {
+          await checking;
+          const current = load(s.id, 'session');
+          send(current.secret.agentExtensions?.scope === extensionScope(current)
+            ? current.secret.agentExtensions.extensions : null);
+          return true;
+        }
+        assert(!s.archived && !s.nativeHandoffPending && !nativeChanges.has(s.id) &&
+          !modelChanges.has(s.id) && !['running', 'connecting', 'approval'].includes(s.status),
+          'Расширения можно обновить, когда чат свободен и подключён к MayPlane.', 409);
+        const target = machine(s.machineId);
+        const cwd = s.cwd || (s.projectId ? load(s.projectId, 'workspace').path : undefined);
+        assert(!workspaceBusy(s, target, cwd), 'В рабочей папке уже работает другой агент с правом записи.', 409);
+        modelChanges.add(s.id);
+        const check = Promise.withResolvers();
+        extensionChecks.set(s.id, check.promise);
+        let runtime, extensions;
+        const existing = runtimes.get(s.id);
+        try {
+          runtime = await runtimeFor(target, s.provider, s);
+          await runtime.ready;
+          if (runtime.provider === 'codex')
+            saveExtensions(runtime, await discoverCodexExtensions(runtime));
+          else {
+            await waitForAcpCommands(runtime);
+            if (!runtime.commands) saveExtensions(runtime, { commands: null });
+          }
+          extensions = load(s.id, 'session').secret.agentExtensions?.extensions ?? null;
+        } finally {
+          try {
+            if (runtime && !existing) {
+              await releaseRuntime(runtime);
+              if (!s.nativeId && s.provider !== 'codex' && !runtime.canLoadSession && canUpdateSession(s.id)) {
+                const current = load(s.id, 'session');
+                if (current.nativeId === runtime.nativeId) {
+                  delete current.nativeId;
+                  save(current);
+                }
+              }
+            }
+          } finally {
+            modelChanges.delete(s.id);
+            extensionChecks.delete(s.id);
+            check.resolve();
+          }
+        }
+        send(extensions);
         return true;
       }
       if (sm[2] === 'execution' && method === 'PATCH') {
@@ -2101,6 +2282,12 @@ export function createHub(
         return true;
       }
       if (method === 'POST' && sm[2] === 'message') {
+        const checking = extensionChecks.get(s.id);
+        if (checking) {
+          await checking;
+          assert(canUpdateSession(s.id), 'Чат удаляется', 409);
+          Object.assign(s, load(s.id, 'session'));
+        }
         const files = attachments;
         assert(
           typeof body?.message === 'string' &&
@@ -2136,15 +2323,7 @@ export function createHub(
         const sessionMachine = machine(s.machineId);
         const cwd = s.cwd || (s.projectId ? load(s.projectId, 'workspace').path : undefined);
         assert(
-          s.mode === 'read-only' ||
-            !sessions().some(
-              (other) =>
-                other.id !== s.id &&
-                other.machineId === s.machineId &&
-                sameWorkspaceDirectory(other.cwd, cwd, sessionMachine.platform) &&
-                other.mode !== 'read-only' &&
-                ['running', 'connecting', 'approval'].includes(other.status),
-            ),
+          !workspaceBusy(s, sessionMachine, cwd),
           'В этом проекте уже работает другой агент с правом записи. Остановите его или дождитесь завершения.',
           409,
         );
@@ -2158,7 +2337,11 @@ export function createHub(
         const customization = body.customizeServiceId ? customizationTarget(body.customizeServiceId) : null;
         const command = serviceRequest ? serviceChatCommand : undefined;
         const message = serviceRequest || body.message.trim();
-        const drafting = !customization && (!!serviceRequest || !!s.serviceDrafting);
+        const compact = !command && s.provider === 'codex' && /^\/compact(?:\s|$)/u.test(message);
+        if (compact)
+          assert(message === '/compact' && !files.length && !customization,
+            'Команда /compact запускается без аргументов и вложений.');
+        let agentCommand;
         const { targets, mentions: rawMentions, defaultTargets, selection, instructions } = chatTargets.prepare(
           body.message,
           body.mentions,
@@ -2209,6 +2392,12 @@ export function createHub(
             'Обновите агент на хосте до версии с поддержкой MCP по HTTP для работы через SSH.',
             409,
           );
+          if (!command && message.startsWith('/')) {
+            if (s.provider !== 'codex') await waitForAcpCommands(ready);
+            agentCommand = await resolveAgentCommand(ready, message);
+            assert(canUpdateSession(s.id) && !ready.rpc.dead && load(s.id, 'session').status === 'connecting',
+              'Связь с агентом прервана. Черновик можно отправить снова.', 409);
+          }
           if (transfer) {
             const signal = AbortSignal.any([transfer.signal, AbortSignal.timeout(45000)]);
             try {
@@ -2286,29 +2475,35 @@ export function createHub(
             changeTurn.baseline = await inspect(sessionMachine, 'snapshot', { root: r.cwd }).catch(() => null);
             if (r.cancelled || r.rpc.dead || r.changeTurn !== changeTurn || !canUpdateSession(s.id)) return;
             r.autoApproved = 0;
-            const serviceTurn = drafting || customization ? { messages: new Set() } : null;
-            if (customization) serviceTurn.customization = {
+            r.subagentReplies = new Set();
+            const acpCommand = agentCommand && s.provider !== 'codex';
+            const drafting = !customization && !agentCommand && (!!serviceRequest || !!s.serviceDrafting);
+            const serviceTurn = drafting || (customization && !acpCommand) ? { messages: new Set() } : null;
+            if (serviceTurn && customization) serviceTurn.customization = {
               ...customization,
               revision: customizationRevision(customization.service),
             };
             r.serviceTurn = serviceTurn;
-            const task = customization
-              ? customizeServiceInput(message, customization.service, customization.selected, s)
+            const task = acpCommand
+              ? agentCommand.text
+              : customization
+              ? customizeServiceInput(agentCommand?.text ?? message, customization.service, customization.selected, s)
               : drafting ? serviceConversationInput(
                   message, s, sessionMachine,
                   s.projectId ? load(s.projectId, 'workspace') : null,
                   services.list(),
                   command,
                 )
-                : message;
-            const input = mentions.length || defaultTargets.length
+                : agentCommand?.text ?? message;
+            const input = !acpCommand && (mentions.length || defaultTargets.length)
               ? chatTargetsInput({ mentions, defaultTargets, instructions }, task)
               : task;
-            r.harnessTurn = s.harnessEnabled === true
+            r.harnessTurn = s.harnessEnabled === true && !acpCommand && !compact
               ? beginHarnessTurn(s, r.cwd, input)
               : null;
             const text = r.harnessTurn?.input ?? input;
-            const prompt = chatPromptWithFiles(text, userMessageId, files, staged?.paths, s.provider, r.supportsImages);
+            const prompt = chatPromptWithFiles(text, userMessageId, files, staged?.paths, s.provider, r.supportsImages, !!acpCommand);
+            if (agentCommand?.skill) prompt.push(agentCommand.skill);
             if (targets.size)
               r.sshTurn = { targets, controller: new AbortController(), approvals: new Map(), calls: 0 };
             const timer = setTimeout(
@@ -2324,7 +2519,9 @@ export function createHub(
             );
             r.turnTimer = timer;
             timer.unref();
-            if (s.provider === 'codex') {
+            if (compact) {
+              await r.rpc.request('thread/compact/start', { threadId: r.nativeId });
+            } else if (s.provider === 'codex') {
               const result = await r.rpc.request('turn/start', {
                 threadId: r.nativeId,
                 input: prompt,
@@ -2478,7 +2675,10 @@ export function createHub(
           return true;
         }
         let response;
-        if (a.kind === 'input') {
+        if (a.kind === 'authorization') {
+          assert(['accept', 'decline', 'cancel'].includes(body.decision), 'Некорректное решение');
+          response = { action: body.decision };
+        } else if (a.kind === 'input') {
           const answers = {};
           for (const q of a.params.questions || []) {
             const answer = body.answers?.[q.id];

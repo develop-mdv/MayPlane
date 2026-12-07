@@ -40,6 +40,7 @@ import { Tooltip } from '@base-ui/react/tooltip';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useReplyNotifications } from '@/hooks/use-reply-notifications';
 import { ReplyBanner } from './reply-notifications';
+import { AgentIcon } from './agent-icon';
 import { usePanelAuth } from './panel-auth';
 import { useWorkspace } from '@/lib/use-workspace';
 import type { Server as Machine } from '@/lib/domain';
@@ -721,9 +722,12 @@ export default function WorkspaceMain() {
             </span>
             <ChevronRight size={13} aria-hidden="true" />
             {inConversation ? (
-              <h1 className="conversation-title" title={session.title}>
-                {session.title}
-              </h1>
+              <>
+                <AgentIcon provider={session.provider} labeled />
+                <h1 className="conversation-title" title={session.title}>
+                  {session.title}
+                </h1>
+              </>
             ) : (
               <strong className="section-crumb">
                 {mobile
@@ -1177,7 +1181,7 @@ export default function WorkspaceMain() {
                           className={`chat-row-icon ${s.status}`}
                           aria-hidden="true"
                         >
-                          <MessageSquare size={18} />
+                          <AgentIcon provider={s.provider} size={18} />
                         </span>
                         <span className="chat-row-copy">
                           <strong className={notifications.unread.has(s.id) ? 'has-unread-reply' : undefined}>
@@ -1572,7 +1576,7 @@ export default function WorkspaceMain() {
                 onKeyDown={focusSearchResult}
                 onClick={() => openSession(s)}
               >
-                <MessageSquare size={17} />
+                <AgentIcon provider={s.provider} size={17} labeled={s.archived} />
                 <span>{s.title}</span>
                 <small>
                   {s.archived ? 'Архив' : providerNames[s.provider]}

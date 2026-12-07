@@ -670,6 +670,7 @@ test('slash completion distinguishes a partial prefix, an attached command and o
   assert.equal(chatCommandQuery('/services', 0), null);
   assert.equal(chatCommandQuery('текст /services', 15), null);
   assert.equal(chatCommandQuery('/services/other', 9), null);
+  assert.deepEqual(chatCommandQuery('/review-kit:check'), { prefix: '/review-kit:check', end: 17 });
   assert.equal(splitServiceChatCommand('/services').separated, false);
   assert.deepEqual(splitServiceChatCommand('/services '), {
     content: '',

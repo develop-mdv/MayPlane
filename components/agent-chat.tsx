@@ -1,6 +1,6 @@
 'use client';
 import { WorkspaceSelect } from './workspace-select';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   AtSign,
@@ -23,6 +23,7 @@ import {
   Mic,
   Paperclip,
   RefreshCw,
+  Puzzle,
 } from 'lucide-react';
 import { useBrowserDictation } from '@/hooks/use-browser-dictation';
 import type { Server } from '@/lib/domain';
@@ -55,6 +56,8 @@ import { CopyButton, ErrorText, Field, Modal, Submit } from './hub-ui';
 import { AgentModelSelector, ChatModelSettings } from './agent-model-selector';
 import { AccountSelect } from './agent-accounts';
 import { AgentLimitsControl } from './agent-limits';
+import { AgentIcon } from './agent-icon';
+import { ChatExtensions } from './chat-extensions';
 import {
   ServiceChatBatch,
   ChatCommandPicker,
@@ -374,7 +377,7 @@ export function NewSession({
                   setReasoning('');
                 }}
               >
-                <span className={`provider-dot ${p}`} />
+                <AgentIcon provider={p} />
                 <strong>{providerNames[p]}</strong>
                 {provider === p && <Check size={14} aria-hidden="true" />}
               </button>
@@ -565,10 +568,12 @@ function ApprovalCard({
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const ssh = a.kind === 'ssh' ? a.params.sshOperation : undefined;
+  const authorization = a.params.authorization;
   const command = ssh?.action === 'exec' ? ssh.command : a.params.command;
   const title = ssh?.action === 'exec'
     ? `Выполнить команду на сервере «${ssh.machine}»?`
     : ssh ? `${sshActions[ssh.action]} «${ssh.service}»?`
+    : authorization ? `Вход в MCP · ${providerNames[session.provider]}`
     : a.kind === 'input' ? 'Агенту нужен ваш ответ' : 'Запрос разрешения';
   async function answer(decision?: string) {
     setBusy(true);
@@ -592,6 +597,7 @@ function ApprovalCard({
         <strong>{title}</strong>
         <span>Ожидает вас</span>
       </div>
+      {a.subagent && <p>Субагент · {a.subagent}</p>}
       {ssh && <p>SSH · <code>{ssh.address}</code>{ssh.action !== 'exec' && <> · {ssh.machine} · <code>{ssh.source}</code></>}</p>}
       {a.params.reason && <p>{a.params.reason}</p>}
       {a.params.networkApprovalContext && (
@@ -618,7 +624,24 @@ function ApprovalCard({
               JSON.stringify(a.params.toolCall || a.params.changes, null, 2)}
         </pre>
       )}
-      {a.kind === 'input' ? (
+      {authorization ? (
+        <>
+          <p><strong>{authorization.host}</strong>{authorization.server && ` · ${authorization.server}`}</p>
+          {authorization.reason && <p>{authorization.reason}</p>}
+          <pre>{authorization.url}</pre>
+          <div className="approval-actions">
+            <button type="button" className="hub-button" disabled={busy} onClick={() => void answer('cancel')}>Отмена</button>
+            <button type="button" className="hub-button" disabled={busy} onClick={() => void answer('decline')}>Отклонить</button>
+            <a className="hub-button primary" href={authorization.url} target="_blank" rel="noopener noreferrer"
+              onClick={(event) => {
+                if (busy) event.preventDefault();
+                else void answer('accept');
+              }}>
+              Открыть страницу входа <ArrowUpRight size={14} />
+            </a>
+          </div>
+        </>
+      ) : a.kind === 'input' ? (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -751,6 +774,10 @@ export function AgentChat({
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsId = useId();
   const [commandsRequested, setCommandsRequested] = useState(false);
+  const [extensionsOpen, setExtensionsOpen] = useState(false);
+  const [extensionsLoading, setExtensionsLoading] = useState(false);
+  const [extensionsError, setExtensionsError] = useState('');
+  const loadingExtensions = useRef(false);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [caret, setCaret] = useState<number | null>(null);
   const [suggestionSelection, setSuggestionSelection] = useState({ key: '', index: 0 });
@@ -876,6 +903,8 @@ export function AgentChat({
   const command = splitServiceChatCommand(draft);
   const commandAttached = !!command?.separated;
   const serviceChatAvailable = !!hub.data.capabilities?.serviceChat;
+  const extensionsAvailable = !!hub.data.capabilities?.agentExtensions;
+  const agentExtensions = currentDetail?.agentExtensions;
   const mentionsAvailable = !!hub.data.capabilities?.chatMentions;
   const attachmentsAvailable = !!hub.data.capabilities?.chatAttachments;
   const attachmentsDisabled = !attachmentsAvailable || disabled || sending || !!session?.archived;
@@ -901,10 +930,40 @@ export function AgentChat({
   const suggestionsEnabled = composerFocused && !suggestionsDismissed && !disabled && !session?.archived && !capture;
   const commandQuery = !commandAttached && caret !== null ? chatCommandQuery(draft, caret) : null;
   const commandPrefix = commandsRequested ? '' : commandQuery?.prefix;
-  const commandMatches = suggestionsEnabled && !commandAttached && commandPrefix !== undefined
-    ? chatCommands.filter(({ name }) => name.startsWith(commandPrefix))
+  const showCommandMenu = suggestionsEnabled && !commandAttached && commandPrefix !== undefined;
+  const agentCommands: ChatCommand[] = session
+    ? (agentExtensions?.commands ?? []).map((item) => ({ ...item, source: session.provider }))
     : [];
-  const commandMenuOpen = commandMatches.length > 0;
+  const commandMatches = showCommandMenu
+    ? [...chatCommands, ...agentCommands].filter(({ name }) => name.toLowerCase().startsWith(commandPrefix))
+    : [];
+  const commandMenuOpen = showCommandMenu && (extensionsAvailable || commandMatches.length > 0);
+  const canLoadExtensions = extensionsAvailable && !chatBusy && !live?.nativeHandoffPending;
+  const refreshExtensions = useCallback(async () => {
+    if (!sessionId || loadingExtensions.current) return;
+    loadingExtensions.current = true;
+    setExtensionsLoading(true);
+    setExtensionsError('');
+    try {
+      const path = `/hub/sessions/${sessionId}`;
+      await api(path + '/extensions', 'POST', {});
+      const next = await api<SessionDetail>(path);
+      if (mounted.current) setDetail(next);
+    } catch (reason) {
+      if (mounted.current) setExtensionsError((reason as Error).message);
+    } finally {
+      loadingExtensions.current = false;
+      if (mounted.current) setExtensionsLoading(false);
+    }
+  }, [api, sessionId]);
+  useEffect(() => {
+    if ((commandMenuOpen || extensionsOpen) && canLoadExtensions &&
+      currentDetail && !agentExtensions && !extensionsLoading && !extensionsError) {
+      const start = setTimeout(() => void refreshExtensions(), 0);
+      return () => clearTimeout(start);
+    }
+  }, [commandMenuOpen, extensionsOpen, canLoadExtensions, currentDetail, agentExtensions,
+    extensionsLoading, extensionsError, refreshExtensions]);
   const query = mentionsAvailable && caret !== null ? mentionQuery(draft, draftOffset + caret, mentions) : null;
   const mentionMenuOpen = !!query && suggestionsEnabled && !commandMenuOpen;
   const mentionMatches = mentionMenuOpen
@@ -945,11 +1004,12 @@ export function AgentChat({
     setToolsOpen(false);
     setCommandsRequested(true);
     setSuggestionsDismissed(false);
+    setExtensionsError('');
     composer.current?.focus();
   }
   function chooseCommand(option: ChatCommand) {
     const query = chatCommandQuery(draft);
-    const end = query && option.name.startsWith(query.prefix) ? query.end : 0;
+    const end = query && option.name.toLowerCase().startsWith(query.prefix) ? query.end : 0;
     const next = `${option.name} ${draft.slice(end)}`;
     if (next.length > 32000) {
       setError('Сообщение: до 32000 символов');
@@ -957,6 +1017,7 @@ export function AgentChat({
     }
     setToolsOpen(false);
     setCommandsRequested(false);
+    setSuggestionsDismissed(true);
     if (customizeServiceId) setCustomizeServiceId('');
     rememberDraft(next, shiftMentions(mentions, next.length - draft.length));
     composer.current?.focus();
@@ -1198,6 +1259,17 @@ export function AgentChat({
           </div>
         </Modal>
       )}
+      {session && extensionsOpen && (
+        <ChatExtensions
+          provider={session.provider}
+          extensions={agentExtensions}
+          busy={!canLoadExtensions}
+          loading={extensionsLoading}
+          error={extensionsError}
+          onClose={() => setExtensionsOpen(false)}
+          onRefresh={() => void refreshExtensions()}
+        />
+      )}
       {session?.nativeSource && (
         <div className="native-chat-notice">
           <span>
@@ -1326,13 +1398,14 @@ export function AgentChat({
             {!session && (
               <div className="welcome-providers">
                 <span>
-                  <span className="provider-dot codex" />
+                  <AgentIcon provider="codex" />
                   Codex
                 </span>
                 <span>
-                  <span className="provider-dot opencode" />
+                  <AgentIcon provider="opencode" />
                   OpenCode
                 </span>
+                <span><AgentIcon provider="claude" /> Claude Code</span>
                 <span className="muted">Любая ваша машина</span>
               </div>
             )}
@@ -1636,13 +1709,23 @@ export function AgentChat({
                     className="chat-service-trigger"
                     aria-expanded={commandMenuOpen}
                     aria-controls={commandMenuOpen ? commandMenuId : undefined}
-                    disabled={disabled || !serviceChatAvailable || commandAttached}
+                    disabled={disabled || (!serviceChatAvailable && !extensionsAvailable) || commandAttached}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={openCommands}
                   >
                     <Slash size={15} />
                     Команды
                   </button>
+                  {extensionsAvailable && (
+                    <button type="button" className="chat-service-trigger" aria-haspopup="dialog"
+                      onClick={() => {
+                        setToolsOpen(false);
+                        setExtensionsError('');
+                        setExtensionsOpen(true);
+                      }}>
+                      <Puzzle size={15} /> Расширения
+                    </button>
+                  )}
                   {drafting && (
                     <button
                       type="button"
@@ -1751,7 +1834,7 @@ export function AgentChat({
                       <span>Инструменты</span>
                     </button>
                   )}
-                  <span className={`provider-dot ${session.provider}`} />
+                  <AgentIcon provider={session.provider} />
                   <strong>{providerNames[session.provider]}</strong>
                   <ChatModelSettings
                     onAccounts={onAccounts}
@@ -1845,6 +1928,8 @@ export function AgentChat({
                 options={commandMatches}
                 active={activeSuggestion}
                 onSelect={chooseCommand}
+                loading={extensionsLoading}
+                error={extensionsError}
               />
             )}
             {mentionMenuOpen && (

@@ -20,11 +20,26 @@ import {
   createModelCatalog,
 } from '../runner/model-catalog.mjs';
 
-function fakeAgent(provider, calls, onClose = () => {}) {
+function fakeAgent(provider, calls, onClose = () => {}, extensions = false) {
   const stdout = new PassThrough(),
     stderr = new PassThrough(),
     events = new EventEmitter();
   const emit = (message) => stdout.write(JSON.stringify(message) + '\n');
+  const announce = (sessionId, name) => emit({
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name, description: 'Project command' }],
+      },
+    },
+  });
+  const announceExtensions = () => {
+    if (!extensions) return;
+    announce('child-acp', 'private-child-command');
+    announce('native-acp', provider === 'claude' ? 'review-kit:check' : 'services');
+  };
   let closed = false;
   let acpModel = 'provider/reasoner',
     acpEffort = 'default';
@@ -101,9 +116,12 @@ function fakeAgent(provider, calls, onClose = () => {}) {
           });
         else if (m.method === 'thread/start' || m.method === 'thread/resume')
           respond({ thread: { id: 'native-thread' } });
-        else if (m.method === 'session/new')
+        else if (m.method === 'session/new') {
+          announceExtensions();
           respond({ sessionId: 'native-acp', ...acpState() });
+        }
         else if (m.method === 'session/load') {
+          announceExtensions();
           emit({
             method: 'session/update',
             params: {
@@ -124,6 +142,24 @@ function fakeAgent(provider, calls, onClose = () => {}) {
           }
           if (m.params.configId === 'thinking') acpEffort = m.params.value;
           respond(acpState());
+        } else if (extensions && m.method === 'skills/list') {
+          respond({ data: [{ cwd: m.params.cwds[0], skills: [
+            { name: 'codex-check', path: '/private/skills/codex-check/SKILL.md',
+              description: 'Check the project', pluginId: 'codex-kit' },
+            { name: 'disabled-skill', path: '/private/disabled', enabled: false },
+          ] }] });
+        } else if (extensions && m.method === 'mcpServerStatus/list') {
+          respond({ data: [{ name: 'docs', authStatus: 'supported', tools: { search: {} }, httpOrigin: 'secret-origin' }] });
+        } else if (extensions && m.method === 'hooks/list') {
+          respond({ data: [{ hooks: [{ eventName: 'sessionStart', enabled: true, sourcePath: '/private/hook' }] }] });
+        } else if (extensions && m.method === 'config/read') {
+          respond({ config: { agents: { reviewer: { description: 'Reviews changes' }, max_threads: 3 } } });
+        } else if (extensions && m.method === 'thread/compact/start') {
+          respond({});
+          setImmediate(() => emit({
+            method: 'turn/completed',
+            params: { threadId: 'native-thread', turn: { status: 'completed' } },
+          }));
         } else if (m.method === 'turn/start') {
           respond({ turn: { id: 'turn-1' } });
           setImmediate(() =>
@@ -300,7 +336,7 @@ async function fixture(t, options = {}) {
                 '',
                 options.nativeVersion || '1.0.0',
               )
-            : fakeAgent(opts.provider, calls);
+            : fakeAgent(opts.provider, calls, undefined, options.extensions);
         processes.push(p);
         return p;
       },
@@ -346,6 +382,91 @@ async function waitFor(read, predicate) {
   }
   throw new Error('Timed out');
 }
+
+test('agent extension catalogs use the selected runtime, and slash commands keep their native meaning', async (t) => {
+  const f = await fixture(t, { extensions: true });
+  const makeChat = async (provider, extra = {}) => {
+    const response = await f.request('/sessions', 'POST', {
+      machineId: f.machineId, provider, mode: provider === 'codex' ? 'read-only' : 'workspace-write',
+      harnessEnabled: true, ...extra,
+    });
+    assert.equal(response.status, 201);
+    const session = await response.json();
+    return '/sessions/' + session.id;
+  };
+  const codex = await makeChat('codex');
+  const openCode = await makeChat('opencode');
+  const account = await (await f.request('/accounts', 'POST', {
+    provider: 'claude', method: 'api', name: 'Claude', apiKey: 'fixture-key',
+  })).json();
+  const claude = await makeChat('claude', { accountId: account.id });
+  const discover = async (path) => {
+    const response = await f.request(path + '/extensions', 'POST', {});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.equal((await f.request(codex + '/extensions', 'POST', {}, 'incorrect')).status, 401);
+  const codexCatalog = await discover(codex);
+  const openCodeCatalog = await discover(openCode);
+  const claudeCatalog = await discover(claude);
+  assert.deepEqual(codexCatalog.commands.map(({ name }) => name), ['/compact', '/codex-check']);
+  assert.deepEqual(codexCatalog.plugins, ['codex-kit']);
+  assert.deepEqual(codexCatalog.mcp[0].tools, ['search']);
+  assert.deepEqual(codexCatalog.agents, ['reviewer']);
+  assert.equal(codexCatalog.hooks[0].event, 'sessionStart');
+  assert.doesNotMatch(JSON.stringify(codexCatalog), /\/private\/|secret-origin/);
+  assert.deepEqual(openCodeCatalog.commands.map(({ name }) => name), ['/agent:services']);
+  assert.deepEqual(claudeCatalog.commands.map(({ name }) => name), ['/review-kit:check']);
+  assert.deepEqual(claudeCatalog.plugins, ['review-kit']);
+  assert.equal(f.calls.filter((call) => ['turn/start', 'session/prompt'].includes(call.method)).length, 0);
+
+  const send = async (path, message) => {
+    assert.equal((await f.request(path + '/message', 'POST', { message })).status, 202);
+  };
+  const detail = async (path) => (await f.request(path)).json();
+  await send(codex, '/compact');
+  await waitFor(() => detail(codex), (session) => session.status === 'idle');
+  assert.ok(f.calls.some((call) => call.method === 'thread/compact/start'));
+  assert.equal(f.calls.filter((call) => call.method === 'turn/start').length, 0);
+  await send(codex, '/codex-check run checks');
+  await waitFor(() => detail(codex), (session) => session.status === 'approval');
+  const input = f.calls.find((call) => call.method === 'turn/start').params.input;
+  assert.match(input[0].text, /\$codex-check run checks/);
+  assert.deepEqual(input[1], { type: 'skill', name: 'codex-check', path: '/private/skills/codex-check/SKILL.md' });
+  await f.request(codex + '/stop', 'POST', {});
+
+  await send(openCode, '/agent:services actual arguments');
+  await waitFor(() => detail(openCode), (session) => session.status === 'approval');
+  assert.deepEqual(f.calls.find((call) => call.method === 'session/prompt').params.prompt,
+    [{ type: 'text', text: '/services actual arguments' }]);
+  const agent = f.processes.at(-1);
+  agent.emit({ method: 'session/update', params: { sessionId: 'native-acp', update: {
+    sessionUpdate: 'subagent_update', sessionId: 'child-acp', title: 'Reviewer',
+  } } });
+  agent.emit({ method: 'session/update', params: { sessionId: 'child-acp', update: {
+    sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child result' },
+  } } });
+  const afterChild = await detail(openCode);
+  assert.ok(afterChild.messages.some((message) => message.role === 'tool' && message.content === 'Reviewer\nChild result'));
+  assert.deepEqual(afterChild.agentExtensions.commands.map(({ name }) => name), ['/agent:services']);
+  const authorize = (id, url) => agent.emit({
+    id, method: 'elicitation/create',
+    params: { sessionId: 'native-acp', mode: 'url', message: 'Link MCP', url },
+  });
+  authorize('unsafe-url', 'javascript:alert(1)');
+  authorize('mcp-url', 'https://mcp.example.test/authorize');
+  const pending = (await detail(openCode)).approvals.find(({ kind }) => kind === 'authorization');
+  assert.equal(pending.params.authorization.host, 'mcp.example.test');
+  assert.equal((await f.request(openCode + '/approval', 'POST', { id: pending.id, decision: 'accept' })).status, 200);
+  assert.deepEqual(f.calls.find((call) => call.id === 'unsafe-url').result, { action: 'decline' });
+  assert.deepEqual(f.calls.find((call) => call.id === 'mcp-url').result, { action: 'accept' });
+  await f.request(openCode + '/stop', 'POST', {});
+
+  await send(claude, '/review-kit:check test');
+  await waitFor(() => detail(claude), (session) => session.status === 'approval');
+  assert.equal(f.calls.filter((call) => call.method === 'session/prompt').at(-1).params.prompt[0].text,
+    '/review-kit:check test');
+});
 
 test('quota API authenticates the owner, resolves the chat account before machine defaults and keeps live updates isolated', async (t) => {
   const f = await fixture(t, {

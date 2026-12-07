@@ -44,6 +44,7 @@ const MachineMetrics = lazy(() =>
   import('./machine-metrics').then((m) => ({ default: m.MachineMetrics })),
 );
 import { AccountSelect } from './agent-accounts';
+import { AgentIcon } from './agent-icon';
 import { automaticConnectorEndpoint } from '@/lib/machine-connection.mjs';
 
 const available = (s: Server) => ['online', 'needs_setup'].includes(s.status);
@@ -715,7 +716,7 @@ function ProviderPanel({
     <div className="provider-panel">
       <div className="provider-panel-heading">
         <div className={`agent-logo ${provider}`}>
-          {provider === 'codex' ? <span>✳</span> : <Terminal size={21} />}
+          <AgentIcon provider={provider} size={21} />
         </div>
         <div>
           <strong>{providerNames[provider]}</strong>
@@ -769,7 +770,7 @@ function ProviderPanel({
         >
           <Download size={14} />
           {status?.installed
-            ? provider !== 'codex'
+            ? provider === 'opencode'
               ? 'Проверить установку'
               : 'Обновить'
             : 'Установить'}
