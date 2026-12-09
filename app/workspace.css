@@ -2802,29 +2802,19 @@ a.chat-attachment:hover {
   height: 1px;
   background: #405646;
 }
-.pair-steps p {
-  display: flex;
-  align-items: flex-start;
-  font-size: var(--type-caption);
-  gap: 9px;
-  color: #aac5b3;
-  line-height: 1.9;
-  margin: 15px 0 9px;
-}
-.pair-steps b {
+.connector-command {
   display: grid;
-  place-items: center;
-  flex: 0 0 19px;
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  background: #3d5743;
-  color: #bedec5;
-  font-size: var(--type-caption);
+  gap: 10px;
+  justify-items: start;
 }
-.pair-steps small {
-  font-size: var(--type-caption);
-  color: #7d9f89;
+.connector-command details {
+  width: 100%;
+  min-width: 0;
+}
+.connector-command textarea {
+  width: 100%;
+  margin-top: 6px;
+  font-family: var(--font-mono, monospace);
 }
 .copy-code {
   display: flex;
@@ -2841,21 +2831,6 @@ a.chat-attachment:hover {
   font-size: var(--type-caption);
   color: #a4c7af;
   overflow-wrap: anywhere;
-}
-.pair-code {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border: 1px solid #5f8569;
-  background: #2c4431;
-  border-radius: 7px;
-  padding: 11px 13px;
-  margin: 10px 0;
-}
-.pair-code code {
-  font-size: var(--type-control);
-  color: #c3e7c8;
-  word-break: break-all;
 }
 .command-search {
   display: flex;
@@ -3568,9 +3543,6 @@ a.chat-attachment:hover {
   }
   .page-heading p {
     line-height: 1.8;
-  }
-  .pair-code code {
-    font-size: var(--type-caption);
   }
 }
 @media (prefers-reduced-motion: reduce) {

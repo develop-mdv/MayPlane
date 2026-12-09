@@ -1,5 +1,5 @@
 'use client';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
   Server as ServerIcon,
   Boxes,
@@ -45,7 +45,7 @@ const MachineMetrics = lazy(() =>
 );
 import { AccountSelect } from './agent-accounts';
 import { AgentIcon } from './agent-icon';
-import { automaticConnectorEndpoint } from '@/lib/machine-connection.mjs';
+import { automaticConnectorEndpoint, connectorInstallCommand } from '@/lib/machine-connection.mjs';
 
 const available = (s: Server) => ['online', 'needs_setup'].includes(s.status);
 const pct = (v: number | null | undefined) =>
@@ -296,6 +296,13 @@ export function ServerForm({
   );
 }
 
+type ConnectorLan = {
+  addresses: { name: string; address: string }[];
+  active: { address: string; url: string; pin: string } | null;
+  error: string;
+  port: number;
+};
+
 export function PairComputer({
   hub,
   ws,
@@ -305,15 +312,19 @@ export function PairComputer({
   hub: Hub;
   ws: Workspace;
   onClose: () => void;
-  onPaired: () => void;
+  onPaired: (machineId?: string) => void;
 }) {
   const [name, setName] = useState('Домашний ПК'),
-    [ticket, setTicket] = useState<{ code: string; endpoint: string } | null>(null),
+    [ticket, setTicket] = useState<{ code: string; endpoint: string; pin?: string } | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const [expires, setExpires] = useState(0);
   const [expiresAt, setExpiresAt] = useState(0),
     [pairId, setPairId] = useState(''),
+    [pairedMachine, setPairedMachine] = useState(''),
+    [platform, setPlatform] = useState('windows'),
+    [lan, setLan] = useState<ConnectorLan | null>(null),
+    [lanAddress, setLanAddress] = useState(''),
     [kind, setKind] = useState('computer'),
     [hostName, setHostName] = useState('Хост панели');
   useEffect(() => {
@@ -325,10 +336,9 @@ export function PairComputer({
     return () => clearInterval(timer);
   }, [expiresAt]);
   const [pageOrigin] = useState(() => typeof window === 'undefined' ? '' : window.location.origin);
-  const code = ticket?.code || '';
-  let endpoint = ticket?.endpoint || '';
+  let endpoint = '';
   let addressError = '';
-  if (!ticket && pageOrigin) {
+  if (pageOrigin) {
     try {
       endpoint = automaticConnectorEndpoint({
         publicUrl: hub.data.connection?.connectorUrl,
@@ -339,8 +349,27 @@ export function PairComputer({
       addressError = (e as Error).message;
     }
   }
+  const local = endpoint.startsWith('ws://');
   const { api, refresh } = hub;
   const { action } = ws;
+  async function refreshMachines() {
+    await action('/hub', {}, 'GET');
+    await refresh();
+  }
+  const finishPair = useEffectEvent(async (machineId: string, isOpen: () => boolean) => {
+    await refreshMachines();
+    if (isOpen()) onPaired(machineId);
+  });
+  useEffect(() => {
+    if (!local) return;
+    let live = true;
+    void api<ConnectorLan>('/hub/connector-lan').then((state) => {
+      if (!live) return;
+      setLan(state);
+      setLanAddress(state.active?.address || state.addresses[0]?.address || '');
+    }).catch((e) => { if (live) setError((e as Error).message); });
+    return () => { live = false; };
+  }, [api, local]);
   useEffect(() => {
     if (!pairId) return;
     let live = true,
@@ -352,14 +381,13 @@ export function PairComputer({
         const state = await api<{
           status: string;
           machineId: string | null;
+          online?: boolean;
         }>(`/hub/pair/${pairId}`);
         if (!live) return;
-        if (state.status === 'paired') {
-          live = false;
-          onPaired();
-          await action('/hub', {}, 'GET');
-          await refresh();
-        }
+        if (state.status === 'paired' && state.machineId)
+          setPairedMachine(state.machineId);
+        if (state.online && state.machineId)
+          await finishPair(state.machineId, () => live);
       } catch (e) {
         if (live) setError((e as Error).message);
       } finally {
@@ -372,11 +400,47 @@ export function PairComputer({
       live = false;
       clearInterval(timer);
     };
-  }, [pairId, api, refresh, onPaired, action]);
+  }, [pairId, api]);
+
+  const useLanByDefault = local && (!ticket || !!ticket.pin);
+
+  async function createPair(useLan = useLanByDefault) {
+    setBusy(true);
+    setError('');
+    try {
+      let nextEndpoint = endpoint;
+      let pin: string | undefined;
+      if (useLan) {
+        const network = lan?.active
+          ? lan
+          : await api<ConnectorLan>('/hub/connector-lan', 'POST', { address: lanAddress });
+        if (!network.active) throw new Error('Адрес локальной сети недоступен.');
+        setLan(network);
+        nextEndpoint = network.active.url;
+        pin = network.active.pin;
+      }
+      if (pairId) await api(`/hub/pair/${pairId}`, 'DELETE', {});
+      const next = await api<{ code: string; expiresIn: number; pairingId: string; expiresAt: number }>(
+        '/hub/pair', 'POST', { name },
+      );
+      setTicket({ code: next.code, endpoint: nextEndpoint, pin });
+      setExpires(next.expiresIn);
+      setExpiresAt(next.expiresAt);
+      setPairId(next.pairingId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const command = ticket && expires && !pairedMachine
+    ? connectorInstallCommand({ platform, ...ticket })
+    : '';
   return (
     <Modal
       title="Подключить машину"
-      description="Windows, macOS или Linux. Исходящее подключение работает за NAT без открытых портов."
+      description="Установите коннектор на Windows, macOS или Linux одной командой."
       onClose={onClose}
     >
       <div className="hub-form">
@@ -443,151 +507,122 @@ export function PairComputer({
           </>
         ) : (
           <>
-            <p className="hub-note">
-              Компьютер подключается к сайту сам. После этого его проекты,
-              агенты и локальные модели доступны из панели с любого устройства.
-              Машина должна оставаться включённой.
-            </p>
             <Field label="Название">
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 maxLength={64}
+                disabled={!!ticket || busy}
               />
             </Field>
-            <Field
-              label="Адрес подключения"
-              hint="Определён автоматически по адресу панели. Менять его вручную не нужно."
-            >
-              <div className="copy-code">
-                <input
-                  aria-label="Адрес подключения компьютера"
-                  value={endpoint}
-                  readOnly
-                  disabled
-                  placeholder="Адрес подключения недоступен"
-                />
-                {!!endpoint && (
-                  <CopyButton
-                    value={endpoint}
-                    label="Скопировать адрес подключения"
-                  />
-                )}
-              </div>
+            <Field label="Система подключаемого компьютера">
+              <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
+                <option value="windows">Windows</option>
+                <option value="macos">macOS</option>
+                <option value="linux">Linux</option>
+              </select>
             </Field>
             <ErrorText error={addressError} />
-            {endpoint.startsWith('ws://') && (
-              <p className="hub-note">
-                Панель открыта локально: этот адрес работает только на том же
-                компьютере. Для другого ПК откройте панель по её доступному
-                HTTPS-адресу.
-              </p>
+            {local && (
+              <>
+                <p className="hub-note">
+                  Оба компьютера должны быть в одной локальной сети. Если ОС спросит про доступ к сети, разрешите его для частной сети.
+                </p>
+                {!!lan?.addresses.length && (
+                  <Field label="Адрес панели в локальной сети">
+                    <select value={lanAddress} disabled={!!ticket || busy || !!lan.active} onChange={(e) => setLanAddress(e.target.value)}>
+                      {lan.addresses.map(({ address, name }) => (
+                        <option key={`${address}-${name}`} value={address}>{address} · {name}</option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+                {lan && !lan.addresses.length && (
+                  <p className="hub-note">Локальный IP не найден. Подключите хост панели к сети или откройте панель по доступному HTTPS-адресу.</p>
+                )}
+                <ErrorText error={lan?.error || ''} />
+              </>
             )}
-            {!code ? (
-              <button
-                className="hub-button primary"
-                disabled={busy || !name.trim() || !endpoint || !!addressError}
-                onClick={async () => {
-                  setBusy(true);
+            {command && (
+              <div className="connector-command">
+                <p className="hub-note">
+                  На втором компьютере откройте {platform === 'windows' ? 'PowerShell' : 'Терминал'}, вставьте команду и нажмите Enter. Вернитесь сюда после установки.
+                </p>
+                <CopyButton value={command} label="Скопировать команду" showLabel />
+                <details>
+                  <summary>Показать команду</summary>
+                  <textarea aria-label="Команда подключения" readOnly value={command} rows={4} onFocus={(event) => event.target.select()} />
+                </details>
+                {!ticket?.pin && (
+                  <details>
+                    <summary>Подключить уже установленный вручную коннектор</summary>
+                    <p className="hub-note">Введите этот код, когда коннектор его запросит.</p>
+                    <div className="copy-code">
+                      <code>{ticket?.code}</code>
+                      <CopyButton value={ticket?.code || ''} label="Скопировать одноразовый код" />
+                    </div>
+                  </details>
+                )}
+                <p className="hub-note">
+                  Ожидаем компьютер. Команда действует {Math.floor(expires / 60)}:{String(expires % 60).padStart(2, '0')}.
+                  {ticket?.pin && <> Для подключения должен быть доступен TCP-порт {lan?.port} на хосте панели.</>}
+                </p>
+              </div>
+            )}
+            {pairedMachine && (
+              <>
+                <p role="status" className="hub-note">Ключ принят. Ожидаем запуск коннектора…</p>
+                <button className="hub-button" onClick={async () => {
                   try {
-                    const r = await hub.mutate<{
-                      code: string;
-                      expiresIn: number;
-                      pairingId: string;
-                      expiresAt: number;
-                    }>('/pair', { name });
-                    setTicket({ code: r.code, endpoint });
-                    setExpires(r.expiresIn);
-                    setExpiresAt(r.expiresAt);
-                    setPairId(r.pairingId);
+                    await refreshMachines();
+                    onPaired(pairedMachine);
+                  } catch (e) {
+                    setError((e as Error).message);
+                  }
+                }}>Открыть карточку компьютера</button>
+              </>
+            )}
+            {!pairedMachine && !command && (
+              <>
+                {ticket && <p role="status" className="hub-note">Время действия команды истекло.</p>}
+                <button
+                  className="hub-button primary"
+                  disabled={busy || !name.trim() || !endpoint || (useLanByDefault && !lanAddress)}
+                  onClick={() => void createPair()}
+                >
+                  {busy ? <LoaderCircle size={16} className="spin" /> : <Link2 size={16} />}
+                  {ticket ? 'Создать новую команду' : 'Получить команду подключения'}
+                </button>
+              </>
+            )}
+            {!ticket && local && lan?.active && (
+              <details>
+                <summary>Управление подключением в локальной сети</summary>
+                <p className="hub-note">Отключение остановит соединения через этот локальный адрес.</p>
+                <button className="hub-button" disabled={busy} onClick={async () => {
+                  setBusy(true);
+                  setError('');
+                  try {
+                    const state = await api<ConnectorLan>('/hub/connector-lan', 'DELETE', {});
+                    setLan(state);
+                    setLanAddress(state.addresses[0]?.address || '');
                   } catch (e) {
                     setError((e as Error).message);
                   } finally {
                     setBusy(false);
                   }
-                }}
-              >
-                <Link2 size={16} />
-                Создать код подключения
-              </button>
-            ) : (
-              <>
-                <div className="pair-steps">
-                  <p>
-                    <b>1</b>На подключаемой машине установите Node.js 24+ и
-                    получите коннектор:
-                  </p>
-                  <div className="copy-code">
-                    <code>
-                      git clone https://github.com/develop-mdv/MayPlane.git
-                      <br />
-                      cd MayPlane
-                      <br />
-                      npm ci
-                    </code>
-                    <CopyButton
-                      value={
-                        'git clone https://github.com/develop-mdv/MayPlane.git\ncd MayPlane\nnpm ci'
-                      }
-                    />
-                  </div>
-                  <p>
-                    <b>2</b>Запустите коннектор. Адрес должен быть доступен с
-                    компьютера.
-                  </p>
-                  <div className="copy-code">
-                    <code>npm run connector -- --url {endpoint} --pair</code>
-                    <CopyButton
-                      value={`npm run connector -- --url ${endpoint} --pair`}
-                    />
-                  </div>
-                  <p>
-                    <b>3</b>Вставьте этот одноразовый код, когда коннектор его
-                    запросит.
-                  </p>
-                  <div className="pair-code">
-                    <code>{expires ? code : 'Код истёк'}</code>
-                    {!!expires && <CopyButton value={code} />}
-                  </div>
-                  <small>
-                    Ожидаем подключение. Код действует{' '}
-                    {Math.floor(expires / 60)}:
-                    {String(expires % 60).padStart(2, '0')}. После подключения
-                    доступ можно отозвать.
-                  </small>
-                </div>
-                {endpoint.startsWith('ws://') && (
-                  <p className="hub-note">
-                    Для другого компьютера укажите доступный HTTPS/WSS-адрес
-                    панели. Адрес 127.0.0.1 работает только на этой машине.
-                  </p>
-                )}
-                <button
-                  className="hub-button"
-                  onClick={async () => {
-                    try {
-                      if (pairId)
-                        await hub.mutate(`/pair/${pairId}`, {}, 'DELETE');
-                    } catch (e) {
-                      setError((e as Error).message);
-                      return;
-                    }
-                    setTicket(null);
-                    setExpires(0);
-                    setExpiresAt(0);
-                    setPairId('');
-                  }}
-                >
-                  Создать новый код
-                </button>
-              </>
+                }}>Отключить локальный доступ</button>
+              </details>
             )}
-            <p className="hub-note">
-              Коннектор запускается от вашего пользователя, видит его Codex,
-              OpenCode, Claude Code и рабочие папки. Локальная модель
-              подключается к агенту на этом же компьютере; её API не нужно
-              публиковать в интернете.
-            </p>
+            {!ticket && local && (
+              <details>
+                <summary>Сопряжение через уже настроенный туннель</summary>
+                <p className="hub-note">Туннель должен вести с подключаемого компьютера на {endpoint}.</p>
+                <button className="hub-button" disabled={busy || !name.trim()} onClick={() => void createPair(false)}>
+                  Получить команду для туннеля
+                </button>
+              </details>
+            )}
           </>
         )}
         <ErrorText error={error} />
@@ -1297,7 +1332,7 @@ export function MachinesPanel({
               </p>
             </section>
           </div>
-          {machine.transport === 'connector' && (
+          {machine.transport === 'connector' && !machine.managedConnector && (
             <section className="detail-card">
               <h2>Постоянное подключение</h2>
               <p className="hub-note">

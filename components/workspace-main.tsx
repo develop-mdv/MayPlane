@@ -1395,9 +1395,10 @@ export default function WorkspaceMain() {
           hub={hub}
           ws={ws}
           onClose={() => setPair(false)}
-          onPaired={() => {
+          onPaired={(machineId) => {
             setPair(false);
             navigate('servers');
+            if (machineId) setSelectedMachine(machineId);
             setToast('Компьютер добавлен');
           }}
         />

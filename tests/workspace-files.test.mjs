@@ -79,7 +79,7 @@ function mockAgent({ provider, operation, cwd }, runCommand) {
               notify('turn/started', { turn, threadId: 'codex-thread' });
               if (runCommand) {
                 void Promise.resolve()
-                  .then(() => runCommand(cwd))
+                  .then(() => runCommand(cwd, notify))
                   .then(
                     () => {
                       notify('item/completed', {
@@ -418,6 +418,62 @@ test('a shell-only Codex turn records added, changed and deleted files without G
   assert.equal(files.get('existing.txt').after.text, 'after!\n');
   assert.equal(files.get('deleted.txt').kind, 'delete');
   assert.equal(files.get('deleted.txt').after, null);
+});
+
+test('parallel chats in the same project keep their file reports separate', async (t) => {
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  t.after(() => gates.forEach(({ resolve }) => resolve()));
+  let started = 0;
+  const { work, machineId, json } = await fixture(t, {
+    runCommand: async (cwd, notify) => {
+      const index = started++;
+      if (gates[index]) await gates[index].promise;
+      const file = `edit-${index}.txt`;
+      await writeFile(join(cwd, file), 'edited\n');
+      if (gates[index]) {
+        notify('turn/diff/updated', {
+          threadId: 'codex-thread',
+          turnId: 'request',
+          diff: `diff --git a/${file} b/${file}`,
+        });
+      }
+    },
+  });
+  const project = await json('/projects', { machineId, name: 'Shared', path: work }, 201);
+  const createChat = async () => {
+    const { id } = await json('/sessions', { provider: 'codex', projectId: project.id }, 201);
+    return `/sessions/${id}`;
+  };
+  const [first, second] = await Promise.all([createChat(), createChat()]);
+  await json(`${first}/message`, { message: 'First edit' }, 202);
+  await waitFor(async () => started, (count) => count === 1);
+  await json(`${second}/message`, { message: 'Second edit' }, 202);
+  await waitFor(async () => started, (count) => count === 2);
+
+  assert.equal((await json(first)).status, 'running');
+  assert.equal((await json(second)).status, 'running');
+  await json(`${first}/message`, { message: 'Already running' }, 409);
+
+  const finish = async (endpoint) => {
+    const { changedTurns } = await waitFor(() => json(endpoint), (chat) => chat.status === 'idle');
+    assert.equal(changedTurns.length, 1);
+    return json(`${endpoint}/changes/${changedTurns[0]}`);
+  };
+  gates[1].resolve();
+  const secondReport = await finish(second);
+  assert.equal((await json(first)).status, 'running');
+  gates[0].resolve();
+  const firstReport = await finish(first);
+  for (const [index, report] of [firstReport, secondReport].entries()) {
+    assert.equal(report.workspaceEdits, undefined);
+    assert.equal(report.aggregate.text, `diff --git a/edit-${index}.txt b/edit-${index}.txt`);
+    assert.equal(await readFile(join(work, `edit-${index}.txt`), 'utf8'), 'edited\n');
+  }
+
+  const solo = await createChat();
+  await json(`${solo}/message`, { message: 'Solo edit' }, 202);
+  const soloReport = await finish(solo);
+  assert.deepEqual(soloReport.workspaceEdits.map(({ path }) => path), ['edit-2.txt']);
 });
 
 test('an unscanned subtree cannot make an existing file look newly created', () => {

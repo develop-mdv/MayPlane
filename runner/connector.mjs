@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import os from 'node:os';
 import { createInterface } from 'node:readline/promises';
@@ -9,6 +10,7 @@ import { configureConnectorService } from './connector-service.mjs';
 import { inspectWorkspace, workspaceTimeout } from './workspace-files.mjs';
 import { chatAttachmentLimit, chatFileWireSize } from '../lib/chat-attachments.mjs';
 import { stageLocalChatFiles } from './chat-attachments.mjs';
+import { connectorEndpoint } from '../lib/machine-connection.mjs';
 
 if (process.argv.includes('--help')) {
   console.log(
@@ -43,28 +45,27 @@ let config;
 try {
   config = JSON.parse(readFileSync(configPath, 'utf8'));
 } catch {}
-const { connectorEndpoint } = await import('../lib/machine-connection.mjs');
 const url = new URL(
   connectorEndpoint(
     arg('--url') || config?.url || 'ws://127.0.0.1:8788/api/connector',
   ),
 );
-assert(
-  url.protocol === 'wss:' ||
-    (url.protocol === 'ws:' &&
-      ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)),
-  'Для удалённой панели нужен wss://',
-);
-assert(
-  !url.username &&
-    !url.password &&
-    !url.search &&
-    !url.hash &&
-    url.pathname === '/api/connector',
-  'Используйте адрес wss://панель/api/connector',
-);
+const setup = process.argv.includes('--setup');
+const ca = arg('--ca-file')
+  ? readFileSync(arg('--ca-file'), 'utf8')
+  : config?.url === url.href ? config.ca : undefined;
 let token = config?.url === url.href ? config.token : '';
-if (process.argv.includes('--pair')) token = '';
+if (setup) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of process.stdin) {
+    length += chunk.length;
+    assert(length <= 128, 'Некорректный код подключения');
+    chunks.push(chunk);
+  }
+  token = Buffer.concat(chunks).toString('utf8').trim();
+  assert(/^[\w-]{32}$/.test(token), 'Некорректный код подключения');
+} else if (process.argv.includes('--pair')) token = '';
 if (!token) {
   const prompt = createInterface({
     input: process.stdin,
@@ -81,6 +82,9 @@ function connect() {
   socket = new WebSocket(url, {
     headers: { Authorization: `Bearer ${token}` },
     maxPayload: chatFileWireSize,
+    handshakeTimeout: 12000,
+    ca,
+    rejectUnauthorized: true,
   });
   const connection = socket;
   const inspections = new Map();
@@ -93,9 +97,16 @@ function connect() {
   const send = (data) => {
     if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify(data));
   };
-  const metrics = () => send({ type: 'metrics', metrics: localMetrics(), workspaceFiles: true, chatFiles: true });
+  const metrics = () => send({
+    type: 'metrics',
+    metrics: localMetrics(),
+    workspaceFiles: true,
+    chatFiles: true,
+    managedConnector: config?.managed === true,
+  });
   let interval;
   socket.on('open', () => {
+    if (setup) return;
     console.log('MayPlane: защищённое соединение с панелью открыто');
     metrics();
     interval = setInterval(metrics, 10000);
@@ -107,6 +118,7 @@ function connect() {
     } catch {
       return;
     }
+    if (setup && message.type !== 'paired') return;
     if (message.type === 'workspace-cancel') {
       inspections.get(message.id)?.abort();
       releaseChatFiles(message.id);
@@ -147,10 +159,27 @@ function connect() {
     if (message.type === 'paired') {
       if (message.token) {
         token = message.token;
-        mkdirSync(directory, { recursive: true, mode: 0o700 });
-        writeFileSync(configPath, JSON.stringify({ url: url.href, token }), {
-          mode: 0o600,
-        });
+        const temporary = join(directory, `.connection-${randomUUID()}.tmp`);
+        try {
+          mkdirSync(directory, { recursive: true, mode: 0o700 });
+          writeFileSync(temporary, JSON.stringify({ url: url.href, token, ca, managed: setup || config?.managed }), {
+            mode: 0o600,
+            flag: 'wx',
+          });
+          renameSync(temporary, configPath);
+        } catch {
+          try { unlinkSync(temporary); } catch {}
+          console.error('Не удалось сохранить подключение в пользовательском каталоге.');
+          process.exitCode = 1;
+          stop();
+          return;
+        }
+      }
+      if (setup) {
+        if (!message.token) return;
+        console.log('Ключ подключения сохранён.');
+        stop();
+        return;
       }
       console.log('Компьютер подключён. Для отключения нажмите Ctrl+C.');
       return;
@@ -203,10 +232,13 @@ function connect() {
       console.error(
         'Код истёк или доступ отозван. Создайте новое подключение в панели.',
       );
+      process.exitCode = 1;
       socket.terminate();
-    }
+    } else socket.terminate();
   });
-  socket.on('error', () => {});
+  socket.on('error', (error) => {
+    if (setup && !stopped) console.error(`Не удалось подключиться к панели (${error.code || 'WebSocket'}).`);
+  });
   socket.on('close', (code) => {
     if (code === 4009) {
       stopped = true;
@@ -217,7 +249,9 @@ function connect() {
     for (const id of stagedChats.keys()) releaseChatFiles(id);
     for (const p of processes.values()) p.close();
     processes.clear();
-    if (!stopped) {
+    if (!stopped && setup) {
+      process.exitCode = 1;
+    } else if (!stopped) {
       console.log('Связь прервана. Повторное подключение через 5 секунд…');
       retry = setTimeout(connect, 5000);
     }

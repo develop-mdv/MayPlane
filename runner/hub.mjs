@@ -73,7 +73,11 @@ import { createServices } from './services.mjs';
 import { serviceCustomization } from './service-model.mjs';
 import { addCustomizationDraft, customizationRevision, customizeServiceInput } from './service-customization.mjs';
 import { serviceCustomizationBlock, unwrapServiceCustomizationInput } from '../lib/service-customization.mjs';
-import { sameWorkspaceDirectory, serviceChatLocation } from '../lib/service-workspace.mjs';
+import {
+  overlappingWorkspaceDirectories,
+  sameWorkspaceDirectory,
+  serviceChatLocation,
+} from '../lib/service-workspace.mjs';
 import {
   serviceChatBlock,
   serviceChatCommand,
@@ -105,6 +109,32 @@ const authorizationError = (message = '') =>
 const signInHelp =
   'Сервис отклонил авторизацию. Проверьте выбранный аккаунт в настройках и повторите вход.';
 const nativeAccessModes = ['read-only', 'workspace-write'];
+const turnIdleTimeout = 30 * 60 * 1000;
+const codexTurnActivity = new Set([
+  'turn/started',
+  'turn/plan/updated',
+  'turn/diff/updated',
+  'item/started',
+  'item/completed',
+  'item/agentMessage/delta',
+  'item/plan/delta',
+  'item/reasoning/textDelta',
+  'item/reasoning/summaryTextDelta',
+  'item/commandExecution/outputDelta',
+  'item/fileChange/outputDelta',
+  'item/mcpToolCall/progress',
+  'hook/started',
+  'hook/completed',
+]);
+const acpTurnActivity = new Set([
+  'agent_message_chunk',
+  'agent_thought_chunk',
+  'plan',
+  'tool_call',
+  'tool_call_update',
+  'subagent_update',
+  'session_message',
+]);
 const publicRecord = (record) => {
   const { secret: _secret, ...rest } = record;
   return rest;
@@ -182,6 +212,7 @@ export function createHub(
   const modelChanges = new Set();
   const extensionChecks = new Map();
   const openingTasks = new Set();
+  const workspaceTurns = new Set();
   const records = (kind) =>
     store
       .list('settings')
@@ -377,18 +408,26 @@ export function createHub(
     runtime.sshTurn = null;
     sshTurn?.controller.abort();
   }
+  function scheduleTurnTimeout(runtime) {
+    clearTimeout(runtime.turnTimer);
+    runtime.turnTimer = setTimeout(() => {
+      runtime.rpc.close();
+      if (canUpdateSession(runtime.sessionId))
+        addMessage(
+          runtime.sessionId,
+          'system',
+          'Агент не сообщал о ходе работы 30 минут. Проверьте состояние перед продолжением.',
+        );
+    }, turnIdleTimeout);
+    runtime.turnTimer.unref();
+  }
+  function noteTurnActivity(runtime) {
+    if (runtime.turnTimer && !runtime.cancelled) scheduleTurnTimeout(runtime);
+  }
   function canUpdateSession(id) {
     if (closed || deletingSessions.has(id)) return false;
     const session = store.get('settings', id);
     return !!session && !deletingMachines.has(session.machineId) && !deletingProjects.has(session.projectId);
-  }
-  function workspaceBusy(session, target, cwd) {
-    return session.mode !== 'read-only' && sessions().some((other) =>
-      other.id !== session.id &&
-      other.machineId === session.machineId &&
-      other.mode !== 'read-only' &&
-      sameWorkspaceDirectory(other.cwd, cwd, target.platform) &&
-      (extensionChecks.has(other.id) || ['running', 'connecting', 'approval'].includes(other.status)));
   }
   function requestApproval(session, approval) {
     if (session.secret.approvals.some((item) => item.id === approval.id)) return;
@@ -412,6 +451,7 @@ export function createHub(
     const cancel = () => resolve(false);
     deadline.addEventListener('abort', cancel, { once: true });
     try {
+      noteTurnActivity(runtime);
       updateSession(sessionId, (s) => {
         requestApproval(s, {
           id,
@@ -433,12 +473,31 @@ export function createHub(
         });
     }
   }
+  function trackWorkspaceTurn(turn, platform) {
+    // A folder snapshot cannot tell which agent made an overlapping edit.
+    for (const other of workspaceTurns) {
+      if (
+        other.machineId === turn.machineId &&
+        overlappingWorkspaceDirectories(other.cwd, turn.cwd, platform)
+      ) {
+        turn.sharedWorkspace = true;
+        other.sharedWorkspace = true;
+      }
+    }
+    workspaceTurns.add(turn);
+  }
   function recordWorkspaceChanges(runtime) {
     const turn = runtime?.changeTurn;
-    if (!turn?.baseline || closed) return null;
-    return (turn.recording ??= (async () => {
+    if (!turn) return null;
+    if (turn.recording) return turn.recording;
+    if (!turn.baseline || turn.sharedWorkspace || closed) {
+      workspaceTurns.delete(turn);
+      return null;
+    }
+    return (turn.recording = (async () => {
       try {
         const after = await inspect(machine(runtime.machineId), 'snapshot', { root: turn.cwd });
+        if (turn.sharedWorkspace) return;
         const workspace = compareWorkspaceSnapshots(turn.baseline, after);
         if (workspace?.edits.length && canUpdateSession(runtime.sessionId))
           updateSession(runtime.sessionId, (s) => addAgentFileChanges(s.secret, turn, { workspace }));
@@ -446,6 +505,7 @@ export function createHub(
         // File access is optional. The agent and its protocol reports still work.
       } finally {
         turn.baseline = null;
+        workspaceTurns.delete(turn);
       }
     })());
   }
@@ -636,6 +696,11 @@ export function createHub(
         (runtime.provider === 'codex' && !currentTurnEvent(runtime, p))))
         return runtime.rpc.respond(id, { action: 'decline' });
       if (!approval && !input && !authorization) return runtime.rpc.reject(id);
+      if (
+        currentTurnEvent(runtime, p) ||
+        (runtime.provider !== 'codex' && runtime.subagents.has(p.sessionId))
+      )
+        noteTurnActivity(runtime);
       const childTitle = runtime.subagents.get(p.sessionId)?.title || p.toolCall?._meta?.['opencode/child-session']?.title;
       const session = load(sid, 'session');
       if (
@@ -671,10 +736,18 @@ export function createHub(
       });
       return;
     }
-    if (method === 'turn/started') {
-      runtime.turnId = p.turn?.id;
-      const turn = serviceTurnFor(runtime, p);
-      if (turn) turn.id = runtime.turnId;
+    if (
+      runtime.provider === 'codex' &&
+      codexTurnActivity.has(method) &&
+      currentTurnEvent(runtime, p) &&
+      (method !== 'turn/started' || !runtime.turnId || p.turn?.id === runtime.turnId)
+    ) {
+      noteTurnActivity(runtime);
+      if (method === 'turn/started') {
+        runtime.turnId = p.turn?.id;
+        const turn = serviceTurnFor(runtime, p);
+        if (turn) turn.id = runtime.turnId;
+      }
     }
     if (runtime.provider === 'codex' && method === 'skills/changed') {
       runtime.skills = undefined;
@@ -773,6 +846,8 @@ export function createHub(
       const u = p.update || {};
       const child = runtime.subagents.get(p.sessionId);
       if (p.sessionId && p.sessionId !== runtime.nativeId && !child) return;
+      if (runtime.provider !== 'codex' && acpTurnActivity.has(u.sessionUpdate))
+        noteTurnActivity(runtime);
       if (u.sessionUpdate === 'subagent_update') {
         const childId = u.sessionId;
         if (typeof childId !== 'string' || childId === runtime.nativeId || childId === p.sessionId) return;
@@ -2067,8 +2142,6 @@ export function createHub(
           !modelChanges.has(s.id) && !['running', 'connecting', 'approval'].includes(s.status),
           'Расширения можно обновить, когда чат свободен и подключён к MayPlane.', 409);
         const target = machine(s.machineId);
-        const cwd = s.cwd || (s.projectId ? load(s.projectId, 'workspace').path : undefined);
-        assert(!workspaceBusy(s, target, cwd), 'В рабочей папке уже работает другой агент с правом записи.', 409);
         modelChanges.add(s.id);
         const check = Promise.withResolvers();
         extensionChecks.set(s.id, check.promise);
@@ -2321,12 +2394,6 @@ export function createHub(
         assert(!modelChanges.has(s.id), 'Дождитесь сохранения модели', 409);
         assert(!s.archived, 'Восстановите диалог из архива', 409);
         const sessionMachine = machine(s.machineId);
-        const cwd = s.cwd || (s.projectId ? load(s.projectId, 'workspace').path : undefined);
-        assert(
-          !workspaceBusy(s, sessionMachine, cwd),
-          'В этом проекте уже работает другой агент с правом записи. Остановите его или дождитесь завершения.',
-          409,
-        );
         assert(
           !['running', 'connecting', 'approval'].includes(s.status),
           'Дождитесь ответа или остановите выполнение',
@@ -2462,18 +2529,25 @@ export function createHub(
             });
             runningRuntime = r;
             r.cancelled = false;
+            r.turnId = null;
             messageId = randomUUID();
             r.messageId = messageId;
             const changeTurn = {
               id: userMessageId,
               at: now(),
               cwd: r.cwd,
+              machineId: sessionMachine.id,
               pending: new Map(),
               replyMessages: new Set(),
             };
             r.changeTurn = changeTurn;
-            changeTurn.baseline = await inspect(sessionMachine, 'snapshot', { root: r.cwd }).catch(() => null);
-            if (r.cancelled || r.rpc.dead || r.changeTurn !== changeTurn || !canUpdateSession(s.id)) return;
+            trackWorkspaceTurn(changeTurn, sessionMachine.platform);
+            if (!changeTurn.sharedWorkspace)
+              changeTurn.baseline = await inspect(sessionMachine, 'snapshot', { root: r.cwd }).catch(() => null);
+            if (r.cancelled || r.rpc.dead || r.changeTurn !== changeTurn || !canUpdateSession(s.id)) {
+              workspaceTurns.delete(changeTurn);
+              return;
+            }
             r.autoApproved = 0;
             r.subagentReplies = new Set();
             const acpCommand = agentCommand && s.provider !== 'codex';
@@ -2506,19 +2580,7 @@ export function createHub(
             if (agentCommand?.skill) prompt.push(agentCommand.skill);
             if (targets.size)
               r.sshTurn = { targets, controller: new AbortController(), approvals: new Map(), calls: 0 };
-            const timer = setTimeout(
-              () => {
-                r.rpc.close();
-                addMessage(
-                  s.id,
-                  'system',
-                  'Достигнут предел хода — 30 минут. Проверьте состояние перед продолжением.',
-                );
-              },
-              30 * 60 * 1000,
-            );
-            r.turnTimer = timer;
-            timer.unref();
+            scheduleTurnTimeout(r);
             if (compact) {
               await r.rpc.request('thread/compact/start', { threadId: r.nativeId });
             } else if (s.provider === 'codex') {
@@ -2530,7 +2592,7 @@ export function createHub(
               });
               if (
                 r.messageId === messageId &&
-                r.turnTimer === timer &&
+                r.turnTimer && r.changeTurn === changeTurn &&
                 (!serviceTurn || r.serviceTurn === serviceTurn)
               ) {
                 r.turnId = result.turn?.id;
@@ -2543,9 +2605,8 @@ export function createHub(
                   sessionId: r.nativeId,
                   prompt,
                 },
-                30 * 60 * 1000,
+                null,
               );
-              clearTimeout(timer);
               if (r.messageId !== messageId) return;
               const recording = startTurnCompletion(r);
               if (recording) await recording;
@@ -2670,6 +2731,7 @@ export function createHub(
           );
           assert(['accept', 'decline'].includes(body.decision), 'Некорректное решение');
           pending.answered = true;
+          noteTurnActivity(r);
           pending.resolve(body.decision === 'accept');
           send({ ok: true });
           return true;
@@ -2710,6 +2772,7 @@ export function createHub(
           x.secret.approvals = x.secret.approvals.filter((y) => y.id !== a.id);
           x.status = x.secret.approvals.length ? 'approval' : 'running';
         });
+        noteTurnActivity(r);
         r.rpc.respond(a.rpcId, response);
         send({ ok: true });
         return true;
@@ -3001,6 +3064,7 @@ export function createHub(
       accounts.close();
       clearInterval(sampler);
       for (const r of runtimes.values()) r.rpc?.close();
+      workspaceTurns.clear();
       for (const transfer of pendingFiles.values()) transfer.abort();
       for (const id of stagedFiles.keys()) releaseStagedFiles(id);
       for (const t of tasks.values()) {

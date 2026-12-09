@@ -56,10 +56,13 @@ export class AgentRpc extends EventEmitter {
   request(method, params = {}, timeout = this.timeout) {
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`Агент не ответил: ${method}`));
-      }, timeout);
+      // A caller can manage a streaming request's lifetime instead.
+      const timer = timeout === null
+        ? null
+        : setTimeout(() => {
+            this.pending.delete(id);
+            reject(new Error(`Агент не ответил: ${method}`));
+          }, timeout);
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.send({ id, method, params });

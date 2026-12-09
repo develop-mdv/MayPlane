@@ -8,7 +8,6 @@ import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { localClaudeCommand } from '../lib/claude-runtime.mjs';
 import { resourceMetrics } from '../lib/machine-metrics.mjs';
-import { connect } from './ssh.mjs';
 import { assert } from './security.mjs';
 import { posixAgentCommand } from './agent-launch.mjs';
 import { hostSshMcpName, hostSshMcpTokenEnv } from './host-ssh-mcp.mjs';
@@ -485,6 +484,7 @@ export async function machineProcess(machine, options, connectors) {
     return connectors.open(machine.id, options);
   if (machine.transport === 'local') return localProcess(options);
   const spec = processSpec(options.provider, options.operation, 'linux');
+  const { connect } = await import('./ssh.mjs');
   const ssh = await connect(machine);
   try {
     const command = options.operation.startsWith('profile-')

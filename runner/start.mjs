@@ -17,6 +17,7 @@ const app = createApp({
   trustProxy: config.trustProxy,
   managedTls: process.env.MAYPLANE_TLS_MANAGED === 'true',
   legacyApi: config.legacyApi,
+  connectorLanOptions: config.publicUrl.startsWith('https:') ? null : {},
   frontendUrl: `http://127.0.0.1:${config.webPort}`,
 });
 if (!app.auth.configured()) {
@@ -49,6 +50,7 @@ async function stop(code = 0) {
   await Promise.all([
     new Promise((r) => app.server.close(r)),
     app.engine.drain(),
+    app.connectorLan?.close(),
   ]);
   store.close();
   clearTimeout(force);

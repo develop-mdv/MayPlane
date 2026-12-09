@@ -46,9 +46,11 @@ export function Modal({
 export function CopyButton({
   value,
   label = 'Скопировать',
+  showLabel = false,
 }: {
   value: string;
   label?: string;
+  showLabel?: boolean;
 }) {
   const [copied, setCopied] = useState(false),
     [error, setError] = useState('');
@@ -61,7 +63,7 @@ export function CopyButton({
     <>
       <button
         type="button"
-        className="icon-button"
+        className={showLabel ? 'hub-button primary' : 'icon-button'}
         aria-label={copied ? 'Скопировано' : label}
         title={copied ? 'Скопировано' : label}
         onClick={async () => {
@@ -75,6 +77,7 @@ export function CopyButton({
         }}
       >
         {copied ? <Check size={15} /> : <Copy size={15} />}
+        {showLabel && (copied ? 'Скопировано' : label)}
       </button>
       {error && (
         <span role="alert" className="inline-error">

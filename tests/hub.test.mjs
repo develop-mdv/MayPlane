@@ -1191,11 +1191,14 @@ test('OpenCode ACP requires per-action permission, rejects permanent grants and 
   assert.equal(
     (
       await f.request(`/sessions/${second.id}/message`, 'POST', {
-        message: 'conflicting write',
+        message: 'parallel turn',
       })
     ).status,
-    409,
+    202,
   );
+  const readSecond = async () =>
+    await (await f.request(`/sessions/${second.id}`)).json();
+  await waitFor(readSecond, (s) => s.status === 'approval');
   assert.equal(
     (
       await f.request(`/sessions/${s.id}/approval`, 'POST', {
@@ -1213,12 +1216,7 @@ test('OpenCode ACP requires per-action permission, rejects permanent grants and 
   assert.equal(stopped.status, 'interrupted');
   assert.deepEqual(stopped.approvals, []);
   assert.ok(f.calls.some((c) => c.method === 'session/cancel'));
-  await f.request(`/sessions/${second.id}/message`, 'POST', {
-    message: 'second',
-  });
-  const readSecond = async () =>
-    await (await f.request(`/sessions/${second.id}`)).json();
-  await waitFor(readSecond, (s) => s.status === 'approval');
+  assert.equal((await readSecond()).status, 'approval');
   assert.equal(
     (
       await f.request(`/sessions/${second.id}/approval`, 'POST', {

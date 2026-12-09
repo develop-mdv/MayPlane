@@ -81,6 +81,14 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-cer
 check_port 8788 mayplane; check_port 8789 mayplane
 if [[ "$MODE" != local ]]; then check_port 80 mayplane-proxy; check_port 443 mayplane-proxy; fi
 case "$(uname -m)" in x86_64) NODE_ARCH=x64; CADDY_ARCH=amd64;; aarch64|arm64) NODE_ARCH=arm64; CADDY_ARCH=arm64;; *) fail 'Поддерживаются amd64 и arm64';; esac
+install_root=${PREFIX%/*}
+if [[ ! -e "$install_root" ]]; then
+  # Some implementations of install -d apply umask 077 to implicit parents.
+  install -d -o root -g root -m 0755 "$install_root"
+elif [[ ! -L "$install_root" && -d "$PREFIX/releases" && $(stat -c '%u:%g:%a' -- "$install_root") == 0:0:700 ]]; then
+  # Restore traversal for a parent left private by an earlier install attempt.
+  chmod go+x -- "$install_root"
+fi
 install -d -o root -g root -m 0755 "$PREFIX" "$PREFIX/releases" "$PREFIX/runtime" "$PREFIX/tools" "$CONFIG"
 WORK=$(mktemp -d /tmp/mayplane-install.XXXXXXXX)
 CREDENTIALS=''

@@ -22,6 +22,7 @@ export type Server = {
     claude?: string | null;
   };
   transport?: 'ssh' | 'local' | 'connector';
+  managedConnector?: boolean;
   platform?: string;
   homePath?: string;
   hostname?: string;

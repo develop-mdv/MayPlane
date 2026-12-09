@@ -58,6 +58,8 @@ export function attachConnectors(server, store) {
       req.headers.origin ||
       (!machine && (!pair || pair.expires <= Date.now()))
     ) {
+      // The WebSocket library does not own rejected upgrade sockets.
+      socket.on('error', () => {});
       socket.end(
         'HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
       );
@@ -130,6 +132,7 @@ export function attachConnectors(server, store) {
           Object.assign(s, {
             ...resourceMetrics(m),
             status: 'online',
+            managedConnector: data.managedConnector === true,
             platform: ['linux', 'darwin', 'win32'].includes(m.platform)
               ? m.platform
               : 'unknown',
@@ -215,6 +218,7 @@ export function attachConnectors(server, store) {
   }, 15000);
   timer.unref();
   return {
+    upgrade,
     pair(name) {
       assert(pairing.size < 16, 'Слишком много кодов подключения', 429);
       assert(
@@ -252,6 +256,9 @@ export function attachConnectors(server, store) {
         status: ticket.status,
         machineId: ticket.machineId || null,
         expiresAt: ticket.expires,
+        ...(ticket.machineId && {
+          online: store.get('servers', ticket.machineId)?.status === 'online' && peers.has(ticket.machineId),
+        }),
       };
     },
     connected: (id) => peers.has(id),

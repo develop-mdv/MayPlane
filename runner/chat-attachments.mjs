@@ -3,7 +3,6 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chatAttachmentLimit } from '../lib/chat-attachments.mjs';
-import { connect, put, run } from './ssh.mjs';
 import { assert, q } from './security.mjs';
 
 const imageLimit = 4 * 1024 * 1024;
@@ -81,6 +80,7 @@ export async function stageLocalChatFiles(files, signal) {
 }
 
 async function stageSshChatFiles(machine, files, signal) {
+  const { connect, put, run } = await import('./ssh.mjs');
   const client = await connect(machine, { signal });
   let directory;
   const cleanup = (connection, deadline) => run(connection, 'rm -rf -- ' + q(directory), { signal: deadline, timeout: 5000 });

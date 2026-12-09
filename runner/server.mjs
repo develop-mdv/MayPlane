@@ -42,6 +42,8 @@ import { proxyFrontend, browserSecurityHeaders } from './web-proxy.mjs';
 import { runtimeConfig } from './config.mjs';
 import { chatAttachmentDownload, chatAttachmentMessage, chatMessageBodySize } from '../lib/chat-attachments.mjs';
 import { attachmentResponse, readChatForm } from './chat-attachments.mjs';
+import { serveConnectorInstaller } from './connector-download.mjs';
+import { createConnectorLan } from './connector-lan.mjs';
 
 export function createApp({
   store,
@@ -58,6 +60,7 @@ export function createApp({
   trustProxy = false,
   managedTls = false,
   frontendUrl = '',
+  connectorLanOptions = null,
 }) {
   assert(
     ownerAuth || (typeof token === 'string' && token.length > 0),
@@ -133,6 +136,7 @@ export function createApp({
       res.end(JSON.stringify(obj));
     };
     try {
+      if (serveConnectorInstaller(req, res, path)) return;
       const webhook = path.match(/^\/api\/webhooks\/github\/([a-f0-9-]+)$/);
       const contentType = req.headers['content-type'] || '';
       const chatForm = req.method === 'POST' && chatAttachmentMessage.test(path) &&
@@ -195,6 +199,11 @@ export function createApp({
         }
       }
       if (authRoute && (await auth.handle(path, req, res, body, send))) return;
+      if (connectorLan && path === '/api/hub/connector-lan') {
+        if (req.method === 'GET') return send(connectorLan.state());
+        if (req.method === 'POST') return send(await connectorLan.enable(body.address));
+        if (req.method === 'DELETE') return send(connectorLan.disable());
+      }
       if (
         path.startsWith('/api/hub') &&
         (await hub.handle(
@@ -852,7 +861,12 @@ export function createApp({
       ...hubOptions.notificationOptions,
     },
   });
-  server.once('close', () => hub.close());
+  const connectorLan = connectorLanOptions && createConnectorLan(store, hub.connectors, connectorLanOptions);
+  server.once('listening', () => void connectorLan?.restore());
+  server.once('close', () => {
+    hub.close();
+    void connectorLan?.close();
+  });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
   server.on('upgrade', (req, socket) => {
@@ -863,7 +877,7 @@ export function createApp({
     )
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
   });
-  return { server, engine, terminals, hub, auth };
+  return { server, engine, terminals, hub, auth, connectorLan };
 }
 if (
   process.argv[1] &&
@@ -871,7 +885,7 @@ if (
 ) {
   const config = runtimeConfig();
   const store = openStore(config.dataDir, config.key);
-  const { server, engine, terminals, hub } = createApp({
+  const { server, engine, terminals, hub, connectorLan } = createApp({
     store,
     ownerAuth: true,
     origins: config.origins,
@@ -879,6 +893,7 @@ if (
     trustProxy: config.trustProxy,
     managedTls: process.env.MAYPLANE_TLS_MANAGED === 'true',
     legacyApi: config.legacyApi,
+    connectorLanOptions: config.publicUrl.startsWith('https:') ? null : {},
   });
   assert(
     store.db.prepare('SELECT id FROM owner_credentials WHERE id=1').get(),
@@ -895,6 +910,7 @@ if (
     await Promise.all([
       new Promise((resolve) => server.close(resolve)),
       engine.drain(),
+      connectorLan?.close(),
     ]);
     store.close();
     process.exit(0);

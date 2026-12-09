@@ -120,6 +120,56 @@ function permission(id, codex, allow = true) {
   };
 }
 
+test('active Codex and ACP turns outlast 30 minutes and expire after 30 minutes without progress', async (t) => {
+  for (const provider of ['codex', 'opencode'])
+    await t.test(provider, async (t) => {
+      const { request, session, processes } = await fixture(t, provider);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const url = `/sessions/${session.id}`;
+      const read = async () => (await request(url)).data;
+      const codex = provider === 'codex';
+      const prompt = codex ? 'turn/start' : 'session/prompt';
+      const until = AbortSignal.timeout(5000);
+      const minute = 60 * 1000;
+      function progress(chat = 'native-chat') {
+        processes[0].emit(codex ? {
+          method: 'item/commandExecution/outputDelta',
+          params: { threadId: chat, turnId: 'native-turn', itemId: 'cmd', delta: 'working\n' },
+        } : {
+          method: 'session/update',
+          params: {
+            sessionId: chat,
+            update: { sessionUpdate: 'tool_call_update', toolCallId: 'cmd', status: 'in_progress' },
+          },
+        });
+      }
+
+      assert.equal((await request(url + '/message', 'POST', { message: 'Long task' })).status, 202);
+      while (!processes[0]?.calls.some(({ method }) => method === prompt)) {
+        until.throwIfAborted();
+        await new Promise(setImmediate);
+      }
+      for (let step = 0; step < 3; step++) {
+        t.mock.timers.tick(20 * minute);
+        assert.equal((await read()).status, 'running');
+        progress();
+      }
+
+      t.mock.timers.tick(29 * minute);
+      assert.equal((await read()).status, 'running');
+      progress('other-chat');
+      t.mock.timers.tick(minute);
+      let detail = await read();
+      while (detail.status === 'running') {
+        until.throwIfAborted();
+        await new Promise(setImmediate);
+        detail = await read();
+      }
+      assert.equal(detail.status, 'interrupted');
+      assert.equal(detail.messages.filter(({ content }) => content.includes('30 минут')).length, 1);
+    });
+});
+
 test('chat modes work with Codex, OpenCode and Claude and revoke auto approval during a turn', async (t) => {
   for (const provider of ['codex', 'opencode', 'claude'])
     await t.test(provider, async (t) => {
