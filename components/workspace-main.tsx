@@ -893,6 +893,10 @@ export default function WorkspaceMain() {
               notifications={notifications}
               section={settingsSection}
               onSection={setSettingsSection}
+              onMachine={(id) => {
+                setSelectedMachine(id);
+                navigate('servers');
+              }}
             />
           ) : view === 'services' ? (
             <ServicesPanel

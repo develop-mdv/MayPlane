@@ -44,6 +44,7 @@ import { chatAttachmentDownload, chatAttachmentMessage, chatMessageBodySize } fr
 import { attachmentResponse, readChatForm } from './chat-attachments.mjs';
 import { serveConnectorInstaller } from './connector-download.mjs';
 import { createConnectorLan } from './connector-lan.mjs';
+import { sameSshConnectionSlot } from '../lib/machine-connection.mjs';
 
 export function createApp({
   store,
@@ -415,14 +416,13 @@ export function createApp({
           specs: 'Не проверен',
           secret,
         };
-        assert(
-          !store
-            .list('servers')
-            .some((x) => x.host === s.host && x.port === s.port),
-          'Этот сервер уже подключён',
+        const checkConnectionSlot = () => assert(
+          !store.list('servers').some((record) => sameSshConnectionSlot(record, s)),
+          'Это SSH-подключение уже сохранено',
           409,
         );
-        await engine.refresh(s);
+        checkConnectionSlot();
+        await engine.refresh(s, checkConnectionSlot);
         return send(store.snapshot(), 201);
       }
       const editRequest = path.match(/^\/api\/servers\/([a-f0-9-]+)$/);

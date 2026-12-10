@@ -51,6 +51,7 @@ import {
 } from '@/lib/service-chat.mjs';
 import { serviceCustomizationBlock } from '@/lib/service-customization.mjs';
 import { serviceChatLocation, serviceHasChat } from '@/lib/service-workspace.mjs';
+import { panelHostSshUser } from '@/lib/machine-connection.mjs';
 import { harnessReport } from '@/lib/chat-harness.mjs';
 import { CopyButton, ErrorText, Field, Modal, Submit } from './hub-ui';
 import { AgentModelSelector, ChatModelSettings } from './agent-model-selector';
@@ -148,7 +149,7 @@ export function NewSession({
   const allowHost =
     !!hub.data.capabilities?.hostSsh && isSshMachine(targetMachine);
   const [runOnHost, setRunOnHost] = useState(
-    () => !!initialMachine && allowHost,
+    () => !!initialMachine && allowHost && !panelHostSshUser(initialMachine),
   );
   const viaSsh = allowHost && runOnHost;
   const workingService = viaSsh ? undefined : service;

@@ -385,6 +385,10 @@ button.workspace-select-trigger[data-popup-open] > svg {
   line-height: 1.62;
   font-size: var(--type-control);
 }
+.settings-info-row .form-actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
 .reply-setting {
   align-items: center;
 }

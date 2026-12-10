@@ -252,7 +252,8 @@ function ConsoleBody({
             setState('error');
             return;
           }
-          if (!cancelled && event.reason) setError(event.reason);
+          if (!cancelled && event.reason)
+            setError((message) => message || event.reason);
           if (!cancelled)
             setState((previous) =>
               previous === 'error' ? previous : 'closed',
@@ -289,8 +290,9 @@ function ConsoleBody({
           <Terminal size={20} /> Консоль · {server.name}
         </DialogTitle>
         <DialogDescription>
-          {server.username}@{server.host}:{server.port} · интерактивный
-          SSH-сеанс
+          {server.transport === 'local'
+            ? `Локальный сеанс · ${server.username}`
+            : `${server.username}@${server.host}:${server.port} · интерактивный SSH-сеанс`}
         </DialogDescription>
       </DialogHeader>
       <div className="console-toolbar">

@@ -111,7 +111,7 @@ export function createEngine(store, overrides = {}) {
       client.end();
     }
   }
-  async function refresh(server) {
+  async function refresh(server, beforeSave) {
     const before = JSON.stringify(store.get('servers', server.id));
     const measured = await inspect(server);
     assert(
@@ -119,6 +119,7 @@ export function createEngine(store, overrides = {}) {
       'Настройки сервера изменились. Повторите проверку.',
       409,
     );
+    beforeSave?.();
     Object.assign(server, measured);
     store.save('servers', server);
     return server;

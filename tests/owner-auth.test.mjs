@@ -60,6 +60,7 @@ async function fixture(t, options = {}) {
             sshClosed++;
           },
         }),
+      ...options.terminalOptions,
     },
   });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
@@ -409,8 +410,29 @@ test('HTTPS deployments issue host-only Secure cookies and reject untrusted clea
   );
 });
 
-test('SSH console tickets require their owner cookie, and logout closes live consoles immediately', async (t) => {
-  const f = await fixture(t),
+for (const transport of ['ssh', 'local']) test(`${transport} console tickets require the owner's cookie and logout closes the console`, { timeout: 10000 }, async (t) => {
+  const ptyEvents = new EventEmitter();
+  let localOpened = 0;
+  let localClosed = 0;
+  const listen = (event, listener) => {
+    ptyEvents.on(event, listener);
+    return { dispose: () => ptyEvents.off(event, listener) };
+  };
+  const f = await fixture(t, {
+    terminalOptions: {
+      openLocal(dimensions) {
+        localOpened++;
+        assert.deepEqual(dimensions, { cols: 100, rows: 30 });
+        return {
+          onData: (listener) => listen('data', listener),
+          onExit: (listener) => listen('exit', listener),
+          write: (text) => ptyEvents.emit('input', text),
+          resize: (cols, rows) => ptyEvents.emit('resize', cols, rows),
+          kill: () => { localClosed++; },
+        };
+      },
+    },
+  }),
     first = await f.login(),
     second = await f.login(),
     id = randomUUID();
@@ -423,6 +445,7 @@ test('SSH console tickets require their owner cookie, and logout closes live con
       port: 22,
       username: 'test',
       status: 'online',
+      transport,
     },
     {},
   );
@@ -451,8 +474,27 @@ test('SSH console tickets require their owner cookie, and logout closes live con
     response.resume();
     peer.terminate();
   }
+  assert.equal(localOpened, 0);
   const peer = connect(first.cookie);
-  await once(peer, 'open');
+  if (transport === 'local') {
+    await new Promise((resolve) => peer.on('message', (data, binary) => {
+      if (binary) return;
+      const { type } = JSON.parse(data);
+      if (type === 'connected') peer.send(JSON.stringify({ type: 'resize', cols: 100, rows: 30 }));
+      if (type === 'ready') resolve();
+    }));
+    const input = once(ptyEvents, 'input');
+    peer.send(JSON.stringify({ type: 'input', data: 'pwd\r' }));
+    assert.deepEqual(await input, ['pwd\r']);
+    const resize = once(ptyEvents, 'resize');
+    peer.send(JSON.stringify({ type: 'resize', cols: 120, rows: 40 }));
+    assert.deepEqual(await resize, [120, 40]);
+    const output = once(peer, 'message');
+    ptyEvents.emit('data', 'local-shell\r\n');
+    const [data, binary] = await output;
+    assert.equal(binary, true);
+    assert.equal(data.toString(), 'local-shell\r\n');
+  } else await once(peer, 'open');
   const closed = once(peer, 'close');
   await f.request('/api/auth/logout', {
     method: 'POST',
@@ -461,7 +503,11 @@ test('SSH console tickets require their owner cookie, and logout closes live con
     csrf: first.data.csrf,
   });
   await closed;
-  assert.ok(f.sshClosed > 0);
+  if (transport === 'local') {
+    assert.equal(localOpened, 1);
+    assert.equal(localClosed, 1);
+    assert.equal(f.sshClosed, 0);
+  } else assert.ok(f.sshClosed > 0);
   assert.equal(
     (await f.request('/api/state', { cookie: second.cookie })).status,
     200,

@@ -68,6 +68,20 @@ source /etc/os-release
 for unit in mayplane mayplane-proxy; do
   if [[ -f "/etc/systemd/system/$unit.service" ]]; then grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$unit.service" || fail "Служба $unit уже существует и не принадлежит установщику"; fi
 done
+install -d -o root -g root -m 0700 /run/mayplane-maintenance
+exec 9>/run/mayplane-maintenance/lock
+flock -n 9 || fail 'MayPlane уже обновляется или переключает пользователя'
+STATE=$DATA STATE_USER=mayplane STATE_HOME=$DATA CONFIG_MODE=0640
+BACKUPS=$DATA/backups
+if [[ -f "$CONFIG/mayplane.env" ]] && grep -qx 'MAYPLANE_DATA_DIR=/var/lib/mayplane-state' "$CONFIG/mayplane.env"; then
+  STATE=/var/lib/mayplane-state
+  [[ -f "$STATE/mayplane.sqlite" && ! -L "$STATE" ]] || fail "Не найдена база MayPlane в $STATE"
+  STATE_USER=$(systemctl show -p User --value mayplane.service)
+  [[ "$STATE_USER" =~ ^(root|mayplane)$ ]] || fail 'Неизвестный пользователь службы'
+  if [[ "$STATE_USER" == root ]]; then
+    STATE_HOME=/root CONFIG_MODE=0600 BACKUPS=/var/backups/mayplane-root
+  fi
+fi
 check_port() {
   if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$1") ]]; then
     systemctl is-active --quiet "$2" && [[ -f "/etc/systemd/system/$2.service" ]] && grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$2.service" || fail "Порт $1 уже занят. Другие службы не остановлены. Освободите порт или используйте локальный режим со своим HTTPS-прокси."
@@ -106,7 +120,7 @@ finish() {
   result=$?
   set +e
   if ((result && was_active)) && [[ -f "$WORK/previous.env" && "$old_current" == "$PREFIX/releases/"* ]]; then
-    install -o root -g mayplane -m 0640 "$WORK/previous.env" "$CONFIG/mayplane.env"
+    install -o root -g "$STATE_USER" -m "$CONFIG_MODE" "$WORK/previous.env" "$CONFIG/mayplane.env"
     ln -sfn "$old_current" "$PREFIX/current"
     [[ "$old_node" != "$PREFIX/runtime/"* ]] || ln -sfn "$old_node" "$PREFIX/node"
     [[ ! -f "$WORK/previous.Caddyfile" ]] || install -m 0644 "$WORK/previous.Caddyfile" "$CONFIG/Caddyfile"
@@ -150,35 +164,45 @@ if ! id mayplane >/dev/null 2>&1; then useradd --system --user-group --home-dir 
 [[ "$(getent passwd mayplane | cut -d: -f6)" = "$DATA" ]] || fail 'Пользователь mayplane уже существует с другим домашним каталогом'
 [[ $(id -u mayplane) != 0 ]] || fail 'Пользователь mayplane не должен иметь UID root'
 install -d -o mayplane -g mayplane -m 0700 "$DATA" "$DATA/projects" "$DATA/backups" /var/cache/mayplane
+install -d -o "$STATE_USER" -g "$STATE_USER" -m 0700 "$STATE" "$BACKUPS"
+BUILD_USER=mayplane BUILD_HOME=$DATA BUILD_CACHE=/var/cache/mayplane
+if [[ "$STATE_USER" == root ]]; then
+  BUILD_USER=mayplane-build BUILD_HOME=/var/lib/mayplane-build BUILD_CACHE=/var/cache/mayplane-build
+  if ! id "$BUILD_USER" >/dev/null 2>&1; then
+    useradd --system --user-group --home-dir "$BUILD_HOME" --shell /usr/sbin/nologin "$BUILD_USER"
+  fi
+  [[ $(id -u "$BUILD_USER") != 0 && $(getent passwd "$BUILD_USER" | cut -d: -f6) == "$BUILD_HOME" ]] || fail 'Пользователь сборки имеет несовместимую конфигурацию'
+  install -d -o "$BUILD_USER" -g "$BUILD_USER" -m 0700 "$BUILD_HOME" "$BUILD_CACHE"
+fi
 release="$PREFIX/releases/$(date -u +%Y%m%dT%H%M%S)-$RANDOM"
-install -d -o mayplane -g mayplane -m 0755 "$release"
+install -d -o "$BUILD_USER" -g "$BUILD_USER" -m 0755 "$release"
 source_root=''
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then source_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); fi
 if [[ -n "$source_root" && -d "$source_root/.git" && $UPDATE = 0 ]]; then
-  git -c safe.directory="$source_root" -c core.fsmonitor=false -C "$source_root" archive --format=tar HEAD | runuser -u mayplane -- env -i HOME="$DATA" USER=mayplane PATH="$PATH" tar -xf - --no-same-owner -C "$release"
+  git -c safe.directory="$source_root" -c core.fsmonitor=false -C "$source_root" archive --format=tar HEAD | runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" tar -xf - --no-same-owner -C "$release"
 else
-  runuser -u mayplane -- env -i HOME="$DATA" USER=mayplane PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null clone --depth 1 --branch main -- https://github.com/develop-mdv/MayPlane.git "$release"
+  runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null clone --depth 1 --branch main -- https://github.com/develop-mdv/MayPlane.git "$release"
 fi
 [[ -f "$release/runner/owner-auth.mjs" && -f "$release/runner/start.mjs" ]] || fail 'В выбранной версии нет self-hosted установки. Сначала опубликуйте изменения в репозитории.'
-runuser -u mayplane -- env -i HOME="$DATA" USER=mayplane PATH="$PATH" XDG_CACHE_HOME=/var/cache/mayplane npm --prefix "$release" ci --no-audit --no-fund
-(cd "$release"; runuser -u mayplane -- env -i HOME="$DATA" USER=mayplane PATH="$PATH" XDG_CACHE_HOME=/var/cache/mayplane npm run build)
+runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" XDG_CACHE_HOME="$BUILD_CACHE" npm --prefix "$release" ci --no-audit --no-fund
+(cd "$release"; runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" XDG_CACHE_HOME="$BUILD_CACHE" npm run build)
 chown -hR root:root "$release"
 find "$release" -type d -exec chmod 0755 {} +
 find "$release" -type f -exec chmod a+rX {} +
 key=''
 if [[ -f "$CONFIG/mayplane.env" ]]; then key=$(sed -n 's/^MAYPLANE_ENCRYPTION_KEY=//p' "$CONFIG/mayplane.env"); fi
-if [[ -z "$key" && -e "$DATA/mayplane.sqlite" ]]; then fail 'Есть база без сохранённого ключа. Восстановите конфигурацию; новый ключ не создан.'; fi
+if [[ -z "$key" && -e "$STATE/mayplane.sqlite" ]]; then fail 'Есть база без сохранённого ключа. Восстановите конфигурацию; новый ключ не создан.'; fi
 [[ -n "$key" ]] || key=$("$NODE" -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
 [[ "$key" =~ ^[a-fA-F0-9]{64}$ ]] || fail 'Некорректный существующий ключ шифрования'
-if [[ -e "$DATA/mayplane.sqlite" ]]; then
-  runuser -u mayplane -- "$NODE" --input-type=module -e 'import {DatabaseSync,backup} from "node:sqlite";import {chmodSync} from "node:fs";const db=new DatabaseSync(process.argv[1],{readOnly:true});const out=process.argv[2];await backup(db,out);db.close();chmodSync(out,0o600);' "$DATA/mayplane.sqlite" "$DATA/backups/before-install-$(date -u +%Y%m%dT%H%M%S).sqlite"
+if [[ -e "$STATE/mayplane.sqlite" ]]; then
+  runuser -u "$STATE_USER" -- "$NODE" --input-type=module -e 'import {DatabaseSync,backup} from "node:sqlite";import {chmodSync} from "node:fs";const db=new DatabaseSync(process.argv[1],{readOnly:true});const out=process.argv[2];await backup(db,out);db.close();chmodSync(out,0o600);' "$STATE/mayplane.sqlite" "$BACKUPS/before-install-$(date -u +%Y%m%dT%H%M%S).sqlite"
 fi
 if [[ -f "$CONFIG/mayplane.env" ]]; then
   sed -E '/^(MAYPLANE_(ENCRYPTION_KEY|DATA_DIR|ACCESS_MODE|PUBLIC_URL|ACME_EMAIL|TLS_MANAGED|TRUST_PROXY)|HOST|PORT|MAYPLANE_WEB_PORT)=/d' "$CONFIG/mayplane.env" > "$WORK/mayplane.env"
 fi
 cat >> "$WORK/mayplane.env" <<EOF
 MAYPLANE_ENCRYPTION_KEY=$key
-MAYPLANE_DATA_DIR=$DATA
+MAYPLANE_DATA_DIR=$STATE
 MAYPLANE_ACCESS_MODE=$MODE
 MAYPLANE_PUBLIC_URL=$PUBLIC_URL
 MAYPLANE_ACME_EMAIL=$EMAIL
@@ -188,8 +212,8 @@ HOST=127.0.0.1
 PORT=8788
 MAYPLANE_WEB_PORT=8789
 EOF
-install -o root -g mayplane -m 0640 "$WORK/mayplane.env" "$CONFIG/mayplane.env"
-CREDENTIALS=$(cd "$release"; runuser -u mayplane -- env -i HOME="$DATA" USER=mayplane PATH="$PATH" MAYPLANE_ENV_FILE="$CONFIG/mayplane.env" "$NODE" runner/setup.mjs --username "$LOGIN")
+install -o root -g "$STATE_USER" -m "$CONFIG_MODE" "$WORK/mayplane.env" "$CONFIG/mayplane.env"
+CREDENTIALS=$(cd "$release"; runuser -u "$STATE_USER" -- env -i HOME="$STATE_HOME" USER="$STATE_USER" PATH="$PATH" MAYPLANE_ENV_FILE="$CONFIG/mayplane.env" "$NODE" runner/setup.mjs --username "$LOGIN")
 [[ ! -e "$PREFIX/current" || -L "$PREFIX/current" ]] || fail 'Путь current уже занят обычным каталогом'
 ln -sfn "$release" "$PREFIX/current"
 ln -sfn "$NODE_DIR" "$PREFIX/node"
@@ -206,6 +230,7 @@ Group=mayplane
 WorkingDirectory=$PREFIX/current
 EnvironmentFile=$CONFIG/mayplane.env
 Environment=NODE_ENV=production
+Environment=MAYPLANE_SYSTEMD_MANAGED=1
 Environment=HOME=$DATA
 Environment=PATH=$PREFIX/node/bin:/usr/local/bin:/usr/bin:/bin
 Environment=XDG_CACHE_HOME=/var/cache/mayplane
@@ -219,7 +244,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=$DATA /var/cache/mayplane
+ReadWritePaths=$DATA /var/cache/mayplane $STATE
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
@@ -287,4 +312,4 @@ done
 ((ready)) || fail 'Не удалось подтвердить готовность. Для IP/домена проверьте доступность 80/443 и правильность всех A/AAAA записей. Небезопасный HTTP не включён.'
 printf '\nMayPlane готов: %s\n' "$PUBLIC_URL"
 [[ "$MODE" = local ]] || printf 'Caddy автоматически получает и продлевает сертификаты. Хранилище: /var/lib/mayplane-proxy.\n'
-printf 'Обновление: sudo bash %s/current/scripts/install.sh --update\nДиагностика: sudo -u mayplane env MAYPLANE_ENV_FILE=%s/mayplane.env %s/node/bin/node %s/current/runner/doctor.mjs\n' "$PREFIX" "$CONFIG" "$PREFIX" "$PREFIX"
+printf 'Обновление: sudo bash %s/current/scripts/install.sh --update\nДиагностика: sudo -u %s env MAYPLANE_ENV_FILE=%s/mayplane.env %s/node/bin/node %s/current/runner/doctor.mjs\n' "$PREFIX" "$STATE_USER" "$CONFIG" "$PREFIX" "$PREFIX"

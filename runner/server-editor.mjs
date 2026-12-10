@@ -1,5 +1,6 @@
 import { migrationLocked } from './migration.mjs';
 import { assert, serverInput } from './security.mjs';
+import { sameSshConnectionSlot } from '../lib/machine-connection.mjs';
 
 export function serverCredentials(body, existing) {
   const password = body.password;
@@ -58,8 +59,7 @@ export function createServerEditor(store, engine, terminals) {
         .some(
           (s) =>
             s.id !== id &&
-            s.host === candidate.host &&
-            s.port === candidate.port,
+            sameSshConnectionSlot(s, candidate),
         ),
       'Этот адрес и SSH-порт уже используются другим сервером',
       409,

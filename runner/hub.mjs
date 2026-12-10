@@ -59,6 +59,7 @@ import {
 import { agentVersion, agentError, claudeStatus } from './agent-status.mjs';
 import { createAccounts } from './accounts.mjs';
 import { connectorEndpoint } from '../lib/machine-connection.mjs';
+import { managedServiceUser, scheduleServiceUser } from './service-user.mjs';
 import { createNativeSessions } from './native-sessions.mjs';
 import { metricSample } from '../lib/machine-metrics.mjs';
 import { createAgentLimits, sessionUsage } from './agent-limits.mjs';
@@ -152,6 +153,7 @@ export function createHub(
     notificationOptions,
   } = {},
 ) {
+  const serviceUser = managedServiceUser();
   const connectors = attachConnectors(server, store);
   const inspect = createWorkspaceInspector(connectors);
   const pendingFiles = new Map(), stagedFiles = new Map();
@@ -332,12 +334,17 @@ export function createHub(
       });
       save(full);
     }
-  for (const s of store.list('servers'))
+  for (const s of store.list('servers')) {
     if (s.transport === 'connector' && s.status !== 'offline') {
       const m = machine(s.id);
       m.status = 'offline';
       saveMachine(m);
     }
+    if (s.transport === 'local' && serviceUser && s.username !== serviceUser) {
+      const m = machine(s.id);
+      saveMachine({ ...m, username: serviceUser });
+    }
+  }
   function saveMachine(m) {
     store.save('servers', m, m.secret || {});
   }
@@ -1281,6 +1288,7 @@ export function createHub(
         name: os.hostname(),
         platform: process.platform,
         username: os.userInfo().username,
+        serviceUser,
       },
       connection: { connectorUrl },
     };
@@ -1713,6 +1721,16 @@ export function createHub(
     if (await services.handle(path, method, body, send)) return true;
     if (path === '/api/hub' && method === 'GET') {
       send(snapshot());
+      return true;
+    }
+    if (path === '/api/hub/host/service-user' && method === 'POST') {
+      assert(body.confirm === true, 'Подтвердите смену пользователя службы');
+      assert(!sessions().some((s) => ['running', 'connecting', 'approval'].includes(s.status)) &&
+        !openingTasks.size && ![...tasks.values()].some((task) => task.status === 'running') &&
+        !store.list('jobs').some((job) => ['pending', 'deploying'].includes(job.status)),
+        'Дождитесь завершения активных задач перед перезапуском MayPlane', 409);
+      await scheduleServiceUser(body.user, findMachine(body.machineId) ? machine(body.machineId) : null);
+      send({ accepted: true }, 202);
       return true;
     }
     if (

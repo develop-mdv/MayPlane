@@ -1,7 +1,40 @@
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { homedir, userInfo } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
+import { withoutPanelSecrets } from './config.mjs';
 import { connect } from './ssh.mjs';
 import { assert, requestPath } from './security.mjs';
+
+const terminalName = 'xterm-256color';
+const supportsTerminal = (machine) =>
+  !machine.transport || ['local', 'ssh'].includes(machine.transport);
+
+function openLocalShell({ cols, rows }) {
+  const { spawn } = createRequire(import.meta.url)('@lydell/node-pty');
+  const home = homedir();
+  const username = userInfo().username;
+  const windows = process.platform === 'win32';
+  const env = withoutPanelSecrets();
+  delete env.HOST;
+  delete env.PORT;
+  delete env.NODE_ENV;
+  const shell = windows
+    ? join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+  if (!windows)
+    env.PATH = [join(home, '.local', 'bin'), join(home, '.opencode', 'bin'), env.PATH || '/usr/bin:/bin'].join(delimiter);
+  else Object.assign(env, { USERPROFILE: home, PATH: process.env.PATH || '' });
+  return spawn(shell, windows ? ['-NoLogo'] : ['-i'], {
+    cwd: home,
+    env: { ...env, HOME: home, USER: username, LOGNAME: username, TERM: terminalName },
+    name: terminalName,
+    cols,
+    rows,
+  });
+}
 
 export function attachTerminals(
   server,
@@ -9,6 +42,7 @@ export function attachTerminals(
     store,
     origins,
     openSsh = connect,
+    openLocal = openLocalShell,
     now = Date.now,
     ticketTtl = 30000,
     idleMs = 30 * 60 * 1000,
@@ -40,7 +74,9 @@ export function attachTerminals(
       'Откройте консоль из разрешённой веб-панели',
       403,
     );
-    assert(store.get('servers', serverId), 'Сервер не найден', 404);
+    const target = store.get('servers', serverId);
+    assert(target, 'Сервер не найден', 404);
+    assert(supportsTerminal(target), 'Для этой машины консоль недоступна', 409);
     assert(
       tickets.size < 32 && sessions.size < maxSessions,
       'Слишком много сеансов консоли. Закройте лишние вкладки.',
@@ -95,10 +131,12 @@ export function attachTerminals(
     if (sessions.size >= maxSessions) return reject('429 Too Many Requests');
     const target = store.get('servers', entry.serverId);
     if (!target) return reject('404 Not Found');
+    if (!supportsTerminal(target)) return reject('409 Conflict');
     tickets.delete(credential);
     wss.handleUpgrade(req, socket, head, (ws) => start(ws, target, entry));
   };
   function start(ws, target, ticket) {
+    const local = target.transport === 'local';
     let client,
       channel,
       ended = false,
@@ -137,7 +175,7 @@ export function attachTerminals(
     };
     const fail = (message) => {
       control('error', { message });
-      close(1011, 'Ошибка SSH');
+      close(1011, 'Ошибка консоли');
     };
     const output = (data) => {
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -145,6 +183,47 @@ export function attachTerminals(
         return fail('Вывод не успевает передаваться. Подключитесь повторно.');
       ws.send(data, { binary: true });
     };
+    const finish = (code) => {
+      control('exit', { code: code ?? null });
+      close();
+    };
+    function input(data) {
+      try {
+        if (channel && !channel.write(data))
+          fail('Слишком быстрый ввод. Подключитесь повторно.');
+      } catch {
+        fail('Не удалось передать ввод в консоль.');
+      }
+    }
+    function startLocal({ cols, rows }) {
+      try {
+        const pty = openLocal({ cols, rows });
+        let exited = false;
+        const data = pty.onData(output);
+        const exit = pty.onExit(({ exitCode }) => {
+          exited = true;
+          finish(exitCode);
+        });
+        channel = {
+          write(bytes) {
+            pty.write(bytes.toString());
+            return true;
+          },
+          setWindow(rows, cols) { pty.resize(cols, rows); },
+          destroy() {
+            data.dispose();
+            exit.dispose();
+            // ConPTY releases its worker on kill, including after shell exit.
+            if (!exited || process.platform === 'win32') {
+              try { pty.kill(); } catch {}
+            }
+          },
+        };
+        control('ready');
+      } catch {
+        fail('Не удалось открыть оболочку на хосте панели.');
+      }
+    }
     const timer = setInterval(
       () => {
         if (!alive) {
@@ -184,8 +263,7 @@ export function attachTerminals(
       if (ended) return;
       lastInput = now();
       if (binary) {
-        if (channel && !channel.write(bytes))
-          fail('Слишком быстрый ввод. Подключитесь повторно.');
+        input(bytes);
         return;
       }
       let message;
@@ -200,8 +278,7 @@ export function attachTerminals(
         return;
       }
       if (message.type === 'input' && typeof message.data === 'string') {
-        if (channel && !channel.write(message.data))
-          fail('Слишком быстрый ввод. Подключитесь повторно.');
+        input(message.data);
       } else if (
         message.type === 'resize' &&
         Number.isInteger(message.cols) &&
@@ -211,11 +288,19 @@ export function attachTerminals(
         message.rows >= 2 &&
         message.rows <= 200
       ) {
-        if (channel) channel.setWindow(message.rows, message.cols, 0, 0);
-        else if (client && !ptyStarted) {
+        if (channel) {
+          try {
+            channel.setWindow(message.rows, message.cols, 0, 0);
+          } catch {
+            fail('Не удалось изменить размер консоли.');
+          }
+        } else if (local && !ptyStarted) {
+          ptyStarted = true;
+          startLocal(message);
+        } else if (client && !ptyStarted) {
           ptyStarted = true;
           client.shell(
-            { term: 'xterm-256color', cols: message.cols, rows: message.rows },
+            { term: terminalName, cols: message.cols, rows: message.rows },
             (err, stream) => {
               if (ended) {
                 stream?.destroy();
@@ -229,16 +314,17 @@ export function attachTerminals(
               channel.on('data', output);
               channel.stderr.on('data', output);
               channel.on('error', () => fail('SSH-канал прерван.'));
-              channel.on('close', (code) => {
-                control('exit', { code: code ?? null });
-                close();
-              });
+              channel.on('close', finish);
               control('ready');
             },
           );
         }
       } else close(1008, 'Некорректное сообщение');
     });
+    if (local) {
+      control('connected');
+      return;
+    }
     void openSsh(target)
       .then((connection) => {
         if (ended) {
@@ -247,10 +333,7 @@ export function attachTerminals(
         }
         client = connection;
         client.on('error', () => fail('SSH-соединение прервано.'));
-        client.on('close', () => {
-          control('exit', { code: null });
-          close();
-        });
+        client.on('close', () => finish(null));
         control('connected');
       })
       .catch(() =>
@@ -278,7 +361,7 @@ export function attachTerminals(
       if (ticket.serverId === serverId) tickets.delete(key);
     for (const session of sessions)
       if (session.serverId === serverId)
-        session.close('Настройки SSH изменились. Подключитесь снова.');
+        session.close('Подключение изменилось. Откройте консоль снова.');
   }
   return {
     issue,

@@ -340,7 +340,7 @@ export type HubSnapshot = {
   projects: HubProject[];
   sessions: AgentSession[];
   localMachineId?: string;
-  host?: { name: string; platform: string; username: string };
+  host?: { name: string; platform: string; username: string; serviceUser?: 'root' | 'mayplane' | null };
   connection?: { connectorUrl: string | null };
 };
 export type AgentAccount = {

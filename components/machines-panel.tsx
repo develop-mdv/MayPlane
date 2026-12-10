@@ -67,25 +67,27 @@ function AddressRow({ label, value }: { label: string; value?: string }) {
 export function ServerForm({
   ws,
   existing,
+  hostSshUser,
   onClose,
   onSaved,
 }: {
   ws: Workspace;
   existing?: Server;
+  hostSshUser?: 'root' | 'mayplane';
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [form, setForm] = useState({
-    name: existing?.name || '',
-    host: existing?.host || '',
+    name: existing?.name || (hostSshUser ? `Хост панели - ${hostSshUser}` : ''),
+    host: existing?.host || (hostSshUser ? '127.0.0.1' : ''),
     port: String(existing?.port || 22),
-    username: existing?.username || 'root',
+    username: existing?.username || hostSshUser || 'root',
     region: existing?.region || '',
     consoleUrl: existing?.consoleUrl || '',
     password: '',
     privateKey: '',
   });
-  const [method, setMethod] = useState('password'),
+  const [method, setMethod] = useState(hostSshUser ? 'key' : 'password'),
     [fingerprint, setFingerprint] = useState(existing?.fingerprint || ''),
     [confirmed, setConfirmed] = useState(false),
     [busy, setBusy] = useState(false),
@@ -99,14 +101,17 @@ export function ServerForm({
   };
   return (
     <Modal
-      title={existing ? 'Настройки SSH-сервера' : 'Подключить сервер'}
-      description="Любой Linux-сервер с SSH: VPS, выделенный сервер или машина в VPN."
+      title={hostSshUser ? `Хост панели по SSH · ${hostSshUser}` : existing ? 'Настройки SSH-сервера' : 'Подключить сервер'}
+      description={hostSshUser
+        ? `Укажите ключ или пароль для пользователя ${hostSshUser}, которому разрешён вход по SSH на этом сервере.`
+        : 'Любой Linux-сервер с SSH: VPS, выделенный сервер или машина в VPN.'}
       onClose={onClose}
     >
       <form
         className="hub-form"
         onSubmit={async (e) => {
           e.preventDefault();
+          if (busy || !confirmed || !fingerprint) return;
           setError('');
           setBusy(true);
           try {
@@ -129,7 +134,7 @@ export function ServerForm({
           }
         }}
       >
-        <div className="form-grid">
+        <div className={hostSshUser ? undefined : 'form-grid'}>
           <Field label="Название">
             <input
               required
@@ -139,14 +144,16 @@ export function ServerForm({
               onChange={(e) => changed('name', e.target.value)}
             />
           </Field>
-          <Field label="Провайдер / расположение">
-            <input
-              placeholder="Hetzner · Helsinki"
-              value={form.region}
-              maxLength={80}
-              onChange={(e) => changed('region', e.target.value)}
-            />
-          </Field>
+          {!hostSshUser && (
+            <Field label="Провайдер / расположение">
+              <input
+                placeholder="Hetzner · Helsinki"
+                value={form.region}
+                maxLength={80}
+                onChange={(e) => changed('region', e.target.value)}
+              />
+            </Field>
+          )}
         </div>
         <div className="form-grid host-fields">
           <Field label="IPv4 или IPv6">
@@ -154,6 +161,7 @@ export function ServerForm({
               required
               placeholder="83.217.221.18"
               value={form.host}
+              readOnly={!!hostSshUser}
               onChange={(e) => changed('host', e.target.value)}
             />
           </Field>
@@ -170,11 +178,14 @@ export function ServerForm({
         </div>
         <Field
           label="Пользователь"
-          hint="Для агентов рекомендуем отдельного пользователя без root-доступа."
+          hint={hostSshUser === 'root'
+            ? 'Чаты и SSH-консоль на этом подключении работают от root.'
+            : hostSshUser ? undefined : 'Для агентов рекомендуем отдельного пользователя без root-доступа.'}
         >
           <input
             required
             value={form.username}
+            readOnly={!!hostSshUser}
             onChange={(e) => changed('username', e.target.value)}
             autoComplete="username"
           />
@@ -238,7 +249,7 @@ export function ServerForm({
                 const r = await ws.api<{ fingerprint: string }>(
                   '/servers/fingerprint',
                   'POST',
-                  { ...form, port: Number(form.port) },
+                  { name: form.name, host: form.host, port: Number(form.port), username: form.username },
                 );
                 setFingerprint(r.fingerprint);
                 setConfirmed(false);
@@ -266,17 +277,19 @@ export function ServerForm({
             </>
           )}
         </div>
-        <Field
-          label="VNC / консоль провайдера · необязательно"
-          hint="HTTPS-ссылка на консоль в панели провайдера, без токенов и паролей в URL."
-        >
-          <input
-            type="url"
-            value={form.consoleUrl}
-            onChange={(e) => changed('consoleUrl', e.target.value)}
-            placeholder="https://provider.example.com/servers/console"
-          />
-        </Field>
+        {!hostSshUser && (
+          <Field
+            label="VNC / консоль провайдера · необязательно"
+            hint="HTTPS-ссылка на консоль в панели провайдера, без токенов и паролей в URL."
+          >
+            <input
+              type="url"
+              value={form.consoleUrl}
+              onChange={(e) => changed('consoleUrl', e.target.value)}
+              placeholder="https://provider.example.com/servers/console"
+            />
+          </Field>
+        )}
         <ErrorText error={error} />
         <div className="form-actions">
           <button type="button" className="hub-button" onClick={onClose}>
@@ -288,7 +301,7 @@ export function ServerForm({
             disabled={busy || !confirmed || !fingerprint}
           >
             {busy && <LoaderCircle size={15} className="spin" />}
-            {existing ? 'Сохранить' : 'Подключить сервер'}
+            {existing ? 'Сохранить' : hostSshUser ? `Подключить ${hostSshUser}` : 'Подключить сервер'}
           </button>
         </div>
       </form>
@@ -1138,26 +1151,22 @@ export function MachinesPanel({
                   <ArrowUpRight size={13} />
                 </a>
               )}
-              {!machine.transport || machine.transport === 'ssh' ? (
-                <>
-                  <button
-                    className="hub-button primary"
-                    disabled={!available(machine)}
-                    onClick={() => {
-                      setConsoleCommand(undefined);
-                      setConsoleServer(machine);
-                    }}
-                  >
-                    <Terminal size={16} />
-                    SSH-консоль
-                  </button>
-                </>
+              {machine.transport !== 'connector' ? (
+                <button
+                  className="hub-button primary"
+                  disabled={!available(machine)}
+                  onClick={() => {
+                    setConsoleCommand(undefined);
+                    setConsoleServer(machine);
+                  }}
+                >
+                  <Terminal size={16} />
+                  {machine.transport === 'local' ? 'Консоль хоста' : 'SSH-консоль'}
+                </button>
               ) : (
                 <span className="connection-pill">
                   <ShieldCheck size={14} />
-                  {machine.transport === 'local'
-                    ? 'Локальное соединение'
-                    : 'Исходящее WSS'}
+                  Исходящее WSS
                 </span>
               )}
               <DropdownMenu>

@@ -4,7 +4,7 @@
 
 ## Быстрая установка
 
-Поддерживаются Ubuntu/Debian с systemd, amd64/arm64. Нужен доступ sudo. Node.js 24 и Caddy установщик скачивает из официальных релизов с проверкой контрольных сумм: SHA-256 для Node и SHA-512 для Caddy. Системный Node и существующий веб-сервер не заменяются. Сборка и приложение работают от отдельного пользователя `mayplane`, Caddy — от `mayplane-proxy`.
+Поддерживаются Ubuntu/Debian с systemd, amd64/arm64. Нужен доступ sudo. Node.js 24 и Caddy установщик скачивает из официальных релизов с проверкой контрольных сумм: SHA-256 для Node и SHA-512 для Caddy. Системный Node и существующий веб-сервер не заменяются. По умолчанию служба работает от `mayplane`. Caddy работает от `mayplane-proxy`, а сборка выполняется от отдельного непривилегированного пользователя.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o /tmp/mayplane-install.sh && sudo bash /tmp/mayplane-install.sh
@@ -69,7 +69,7 @@ sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/
 | `/opt/mayplane/panel/current` | Ссылка на текущий release, файлы принадлежат root |
 | `/opt/mayplane/panel/node` | Частный Node.js 24 для панели |
 | `/etc/mayplane/mayplane.env` | Ключ шифрования, origin и режим; root:mayplane, 0640 |
-| `/var/lib/mayplane/mayplane.sqlite` | Машины, зашифрованные аккаунты/история, хеш владельца и сессии |
+| `/var/lib/mayplane/mayplane.sqlite` | Машины, зашифрованные аккаунты и история, хеш владельца и сессии. После смены пользователя службы база хранится в `/var/lib/mayplane-state/mayplane.sqlite` |
 | `/var/lib/mayplane/.mayplane` | Профили агентов хоста панели |
 | `/var/lib/mayplane/projects` | Рабочие папки на хосте панели |
 | `/var/lib/mayplane/backups` | Согласованные SQLite-копии перед обновлением |
@@ -80,7 +80,7 @@ sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/
 Полная офлайн-копия с минимальным простоем (root, каталог копии приватный):
 
 ```sh
-sudo bash -c 'set -eu; umask 077; out=/root/mayplane-backup-$(date -u +%Y%m%dT%H%M%S).tar.gz; systemctl stop mayplane mayplane-proxy; trap "systemctl start mayplane; systemctl start mayplane-proxy || true" EXIT; tar -czf "$out" /etc/mayplane /var/lib/mayplane /var/lib/mayplane-proxy; printf "%s\n" "$out"'
+sudo bash -c 'set -eu; umask 077; out=/root/mayplane-backup-$(date -u +%Y%m%dT%H%M%S).tar.gz; systemctl stop mayplane mayplane-proxy; trap "systemctl start mayplane; systemctl start mayplane-proxy || true" EXIT; paths=(/etc/mayplane /var/lib/mayplane /var/lib/mayplane-proxy); for path in /var/lib/mayplane-state /etc/systemd/system/mayplane.service.d; do [[ ! -d "$path" ]] || paths+=("$path"); done; tar -czf "$out" "${paths[@]}"; printf "%s\n" "$out"'
 ```
 
 В local нет службы/каталога прокси: остановите только `mayplane`, копируйте `/etc/mayplane` и `/var/lib/mayplane`, затем запустите `mayplane`. Архив содержит секреты — храните зашифрованно и с доступом только владельцу. Проверяйте восстановление на отдельной машине. Для восстановления остановите службы, верните каталоги с прежними владельцами и правами, затем запустите ту же или совместимую версию. Не смешивайте старую базу с новым ключом.
@@ -88,6 +88,16 @@ sudo bash -c 'set -eu; umask 077; out=/root/mayplane-backup-$(date -u +%Y%m%dT%H
 Для переноса локальной `.runner-data` остановите старую панель, сохраните базу/WAL и `.env.runner`, перенесите прежний ключ в `/etc/mayplane/mayplane.env` и данные в `/var/lib/mayplane`, назначьте владельца mayplane. Профили, рабочие папки и их абсолютные пути переносятся отдельно. Сделайте это **до** запуска установщика, чтобы он не создавал новую пустую базу. Не объединяйте две разные базы.
 
 Хост панели видит собственные рабочие каталоги пользователя `mayplane`, а не домашние файлы root. systemd ограничивает запись каталогом данных и cache, скрывает пользовательские home. Для других рабочих каталогов настройте права и drop-in `ReadWritePaths=` через `systemctl edit mayplane`, затем перезапустите службу. Не давайте всей панели root-права ради доступа к одной папке. Домашние компьютеры подключаются исходящим коннектором WSS, публичный SSH для них не требуется.
+
+На карточке **Хост панели** кнопка **Консоль хоста** открывает локальную оболочку в браузере от текущего пользователя службы. В режиме `mayplane` действуют ограничения службы systemd. После запуска службы от `root` локальная консоль также работает от `root`.
+
+В **Настройки → Безопасность → Доступ к хосту панели** можно добавить SSH-подключения `root` и `mayplane` к одному адресу `127.0.0.1` и SSH-порту. Используйте ключ или пароль, разрешённый для выбранного пользователя, и сверьте отпечаток ключа хоста. У системного пользователя `mayplane` после установки отключён интерактивный вход. Для отдельного SSH-подключения администратор должен разрешить ему вход на сервере. Обычный «Хост панели» работает от `mayplane` без SSH.
+
+В этом же разделе можно нажать **Запустить службу от root**. MayPlane подтверждает, что root SSH-подключение ведёт на текущий хост, и планирует перезапуск. Служба и локальные агенты получают права root. Для работы с обычными правами выбирайте отдельную SSH-машину `mayplane`. Кнопка **Запустить службу от mayplane** возвращает исходного пользователя службы.
+
+Смена пользователя сохраняет базу панели, логин и сообщения. У каждого пользователя ОС свои CLI, профили и нативные истории агентов. Для локальной работы под новым пользователем установите агент в его профиль и создайте новый чат. Обновление через `--update` сохраняет выбранного пользователя службы.
+
+Смена из консоли администратора работает через `sudo bash /opt/mayplane/panel/current/scripts/set-service-user.sh root` или `sudo bash /opt/mayplane/panel/current/scripts/set-service-user.sh mayplane`. Журнал переключения из панели доступен через `journalctl -u mayplane-service-user-change.service`.
 
 ## Обновления и диагностика
 

@@ -1,7 +1,7 @@
 'use client';
 import { WorkspaceSelect } from './workspace-select';
 import { OwnerSettings } from './panel-auth';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Bell,
@@ -21,6 +21,8 @@ import { AccountsSettings } from './agent-accounts';
 import { PathField } from './path-picker';
 import { ReplySettings } from './reply-notifications';
 import type { ReplyNotifications } from '@/hooks/use-reply-notifications';
+import { ServerForm } from './machines-panel';
+import { panelHostSshUser } from '@/lib/machine-connection.mjs';
 
 export function NewProject({
   hub,
@@ -185,13 +187,35 @@ export function SettingsPanel({
   notifications,
   section,
   onSection,
+  onMachine,
 }: {
   ws: Workspace;
   hub: Hub;
   notifications: ReplyNotifications;
   section: SettingsSection;
   onSection: (value: SettingsSection) => void;
+  onMachine: (id: string) => void;
 }) {
+  const [hostSshUser, setHostSshUser] = useState<'root' | 'mayplane' | null>(null);
+  const [savingHost, setSavingHost] = useState(false);
+  const [hostError, setHostError] = useState('');
+  const [serviceUserDialog, setServiceUserDialog] = useState<'root' | 'mayplane' | null>(null);
+  const [requestedUser, setRequestedUser] = useState<'root' | 'mayplane' | null>(null);
+  const serviceUser = hub.data.host?.serviceUser;
+  const nextServiceUser = serviceUser === 'root' ? 'mayplane' : 'root';
+  const switchingUser = Boolean(requestedUser && requestedUser !== serviceUser);
+  const hostConnections = {
+    root: ws.data.servers.find((machine) => panelHostSshUser(machine) === 'root'),
+    mayplane: ws.data.servers.find((machine) => panelHostSshUser(machine) === 'mayplane'),
+  };
+  useEffect(() => {
+    if (!switchingUser) return;
+    const timer = setTimeout(() => {
+      setRequestedUser(null);
+      setHostError('Подтверждение запуска не получено. Проверьте journalctl -u mayplane-service-user-change на сервере.');
+    }, 90000);
+    return () => clearTimeout(timer);
+  }, [switchingUser]);
   return (
     <div className="hub-page settings-page">
       <div className="settings-inner">
@@ -224,6 +248,67 @@ export function SettingsPanel({
             <ReplySettings notifications={notifications} />
           </TabsContent>
           <TabsContent value="security">
+            {hub.data.host?.platform === 'linux' && (
+              <section className="settings-section">
+                <header className="settings-section-heading">
+                  <h2>Доступ к хосту панели</h2>
+                </header>
+                <div className="settings-surface">
+                  {serviceUser && (
+                    <div className="settings-info-row">
+                      <span className="settings-row-icon"><ShieldCheck size={19} /></span>
+                      <div>
+                        <h3>Служба MayPlane работает от {serviceUser}</h3>
+                        <p>{serviceUser === 'root'
+                          ? 'У панели и локальных агентов есть права администратора хоста.'
+                          : 'Для переключения службы на root подключите root по SSH ниже.'}</p>
+                        <div className="form-actions">
+                          <button
+                            type="button"
+                            className="hub-button"
+                            disabled={!ws.connection || switchingUser || (nextServiceUser === 'root' && !hostConnections.root)}
+                            onClick={() => {
+                              setHostError('');
+                              setServiceUserDialog(nextServiceUser);
+                            }}
+                          >
+                            {switchingUser ? 'Перезапускаем MayPlane…' : `Запустить службу от ${nextServiceUser}`}
+                          </button>
+                        </div>
+                        {!serviceUserDialog && <ErrorText error={hostError} />}
+                      </div>
+                    </div>
+                  )}
+                  {(['root', 'mayplane'] as const).map((username) => {
+                    const machine = hostConnections[username];
+                    return (
+                      <div className="settings-info-row" key={username}>
+                        <span className="settings-row-icon"><KeyRound size={19} /></span>
+                        <div>
+                          <h3>{machine?.name || `SSH под ${username}`}</h3>
+                          <p>{username === 'root' ? 'Для чатов и команд с правами администратора.' : 'Для чатов и команд с правами пользователя mayplane.'}</p>
+                          <div className="form-actions">
+                            {machine && (
+                              <button type="button" className="hub-button" onClick={() => onMachine(machine.id)}>
+                                Открыть подключение
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="hub-button"
+                              disabled={!ws.connection}
+                              onClick={() => setHostSshUser(username)}
+                            >
+                              {machine ? 'Настроить SSH' : `Подключить ${username}`}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
             <section className="settings-section">
               <header className="settings-section-heading">
                 <h2>Защита рабочего пространства</h2>
@@ -257,6 +342,51 @@ export function SettingsPanel({
           </a>
         </div>
       </div>
+      {hostSshUser && (
+        <ServerForm
+          ws={ws}
+          existing={hostConnections[hostSshUser]}
+          hostSshUser={hostSshUser}
+          onClose={() => setHostSshUser(null)}
+          onSaved={() => {
+            setHostSshUser(null);
+            void hub.refresh();
+          }}
+        />
+      )}
+      {serviceUserDialog && (
+        <Modal
+          title={`Запустить MayPlane от ${serviceUserDialog}?`}
+          description={serviceUserDialog === 'root'
+            ? 'Сама панель и агенты на «Хосте панели» получат права администратора. Служба перезапустится и будет использовать профиль root.'
+            : 'MayPlane перезапустится и вернёт локальным агентам профиль пользователя mayplane.'}
+          onClose={() => { if (!savingHost) setServiceUserDialog(null); }}
+        >
+          <div className="hub-form">
+            <ErrorText error={hostError} />
+            <div className="form-actions">
+              <button type="button" className="hub-button" disabled={savingHost} onClick={() => setServiceUserDialog(null)}>Отмена</button>
+              <button type="button" className="hub-button primary" disabled={savingHost} onClick={async () => {
+                setSavingHost(true);
+                setHostError('');
+                try {
+                  await hub.api('/hub/host/service-user', 'POST', {
+                    user: serviceUserDialog,
+                    machineId: hostConnections.root?.id,
+                    confirm: true,
+                  });
+                  setRequestedUser(serviceUserDialog);
+                  setServiceUserDialog(null);
+                } catch (error) {
+                  setHostError((error as Error).message);
+                } finally {
+                  setSavingHost(false);
+                }
+              }}>Подтвердить</button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

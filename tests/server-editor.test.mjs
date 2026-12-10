@@ -182,6 +182,23 @@ test('server editing validates SSH before committing and preserves linked projec
       assert.equal(store.get('servers', id).region, 'concurrent-edit');
     },
   );
+  await t.test('loopback root and mayplane have independent SSH credentials on one port', async () => {
+    afterInspect = () => {};
+    const addMayPlane = () => fetch(base + '/servers', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer owner-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Local mayplane', host: initial.host, port: initial.port,
+        username: 'mayplane', fingerprint: initial.fingerprint, password,
+      }),
+    });
+    const responses = await Promise.all([addMayPlane(), addMayPlane()]);
+    assert.deepEqual(responses.map((response) => response.status).sort(), [201, 409]);
+    const profiles = store.list('servers').filter((server) => server.port === initial.port);
+    assert.deepEqual(profiles.map((server) => server.username).sort(), ['mayplane', 'root']);
+    assert.equal((await request({ username: 'mayplane' })).status, 409);
+    assert.equal(store.get('servers', id).username, 'root');
+  });
 });
 
 test('switching SSH authentication removes obsolete credentials', () => {
