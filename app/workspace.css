@@ -3937,6 +3937,17 @@ a.chat-attachment:hover {
   gap: 12px;
   margin-top: 10px;
 }
+.service-design-frame {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+}
+.service-design-data > summary {
+  color: #b0c5b5;
+  cursor: pointer;
+  font-size: var(--type-label);
+}
 .service-widget-group {
   min-width: 0;
 }

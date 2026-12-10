@@ -19,13 +19,13 @@ export function profileId(value) {
   );
   return value;
 }
-export function profilePaths(provider, id) {
+export function profilePaths(provider, id, home = os.homedir()) {
   assert(
     ['codex', 'opencode', 'claude'].includes(provider),
     'Неизвестный агент',
   );
   const root = join(
-    os.homedir(),
+    home,
     '.mayplane',
     'agent-profiles',
     provider,

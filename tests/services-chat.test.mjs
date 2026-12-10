@@ -33,6 +33,10 @@ const format = (services) =>
   'Подготовил карточки.\n\n```mayplane-services\n' +
   JSON.stringify({ services }) +
   '\n```';
+const formatCustomization = (patch) =>
+  'Предлагаю такую карточку.\n\n```mayplane-service-config\n' +
+  JSON.stringify(patch) +
+  '\n```';
 
 function fakeAgent(reply, messages, factoryState) {
   const stdout = new PassThrough(),
@@ -253,10 +257,11 @@ async function waitFor(read, condition) {
   assert.fail('Expected state was not reached');
 }
 
-async function chat(f) {
+async function chat(f, options = {}) {
   const { data, status } = await f.request('/sessions', 'POST', {
     machineId: f.machineId,
     provider: f.provider,
+    ...options,
   });
   assert.equal(status, 201);
   return '/sessions/' + data.id;
@@ -429,10 +434,6 @@ test('a proposal from another machine customizes the selected service and measur
       metrics: [alternate, runtime],
     },
   ];
-  const formatCustomization = (configuration) =>
-    'Предлагаю такую карточку.\n\n```mayplane-service-config\n' +
-    JSON.stringify(configuration) +
-    '\n```';
   const message = 'Покажи очередь и режим обработки';
   const detail = await turn(
     f,
@@ -656,6 +657,169 @@ test('Codex slash command persists across follow-ups and prevents saving a super
   assert.equal((await save(latest.serviceBatches[0])).status, 409);
   assert.equal((await save(latest.serviceBatches[1])).status, 200);
   assert.equal((await f.request()).data.services[0].name, 'Интранет');
+});
+
+test('service context supports application configuration before saving and in a selected-card chat', async (t) => {
+  const f = fixture(t, 'codex');
+  const path = await chat(f, { mode: 'workspace-write' });
+  const first = await turn(
+    f,
+    path,
+    '/services',
+    format([{ name: 'Local AI' }]),
+  );
+  const [batch] = first.serviceBatches;
+  const request = 'Настрой внешний HTTPS Base URL для Local AI.';
+  const response = 'Настроил адрес приложения.';
+  const next = await turn(f, path, request, response);
+  const lastInput = () =>
+    f.messages.filter((entry) => entry.method === 'turn/start').at(-1).params
+      .input[0].text;
+  assert.match(
+    lastInput(),
+    /выполни это в этом же чате с его штатными инструментами/,
+  );
+  assert.match(
+    lastInput(),
+    /Для одного лишь оформления карточки используй чтение/,
+  );
+  assert.equal(visibleServiceChatInput(lastInput()).content, request);
+  assert.equal(
+    f.messages.find((entry) => entry.method === 'thread/start').params.sandbox,
+    'workspace-write',
+  );
+  assert.equal(next.messages.at(-1).content, response);
+  assert.deepEqual(next.serviceBatches, [batch]);
+
+  const {
+    data: { results },
+  } = await f.request(path + '/service-drafts/' + batch.id + '/save', 'POST', {
+    ids: [batch.cards[0].id],
+  });
+  const selected = await turn(f, path, request, response, {
+    customizeServiceId: results[0].serviceId,
+  });
+  assert.match(
+    lastInput(),
+    /выполни это в этом же чате с его штатными инструментами/,
+  );
+  assert.equal(unwrapServiceCustomizationInput(lastInput()), request);
+  assert.equal(selected.messages.at(-1).content, response);
+  assert.deepEqual(selected.serviceCustomizations, []);
+});
+
+test('custom HTML and CSS are saved per card and can be revised or removed by the agent', async (t) => {
+  const f = fixture(t, 'codex');
+  const path = await chat(f);
+  const fields = [
+    { label: 'Base URL', value: 'http://127.0.0.1:17890/v1', type: 'code' },
+  ];
+  const design = {
+    html: '<section><h2 data-mayplane-service="name"></h2><meter max="16" data-mayplane-metric="queue.waiting"></meter><svg viewBox="0 0 2 2"><circle cx="1" cy="1" r="1"/></svg></section>',
+    css: 'section { display: grid; column-gap: 16px; }',
+  };
+  const first = await turn(
+    f,
+    path,
+    '/services Оформи Local AI',
+    format([
+      {
+        name: 'Local AI',
+        customization: {
+          fields,
+          metrics: [{ label: 'Очередь', path: 'queue.waiting' }],
+          metricsUrl: 'http://127.0.0.1:17890/metrics.json',
+          design,
+        },
+      },
+    ]),
+  );
+  const [batch] = first.serviceBatches;
+  assert.deepEqual(batch.cards[0].fields.customization.design, design);
+  assert.equal((await f.request()).data.services.length, 0);
+  const {
+    data: { results },
+  } = await f.request(path + '/service-drafts/' + batch.id + '/save', 'POST', {
+    ids: [batch.cards[0].id],
+  });
+  const serviceId = results[0].serviceId;
+  const servicePath = '/services/' + serviceId;
+  const readService = async () => (await f.request(servicePath)).data;
+  const apply = (id) =>
+    f.request(path + '/service-customizations/' + id + '/apply', 'POST');
+  const changedDesign = {
+    ...design,
+    css: 'section { background: midnightblue; }',
+  };
+  const target = { customizeServiceId: serviceId };
+  const patch = {
+    card: { name: 'MayPlane Local AI', notes: 'Локальные модели' },
+    design: changedDesign,
+  };
+  const changed = await turn(
+    f,
+    path,
+    'Переименуй карточку и измени цвет',
+    formatCustomization(patch),
+    target,
+  );
+  const proposal = changed.serviceCustomizations.at(-1);
+  const input = f.messages
+    .filter((entry) => entry.method === 'turn/start')
+    .at(-1).params.input[0].text;
+  assert.ok(
+    input.includes(design.css),
+    'The agent receives the current design for revisions',
+  );
+  assert.deepEqual(proposal.card, patch.card);
+  assert.deepEqual(proposal.configuration.design, changedDesign);
+  assert.deepEqual((await readService()).customization.design, design);
+
+  await f.request(servicePath, 'PATCH', { notes: 'Ручная правка' });
+  assert.equal((await apply(proposal.id)).status, 409);
+  const revised = await turn(
+    f,
+    path,
+    'Примени мои изменения к новой версии',
+    formatCustomization(patch),
+    target,
+  );
+  const draft = revised.serviceCustomizations.at(-1);
+  assert.equal((await apply(draft.id)).status, 200);
+  await f.request('/services/refresh', 'POST', {
+    machineId: f.machineId,
+    wait: true,
+  });
+  const applied = await readService();
+  assert.equal(applied.name, patch.card.name);
+  assert.equal(applied.notes, patch.card.notes);
+  assert.deepEqual(applied.customization.design, changedDesign);
+  assert.deepEqual(applied.customization.fields, fields);
+  assert.equal(applied.customMetricValues['queue.waiting'], 0);
+
+  const invalid = await turn(
+    f,
+    path,
+    'Обнови оформление',
+    formatCustomization({ design: { html: '' } }),
+    target,
+  );
+  assert.equal(invalid.serviceCustomizations.at(-1).configuration, undefined);
+  assert.match(invalid.serviceCustomizations.at(-1).warning, /HTML оформления/);
+  const reverted = await turn(
+    f,
+    path,
+    'Верни стандартный вид',
+    formatCustomization({ design: null }),
+    target,
+  );
+  const revert = reverted.serviceCustomizations.at(-1);
+  assert.equal(revert.removedDesign, true);
+  assert.equal((await apply(revert.id)).status, 200);
+  const final = await readService();
+  assert.equal(final.customization.design, undefined);
+  assert.deepEqual(final.customization.fields, fields);
+  assert.equal(final.customMetricValues['queue.waiting'], 0);
 });
 
 test('slash completion distinguishes a partial prefix, an attached command and ordinary text', () => {

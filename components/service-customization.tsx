@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { ArrowUpRight, Check, LoaderCircle, Settings2 } from 'lucide-react';
 import type {
   Hub,
+  ServiceCardDetails,
   ServiceCardField,
   ServiceCardMetric,
   ServiceCardSection,
@@ -11,14 +12,15 @@ import type {
   ServiceCustomizationDraft,
 } from '@/lib/hub';
 import {
+  allServiceMetrics,
+  serviceCardDetailKeys,
   serviceFieldLink,
   serviceMetricKey,
+  serviceMetricText as metricText,
+  serviceMetricTone,
 } from '@/lib/service-customization.mjs';
 import { CopyButton, ErrorText } from './hub-ui';
-
-const number = new Intl.NumberFormat('ru', { maximumSignificantDigits: 8 });
-const metricText = (value: number, unit: string) =>
-  [number.format(value), unit].filter(Boolean).join(' ');
+import { ServiceDesign, type ServiceDesignSubject } from './service-design';
 
 function ServiceFieldValue({ field }: { field: ServiceCardField }) {
   const link = serviceFieldLink(field);
@@ -94,36 +96,28 @@ function ServiceMetricValue({
     );
   }
   if (value === undefined || !Number.isFinite(value)) return 'Нет данных';
-  const reached = (threshold?: number) =>
-    threshold !== undefined &&
-    (alertWhen === 'below' ? value <= threshold : value >= threshold);
-  const severity = reached(criticalAt)
-    ? 'danger'
-    : reached(warningAt)
-      ? 'warning'
-      : undefined;
+  const tone = serviceMetricTone(metric, value);
   return (
     <span className="service-widget-measure" title={thresholds || undefined}>
       {metricText(value, unit)}
-      {severity && (
-        <span className="service-widget-badge" data-tone={severity}>
-          {severity === 'danger' ? 'Критично' : 'Внимание'}
+      {(tone === 'danger' || tone === 'warning') && (
+        <span className="service-widget-badge" data-tone={tone}>
+          {tone === 'danger' ? 'Критично' : 'Внимание'}
         </span>
       )}
     </span>
   );
 }
 
-export function ServiceDashboard({
+function StandardDashboard({
   configuration,
   values,
   preview = false,
 }: {
-  configuration?: ServiceCustomization;
+  configuration: ServiceCustomization;
   values?: Record<string, number>;
   preview?: boolean;
 }) {
-  if (!configuration) return null;
   const { fields, metrics, sections = [], metricsUrl } = configuration;
   const groups: (ServiceCardSection & { key: string })[] = [
     { key: 'fields', title: '', layout: 'rows', fields, metrics: [] },
@@ -178,6 +172,53 @@ export function ServiceDashboard({
   );
 }
 
+export function ServiceDashboard({
+  configuration,
+  subject,
+  values,
+  preview = false,
+}: {
+  configuration: ServiceCustomization;
+  subject: ServiceDesignSubject;
+  values?: Record<string, number>;
+  preview?: boolean;
+}) {
+  const standard = (
+    <StandardDashboard
+      configuration={configuration}
+      values={values}
+      preview={preview}
+    />
+  );
+  if (!configuration.design) return standard;
+  return (
+    <div className="service-dashboard">
+      <ServiceDesign
+        configuration={configuration}
+        subject={subject}
+        values={values}
+      />
+      {(configuration.fields.length > 0 ||
+        allServiceMetrics(configuration).length > 0 ||
+        !!configuration.sections?.length) && (
+        <details className="service-design-data">
+          <summary>Поля и метрики</summary>
+          {standard}
+        </details>
+      )}
+    </div>
+  );
+}
+
+const cardDetailLabels: Record<keyof ServiceCardDetails, string> = {
+  name: 'Название',
+  description: 'Описание',
+  environment: 'Окружение',
+  notes: 'Заметки',
+  url: 'Адрес приложения',
+  repo: 'Репозиторий',
+};
+
 export function ServiceCustomizationCard({
   draft,
   sessionId,
@@ -201,9 +242,10 @@ export function ServiceCustomizationCard({
     ...(draft.removedMetrics || []),
     ...(draft.removedSections || []),
   ];
-  const serviceExists = hub.data.services.some(
+  const service = hub.data.services.find(
     (service) => service.id === draft.serviceId,
   );
+  const subject = { ...service, name: draft.serviceName, ...draft.card };
   async function apply() {
     setSaving(true);
     setError('');
@@ -223,42 +265,76 @@ export function ServiceCustomizationCard({
   return (
     <section
       className="chat-service-batch"
-      aria-label="Предложение по настройке сервиса"
+      aria-label="Предпросмотр оформления карточки"
     >
       <div className="chat-service-batch-heading">
         <Settings2 size={17} />{' '}
-        <strong>{draft.serviceName} · поля и метрики</strong>
+        <strong>{draft.serviceName} · оформление</strong>
       </div>
       {draft.warning && <p className="hub-note">{draft.warning}</p>}
       {draft.replaced && (
         <p className="hub-note">В чате есть более новое предложение.</p>
       )}
-      {!serviceExists && <p className="hub-note">Сервис больше не доступен.</p>}
+      {!service && <p className="hub-note">Сервис больше недоступен.</p>}
       {configuration && (
         <>
-          {!configuration.fields.length &&
+          {draft.card && (
+            <dl className="service-widget-list rows">
+              {serviceCardDetailKeys.map((key) => {
+                const value = draft.card?.[key];
+                if (value === undefined) return null;
+                const label = cardDetailLabels[key];
+                return (
+                  <div key={key}>
+                    <dt>{label}</dt>
+                    <dd>
+                      <ServiceFieldValue
+                        field={{
+                          label,
+                          value: value || 'Будет очищено',
+                          type: 'note',
+                        }}
+                      />
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+          )}
+          {draft.removedDesign && (
+            <p className="hub-note">
+              Будет восстановлено стандартное оформление.
+            </p>
+          )}
+          {!draft.card &&
+            !draft.removedDesign &&
+            !configuration.design &&
+            !configuration.fields.length &&
             !configuration.metrics.length &&
             !configuration.sections?.length && (
               <p className="hub-note">
                 Дополнительных полей и метрик в этой версии нет.
               </p>
             )}
-          <ServiceDashboard configuration={configuration} preview />
+          <ServiceDashboard
+            configuration={configuration}
+            subject={subject}
+            preview
+          />
           {!!removed.length && (
             <p className="hub-note">Будут убраны · {removed.join(', ')}</p>
           )}
         </>
       )}
       <ErrorText error={error} />
-      {(draft.appliedAt ||
-        (configuration && !draft.replaced && serviceExists)) && (
+      {(draft.appliedAt || (configuration && !draft.replaced && service)) && (
         <div className="chat-service-actions">
           {draft.appliedAt ? (
             <>
               <span className="hub-note">
                 <Check size={14} /> Применено
               </span>
-              {serviceExists && (
+              {service && (
                 <button
                   type="button"
                   className="hub-button"

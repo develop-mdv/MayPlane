@@ -115,6 +115,7 @@ export function createNativeSessions({ openProcess, connectors }) {
       throw Object.assign(
         new Error(
           `Не удалось загрузить диалоги ${providers[provider].name}. Проверьте установку агента на выбранной машине.`,
+          { cause: error },
         ),
         { status: 502 },
       );

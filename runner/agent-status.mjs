@@ -126,9 +126,13 @@ export async function agentVersion(
               missing:
                 error?.code === 'ENOENT' ||
                 (code === 127 &&
-                  new RegExp(`\\b${provider}: (?:command )?not found\\b`).test(
+                  (new RegExp(`\\b${provider}: (?:command )?not found\\b`).test(
                     errors,
-                  )),
+                  ) ||
+                    (provider === 'opencode' &&
+                      /env: .opencode.: No such file or directory/.test(
+                        errors,
+                      )))),
               error: agentError(
                 machine,
                 error?.message ||

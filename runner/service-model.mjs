@@ -224,6 +224,20 @@ function customItems(group) {
   return result;
 }
 
+function customDesign(value) {
+  assert(
+    value && typeof value === 'object' && !Array.isArray(value),
+    'Укажите HTML и CSS оформления карточки',
+  );
+  const html = text(value.html, 96000, 'HTML оформления', true);
+  const css = text(value.css ?? '', 96000, 'CSS оформления');
+  assert(
+    html.length + css.length <= 96000,
+    'HTML и CSS оформления: до 96 000 символов',
+  );
+  return { html, css };
+}
+
 export function serviceCustomization(value, machine, healthUrl = '', previous) {
   assert(
     value && typeof value === 'object' && !Array.isArray(value),
@@ -235,6 +249,7 @@ export function serviceCustomization(value, machine, healthUrl = '', previous) {
     'Укажите до шести разделов карточки',
   );
   const extras = { ...customItems(value), metricsUrl: '' };
+  if (value.design != null) extras.design = customDesign(value.design);
   if (sections.length) {
     extras.sections = sections.map((section) => {
       assert(

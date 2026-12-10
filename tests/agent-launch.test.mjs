@@ -69,6 +69,78 @@ test(
 );
 
 test(
+  'OpenCode installs into the current home when the previous service user has a private copy',
+  { skip: !existsSync(bash) },
+  (t) => {
+    const temp = mkdtempSync(join(tmpdir(), 'mayplane-opencode-users-'));
+    t.after(() => rmSync(temp, { recursive: true, force: true }));
+    const previousHome = join(temp, 'mayplane');
+    const currentHome = join(temp, 'root');
+    mkdirSync(join(previousHome, '.opencode', 'bin'), { recursive: true });
+    mkdirSync(join(currentHome, 'fake-bin'), { recursive: true });
+    const previousExecutable = join(
+      previousHome,
+      '.opencode',
+      'bin',
+      'opencode',
+    );
+    const old = '#!/bin/sh\necho previous-user\n';
+    writeFileSync(previousExecutable, old, { mode: 0o755 });
+    writeFileSync(
+      join(currentHome, 'fake-bin', 'curl'),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$HOME/curl-args"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = '-o' ]; then shift; cp "$HOME/mock-installer" "$1"; exit; fi
+  shift
+done
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(currentHome, 'mock-installer'),
+      `#!/bin/sh
+set -eu
+test "$1" = "--no-modify-path"
+test "$SHELL" = "/bin/bash"
+mkdir -p "$HOME/.opencode/bin"
+printf '#!/bin/sh\\necho current-user\\n' > "$HOME/.opencode/bin/opencode"
+chmod +x "$HOME/.opencode/bin/opencode"
+`,
+    );
+    const invoke = (operation) =>
+      spawnSync(
+        bash,
+        [
+          '--noprofile',
+          '--norc',
+          '-c',
+          'export PATH="$HOME/fake-bin:/usr/bin:/bin"\n' +
+            posixAgentCommand('opencode', operation, ['--version']),
+        ],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            HOME: currentHome.replaceAll('\\', '/'),
+            SHELL: '',
+          },
+        },
+      );
+    assert.equal(invoke('version').status, 127);
+    const installed = invoke('install');
+    assert.equal(installed.status, 0, installed.stderr);
+    assert.equal(invoke('version').stdout.trim(), 'current-user');
+    assert.equal(readFileSync(previousExecutable, 'utf8'), old);
+    assert.match(
+      readFileSync(join(currentHome, 'curl-args'), 'utf8'),
+      /https:\/\/opencode\.ai\/install/,
+    );
+  },
+);
+
+test(
   'Codex native installer needs no npm, repairs a Node shim and resolves version, login and app-server from a clean PATH',
   { skip: !existsSync(bash) },
   (t) => {

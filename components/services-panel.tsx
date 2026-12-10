@@ -28,9 +28,8 @@ import type {
   ServiceHealth,
   ServiceHttpStatus,
   ServiceLogs,
-  ServiceStatus,
 } from '@/lib/hub';
-import { activeSession, providerNames } from '@/lib/hub';
+import { activeSession, providerNames, serviceStatusLabels as statuses } from '@/lib/hub';
 import { allServiceMetrics } from '@/lib/service-customization.mjs';
 import { serviceHasChat, serviceProjects } from '@/lib/service-workspace.mjs';
 import { formatBytes } from '@/lib/machine-metrics.mjs';
@@ -44,16 +43,6 @@ import {
   serviceSourceNames,
 } from './service-form';
 
-const statuses: Record<ServiceStatus, string> = {
-  running: 'Работает',
-  stopped: 'Остановлен',
-  failed: 'Ошибка',
-  starting: 'Запускается',
-  degraded: 'Часть экземпляров недоступна',
-  missing: 'Источник не найден',
-  unknown: 'Не проверено',
-  unconfigured: 'Ручная карточка',
-};
 const healthLabels: Record<ServiceHealth, string> = {
   healthy: 'Healthy',
   unhealthy: 'Unhealthy',
@@ -352,19 +341,20 @@ function ServiceExtraDetails({ service, canCustomize, onCustomize }: {
 }) {
   const { customization } = service;
   const hasMetrics = allServiceMetrics(customization).length > 0;
-  const hasWidgets = hasMetrics || !!customization?.fields.length || !!customization?.sections?.length;
+  const hasWidgets = customization && (!!customization.design || hasMetrics ||
+    customization.fields.length > 0 || !!customization.sections?.length);
   return (
     <section className="detail-card service-detail-card service-extra-details">
       <div className="service-related-heading">
-        <h2>Поля и метрики</h2>
+        <h2>{customization?.design ? 'Оформление сервиса' : 'Поля и метрики'}</h2>
         <button type="button" className="hub-button" disabled={!canCustomize} onClick={onCustomize}>
-          <Settings2 size={15} /> Настроить в чате
+          <Settings2 size={15} /> {customization?.design ? 'Изменить оформление' : 'Оформить в чате'}
         </button>
       </div>
       {!hasWidgets && (
-        <p className="hub-note">Добавьте сведения и показатели, которые нужны этому приложению.</p>
+        <p className="hub-note">Добавьте своё оформление, сведения и показатели приложения.</p>
       )}
-      {hasWidgets && <ServiceDashboard configuration={customization} values={service.customMetricValues} />}
+      {hasWidgets && <ServiceDashboard configuration={customization} subject={service} values={service.customMetricValues} />}
       {hasMetrics && (customization?.metricsMachineId !== service.machineId ? (
         <p className="hub-note">Обновите источник метрик после смены машины.</p>
       ) : service.customMetricError && <p className="hub-note">{service.customMetricError}</p>)}
@@ -408,7 +398,7 @@ function ServiceDetails({
   const now = useNow();
   const api = hub.api;
   const automatic = service.source.type !== 'manual';
-  const hasChecks = automatic || !!service.healthUrl || !!service.customization?.metrics.length;
+  const hasChecks = automatic || !!service.healthUrl || allServiceMetrics(service.customization).length > 0;
   const workspaceAvailable = !!hub.data.capabilities?.serviceWorkspace;
   const grouped = !!service.additionalSources?.length;
   const { id, attemptedAt, checkedAt } = service;
@@ -464,6 +454,14 @@ function ServiceDetails({
         service.memoryBytes != null ? formatBytes(service.memoryBytes) : null,
     },
   ].filter((metric) => metric.value != null);
+  const extraDetails = workspaceAvailable && (
+    <ServiceExtraDetails service={service} canCustomize={connected} onCustomize={() => {
+      const available = chats.filter((chat) => !chat.archived && !activeSession(chat));
+      const chat = available.find((entry) => entry.serviceId === service.id) || available[0];
+      if (chat) onOpenChat(chat, service.id);
+      else onNewChat(true);
+    }} />
+  );
   return (
     <>
       <button type="button" className="back-link" onClick={onBack}>
@@ -538,6 +536,7 @@ function ServiceDetails({
         />
       ) : (
         <div className="service-details-grid">
+          {service.customization?.design && extraDetails}
           <section className="detail-card service-detail-card">
             <h2>Расположение</h2>
             <dl className="service-details">
@@ -781,14 +780,7 @@ function ServiceDetails({
             )}
             <ErrorText error={error} />
           </section>
-          {workspaceAvailable && (
-            <ServiceExtraDetails service={service} canCustomize={connected} onCustomize={() => {
-              const available = chats.filter((chat) => !chat.archived && !activeSession(chat));
-              const chat = available.find((entry) => entry.serviceId === service.id) || available[0];
-              if (chat) onOpenChat(chat, service.id);
-              else onNewChat(true);
-            }} />
-          )}
+          {!service.customization?.design && extraDetails}
         </div>
       )}
     </>

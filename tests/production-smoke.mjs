@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
@@ -114,6 +114,20 @@ try {
   );
   assert.equal(page.headers.get('x-frame-options'), 'DENY');
   assert.match(page.headers.get('permissions-policy'), /\bmicrophone=\(self\)/);
+  const designFrame = await request('/service-card-design');
+  assert.equal(designFrame.status, 200);
+  assert.equal(designFrame.headers.get('x-frame-options'), 'SAMEORIGIN');
+  const script = /<script>([\s\S]*?)<\/script>/.exec(
+    await designFrame.text(),
+  )?.[1];
+  assert.ok(script);
+  const policy = designFrame.headers.get('content-security-policy');
+  assert.match(
+    policy,
+    /default-src 'none'.*frame-ancestors 'self'.*sandbox allow-scripts/,
+  );
+  const hash = createHash('sha256').update(script).digest('base64');
+  assert.ok(policy.includes(`script-src 'sha256-${hash}'`));
   assert.equal((await request('/api/hub')).status, 401);
   assert.equal((await request('/api/hub/notifications/push')).status, 401);
   const login = await request('/api/auth/login', {

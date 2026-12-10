@@ -197,6 +197,16 @@ export type ServiceStatus =
   | 'missing'
   | 'unknown'
   | 'unconfigured';
+export const serviceStatusLabels: Record<ServiceStatus, string> = {
+  running: 'Работает',
+  stopped: 'Остановлен',
+  failed: 'Ошибка',
+  starting: 'Запускается',
+  degraded: 'Часть экземпляров недоступна',
+  missing: 'Источник не найден',
+  unknown: 'Не проверено',
+  unconfigured: 'Ручная карточка',
+};
 export type ServiceHealth = 'healthy' | 'unhealthy' | 'starting';
 export type ServiceHttpStatus = 'ok' | 'failed' | 'unknown';
 export type ServiceCardField = {
@@ -229,6 +239,7 @@ export type ServiceCustomization = {
   sections?: ServiceCardSection[];
   metricsUrl: string;
   metricsMachineId?: string;
+  design?: { html: string; css: string };
 };
 export type ServiceCustomizationDraft = {
   id: string;
@@ -236,6 +247,8 @@ export type ServiceCustomizationDraft = {
   serviceId: string;
   serviceName: string;
   configuration?: ServiceCustomization;
+  card?: ServiceCardDetails;
+  removedDesign?: boolean;
   removedFields?: string[];
   removedMetrics?: string[];
   removedSections?: string[];
@@ -258,6 +271,9 @@ export type ServiceFields = {
   additionalSources?: ServiceSource[];
   customization?: ServiceCustomization;
 };
+export type ServiceCardDetails = Partial<Pick<ServiceFields,
+  'name' | 'description' | 'environment' | 'notes' | 'url' | 'repo'
+>>;
 export type HubService = ServiceFields & {
   id: string;
   status: ServiceStatus;

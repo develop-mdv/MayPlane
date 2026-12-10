@@ -1027,6 +1027,11 @@ export function AgentChat({
     rememberDraft(draftContent, editorMentions);
     composer.current?.focus();
   }
+  function customizeCard(id: string) {
+    if (command) rememberDraft(command.content, shiftMentions(mentions, command.content.length - draft.length));
+    setCustomizeServiceId(id);
+    composer.current?.focus();
+  }
   async function changeServiceMode(active: boolean) {
     if (!session || chatBusy || !serviceChatAvailable) return;
     if (active === drafting) {
@@ -1172,7 +1177,11 @@ export function AgentChat({
           disabled={chatBusy}
           onRefresh={reload}
           onOpen={onOpenService}
-          onRefine={() => void changeServiceMode(true)}
+          onRefine={() => {
+            setCustomizeServiceId('');
+            void changeServiceMode(true);
+          }}
+          onCustomize={customizeCard}
         />
       )
     );
@@ -1587,9 +1596,9 @@ export function AgentChat({
                   session.archived
                     ? 'Диалог в архиве'
                     : customizeService
-                      ? 'Что изменить в карточке «' + customizeService.name + '»?'
+                      ? 'Что изменить для «' + customizeService.name + '»?'
                     : drafting || commandAttached
-                      ? 'Что оформить? Можно добавить ссылку на репозиторий…'
+                      ? 'Что сделать с сервисом или его карточкой?'
                       : 'Сообщение агенту…'
                 }
                 disabled={disabled || session.archived}
@@ -1677,11 +1686,11 @@ export function AgentChat({
                 <div className="composer-context" aria-label="Режимы чата">
                   {autoApprove && <span className="risk"><ShieldAlert size={13} />Автоаппрув включён</span>}
                   {harnessEnabled && <span>Harness²</span>}
-                  {drafting && <span>Оформление сервисов</span>}
-                  {customizeService && <span>{customizeService.name}</span>}
+                  {drafting && <span>Контекст сервисов</span>}
+                  {customizeService && <span>Карточка · {customizeService.name}</span>}
                   {customizeServiceId && (
                     <button type="button" className="text-button" onClick={() => setCustomizeServiceId('')}>
-                      Сбросить настройку карточки
+                      Убрать карточку из контекста
                     </button>
                   )}
                   {sshTargets.map((target) => (
@@ -1735,7 +1744,7 @@ export function AgentChat({
                       onClick={() => void changeServiceMode(false)}
                     >
                       {changingMode && <LoaderCircle size={14} className="spin" />}
-                      Завершить оформление
+                      Убрать контекст сервисов
                     </button>
                   )}
                   {serviceLink && <button type="button" className="chat-service-trigger" onClick={() => onOpenService(serviceLink.id)}>

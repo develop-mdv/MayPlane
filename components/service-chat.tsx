@@ -7,9 +7,16 @@ import {
   Check,
   LoaderCircle,
   MessageSquare,
+  Settings2,
   X,
 } from 'lucide-react';
-import { providerNames, type AgentCommand, type AgentProvider, type Hub, type ServiceConversationBatch } from '@/lib/hub';
+import {
+  providerNames,
+  type AgentCommand,
+  type AgentProvider,
+  type Hub,
+  type ServiceConversationBatch,
+} from '@/lib/hub';
 import { serviceChatCommand } from '@/lib/service-chat.mjs';
 import { ErrorText } from './hub-ui';
 import { AgentIcon } from './agent-icon';
@@ -41,7 +48,7 @@ export const chatCommands: ChatCommand[] = [
   {
     name: serviceChatCommand,
     title: 'Оформить сервисы',
-    description: 'Осмотр машины и черновики карточек в этом чате',
+    description: 'Черновики карточек и работа с сервисами в одном чате',
     source: 'mayplane',
   },
 ];
@@ -123,6 +130,7 @@ export function ServiceChatBatch({
   onRefresh,
   onOpen,
   onRefine,
+  onCustomize,
 }: {
   batch: ServiceConversationBatch;
   hub: Hub;
@@ -131,6 +139,7 @@ export function ServiceChatBatch({
   onRefresh: () => Promise<void>;
   onOpen: (id: string) => void;
   onRefine: () => void;
+  onCustomize: (id: string) => void;
 }) {
   const [excluded, setExcluded] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -184,6 +193,10 @@ export function ServiceChatBatch({
           fields.source.type === 'manual'
             ? []
             : [fields.source, ...(fields.additionalSources || [])];
+        const canCustomize =
+          result &&
+          hub.data.capabilities?.serviceWorkspace &&
+          hub.data.services.some((service) => service.id === result.serviceId);
         return (
           <div className="chat-service-card" key={id}>
             <div className="chat-service-card-heading">
@@ -207,15 +220,27 @@ export function ServiceChatBatch({
                 <strong>{fields.name}</strong>
               )}
               {result && (
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => onOpen(result.serviceId)}
-                >
-                  <Check size={13} />{' '}
-                  {result.existing ? 'Уже в сервисах' : 'Открыть сервис'}{' '}
-                  <ArrowUpRight size={12} />
-                </button>
+                <div className="chat-service-actions">
+                  {canCustomize && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={disabled}
+                      onClick={() => onCustomize(result.serviceId)}
+                    >
+                      <Settings2 size={13} /> Изменить оформление
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => onOpen(result.serviceId)}
+                  >
+                    <Check size={13} />{' '}
+                    {result.existing ? 'Уже в сервисах' : 'Открыть сервис'}{' '}
+                    <ArrowUpRight size={12} />
+                  </button>
+                </div>
               )}
             </div>
             {fields.description && <p>{fields.description}</p>}
@@ -252,7 +277,11 @@ export function ServiceChatBatch({
               </details>
             )}
             {fields.customization && (
-              <ServiceDashboard configuration={fields.customization} preview />
+              <ServiceDashboard
+                configuration={fields.customization}
+                subject={fields}
+                preview
+              />
             )}
           </div>
         );

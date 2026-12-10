@@ -40,6 +40,17 @@ test('version probe detects native agents, reports missing executables, redacts 
   );
   assert.equal(absent.missing, true);
   assert.ok(!absent.error.includes('private-test-value'));
+  for (const diagnostic of [
+    "env: 'opencode': No such file or directory",
+    '/bin/bash: line 3: exec: opencode: not found',
+  ]) {
+    const process = processFixture((p) => {
+      p.stderr.write(diagnostic);
+      p.events.emit('close', 127);
+    });
+    const absent = await agentVersion(machine, 'opencode', async () => process);
+    assert.equal(absent.missing, true);
+  }
   const broken = processFixture((p) => {
     p.stderr.write('Bad executable format');
     p.events.emit('close', 126);

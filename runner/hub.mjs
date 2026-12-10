@@ -60,6 +60,7 @@ import { agentVersion, agentError, claudeStatus } from './agent-status.mjs';
 import { createAccounts } from './accounts.mjs';
 import { connectorEndpoint } from '../lib/machine-connection.mjs';
 import { managedServiceUser, scheduleServiceUser } from './service-user.mjs';
+import { recoverCodexHistory } from './codex-history.mjs';
 import { createNativeSessions } from './native-sessions.mjs';
 import { metricSample } from '../lib/machine-metrics.mjs';
 import { createAgentLimits, sessionUsage } from './agent-limits.mjs';
@@ -71,8 +72,7 @@ import {
   resolveAgentCommand,
 } from './agent-extensions.mjs';
 import { createServices } from './services.mjs';
-import { serviceCustomization } from './service-model.mjs';
-import { addCustomizationDraft, customizationRevision, customizeServiceInput } from './service-customization.mjs';
+import { addCustomizationDraft, customizeServiceInput } from './service-customization.mjs';
 import { serviceCustomizationBlock, unwrapServiceCustomizationInput } from '../lib/service-customization.mjs';
 import {
   overlappingWorkspaceDirectories,
@@ -570,17 +570,14 @@ export function createHub(
     runtime.serviceTurn = null;
     if (session.status === 'interrupted' || runtime.cancelled) return;
     if (complete && session.secret.messages.some((message) => turn.messages.has(message.id) && message.content.trim())) {
-      if (turn.customization) {
-        const { service, selected } = turn.customization;
-        addCustomizationDraft(session, turn, (fields, previous) =>
-          serviceCustomization(fields, selected, service.healthUrl, previous));
-      } else {
+      if (turn.customization) addCustomizationDraft(session, turn);
+      else {
         addServiceConversationBatch(session, turn.messages, (fields) => services.chatDraft(fields, session));
       }
       return;
     }
     const content = complete
-      ? 'Агент завершил ход без ответа. Можно продолжить оформление следующим сообщением.'
+      ? 'Агент завершил ход без ответа. Можно продолжить следующим сообщением.'
       : notice;
     if (content) {
       session.secret.messages.push({ id: randomUUID(), role: 'system', content, createdAt: now() });
@@ -947,6 +944,25 @@ export function createHub(
       }
     }
   }
+  async function withCodexHistory(m, session, profileId, request) {
+    try {
+      return await request();
+    } catch (error) {
+      if (
+        serviceUser !== 'root' ||
+        m.transport !== 'local' ||
+        session.provider !== 'codex' ||
+        !session.nativeId ||
+        !(await recoverCodexHistory(
+          error.cause || error,
+          session.nativeId,
+          profileId,
+        ))
+      )
+        throw error;
+      return request();
+    }
+  }
   async function runtimeFor(m, provider, session) {
     machine(m.id);
     assert(!closed, 'Исполнитель останавливается', 503);
@@ -977,6 +993,19 @@ export function createHub(
     };
     runtimes.set(key, runtime);
     runtime.ready = (async () => {
+      if (
+        provider === 'opencode' &&
+        session &&
+        m.transport === 'local' &&
+        serviceUser === 'root'
+      ) {
+        const status = await agentVersion(m, provider, openProcess, connectors);
+        assert(
+          !status.missing,
+          'OpenCode недоступен для root. Установите его в карточке «Хост панели» → OpenCode и повторите.',
+          403,
+        );
+      }
       if (provider === 'claude' && session && !accountId) {
         const auth = await claudeStatus(m, openProcess, connectors);
         assert(
@@ -1114,12 +1143,14 @@ export function createHub(
                 session.mode === 'read-only' ? 'read-only' : 'workspace-write',
               ...(session.model ? { model: session.model } : {}),
             };
-            const result = await runtime.rpc.request(
-              session.nativeId ? 'thread/resume' : 'thread/start',
-              {
-                ...params,
-                ...(session.nativeId ? { threadId: session.nativeId } : {}),
-              },
+            const result = await withCodexHistory(m, session, profileId, () =>
+              runtime.rpc.request(
+                session.nativeId ? 'thread/resume' : 'thread/start',
+                {
+                  ...params,
+                  ...(session.nativeId ? { threadId: session.nativeId } : {}),
+                },
+              ),
             );
             runtime.nativeId = result.thread.id;
           }
@@ -1312,12 +1343,14 @@ export function createHub(
     try {
       const m = machine(session.machineId);
       runtimes.get(session.id)?.rpc?.close();
-      const data = await nativeSessions.read(
-        m,
-        session.provider,
-        session.nativeId,
-        session.cwd,
-        { allowActive },
+      const data = await withCodexHistory(m, session, undefined, () =>
+        nativeSessions.read(
+          m,
+          session.provider,
+          session.nativeId,
+          session.cwd,
+          { allowActive },
+        ),
       );
       return updateSession(session.id, (s) => {
         if (importing) {
@@ -2051,7 +2084,7 @@ export function createHub(
         assert(!draft.replaced, 'В чате есть более новое предложение для этого сервиса.', 409);
         const service = services.get(draft.serviceId);
         appliedAt = now();
-        services.saveCustomization(service, draft.configuration, draft.revision, () => {
+        services.saveCustomization(service, draft, () => {
           updateSession(sessionId, (record) => {
             record.secret.serviceCustomizations.find((entry) => entry.id === draftId).appliedAt = appliedAt;
           });
@@ -2569,12 +2602,9 @@ export function createHub(
             r.autoApproved = 0;
             r.subagentReplies = new Set();
             const acpCommand = agentCommand && s.provider !== 'codex';
-            const drafting = !customization && !agentCommand && (!!serviceRequest || !!s.serviceDrafting);
+            const drafting = !customization && !agentCommand && !compact && (!!serviceRequest || !!s.serviceDrafting);
             const serviceTurn = drafting || (customization && !acpCommand) ? { messages: new Set() } : null;
-            if (serviceTurn && customization) serviceTurn.customization = {
-              ...customization,
-              revision: customizationRevision(customization.service),
-            };
+            if (serviceTurn && customization) serviceTurn.customization = customization;
             r.serviceTurn = serviceTurn;
             const task = acpCommand
               ? agentCommand.text

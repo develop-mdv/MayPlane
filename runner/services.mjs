@@ -453,14 +453,14 @@ export function createServices({
     }
   }
 
-  function saveCustomization(previous, configuration, revision, finish) {
+  function saveCustomization(previous, { configuration, card, revision }, finish) {
     assert(
-      customizationRevision(previous) === revision,
+      customizationRevision(previous, !!card) === revision,
       'Карточка изменилась. Попросите агента подготовить новое предложение.',
       409,
     );
     const selected = machine(previous.machineId);
-    const updated = input({ customization: configuration }, selected, {
+    const updated = input({ ...card, customization: configuration }, selected, {
       previous,
       preserveMetricBinding: configuration.metricsMachineId !== selected.id,
     });

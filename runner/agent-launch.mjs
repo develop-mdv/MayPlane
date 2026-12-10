@@ -65,8 +65,8 @@ fi
 command -v curl >/dev/null 2>&1 || { echo 'Для установки OpenCode нужен curl. Установите curl и повторите.' >&2; exit 1; }
 installer=$(mktemp)
 trap 'rm -f "$installer"' EXIT HUP INT TERM
-curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --max-time 60 https://opencode.ai/install -o "$installer"
-bash "$installer" --no-modify-path
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location --max-time 60 https://opencode.ai/install -o "$installer"
+SHELL="\${SHELL:-/bin/bash}" bash "$installer" --no-modify-path
 "$HOME/.opencode/bin/opencode" --version`;
 
 export function posixAgentCommand(
@@ -103,5 +103,9 @@ export function posixAgentCommand(
   ]
     .map(q)
     .join(' ');
-  return `${prefix}${profileId ? posixProfileSetup(provider, profileId) : ''}exec ${provider === 'opencode' ? `env OPENCODE_PERMISSION=${q(JSON.stringify({ '*': 'ask' }))} ${operation === 'agent' ? 'OPENCODE_DISABLE_CLAUDE_CODE=1 ' : ''}` : provider === 'claude' && operation === 'login' ? 'env BROWSER=true ' : ''}${invocation}`;
+  const command =
+    provider === 'opencode'
+      ? `OPENCODE_PERMISSION=${q(JSON.stringify({ '*': 'ask' }))} ${operation === 'agent' ? 'OPENCODE_DISABLE_CLAUDE_CODE=1 ' : ''}exec ${invocation}`
+      : `exec ${provider === 'claude' && operation === 'login' ? 'env BROWSER=true ' : ''}${invocation}`;
+  return `${prefix}${profileId ? posixProfileSetup(provider, profileId) : ''}${command}`;
 }
