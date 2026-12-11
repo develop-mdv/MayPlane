@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { migrationLocked } from './migration.mjs';
 import { assert, serverInput } from './security.mjs';
 import { sameSshConnectionSlot } from '../lib/machine-connection.mjs';
@@ -70,11 +71,19 @@ export function createServerEditor(store, engine, terminals) {
     assert(!editing.has(id), 'Настройки сервера уже сохраняются', 409);
     const previous = store.get('servers', id);
     assert(previous, 'Сервер не найден', 404);
+    const host = body.host === undefined ? previous.host : body.host;
+    const savedAlternate = isIP(host) === isIP(previous.host)
+      ? previous.alternateHost
+      : '';
+    const alternateHost = body.alternateHost === undefined
+      ? savedAlternate
+      : body.alternateHost;
     const candidate = {
       ...previous,
       ...serverInput({
         name: body.name === undefined ? previous.name : body.name,
-        host: body.host === undefined ? previous.host : body.host,
+        host,
+        alternateHost,
         port: body.port === undefined ? previous.port : body.port,
         username:
           body.username === undefined ? previous.username : body.username,

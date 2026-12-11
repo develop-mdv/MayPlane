@@ -45,7 +45,8 @@ const MachineMetrics = lazy(() =>
 );
 import { AccountSelect } from './agent-accounts';
 import { AgentIcon } from './agent-icon';
-import { automaticConnectorEndpoint, connectorInstallCommand } from '@/lib/machine-connection.mjs';
+import { automaticConnectorEndpoint, connectorInstallCommand, sshAddressFields, sshAddressInput } from '@/lib/machine-connection.mjs';
+import { offerSshPasswordSave } from '@/lib/ssh-password';
 
 const available = (s: Server) => ['online', 'needs_setup'].includes(s.status);
 const pct = (v: number | null | undefined) =>
@@ -79,7 +80,7 @@ export function ServerForm({
 }) {
   const [form, setForm] = useState({
     name: existing?.name || (hostSshUser ? `Хост панели - ${hostSshUser}` : ''),
-    host: existing?.host || (hostSshUser ? '127.0.0.1' : ''),
+    ...sshAddressFields(existing || (hostSshUser ? { host: '127.0.0.1' } : undefined)),
     port: String(existing?.port || 22),
     username: existing?.username || hostSshUser || 'root',
     region: existing?.region || '',
@@ -89,12 +90,15 @@ export function ServerForm({
   });
   const [method, setMethod] = useState(hostSshUser ? 'key' : 'password'),
     [fingerprint, setFingerprint] = useState(existing?.fingerprint || ''),
-    [confirmed, setConfirmed] = useState(false),
+    [confirmed, setConfirmed] = useState(!!existing?.fingerprint),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const changed = (name: string, value: string) => {
-    setForm({ ...form, [name]: value });
-    if (['host', 'port', 'username'].includes(name)) {
+  const address = sshAddressInput(form, existing?.host);
+  const changed = (name: keyof typeof form, value: string) => {
+    const next = { ...form, [name]: value };
+    setForm(next);
+    if (name === 'port' || name === 'username' ||
+        sshAddressInput(next, existing?.host).host !== address.host) {
       setFingerprint('');
       setConfirmed(false);
     }
@@ -115,17 +119,29 @@ export function ServerForm({
           setError('');
           setBusy(true);
           try {
+            const enteredPassword = new FormData(e.currentTarget).get('password');
+            const password = method === 'password' && typeof enteredPassword === 'string'
+              ? enteredPassword
+              : undefined;
+            const server = {
+              name: form.name,
+              ...address,
+              port: Number(form.port),
+              username: form.username,
+            };
             await ws.action(
               existing ? `/servers/${existing.id}` : '/servers',
               {
-                ...form,
-                port: Number(form.port),
+                ...server,
+                region: form.region,
+                consoleUrl: form.consoleUrl,
                 fingerprint,
-                password: method === 'password' ? form.password : undefined,
+                password,
                 privateKey: method === 'key' ? form.privateKey : undefined,
               },
               existing ? 'PATCH' : 'POST',
             );
+            if (password) void offerSshPasswordSave(server, password);
             onSaved();
           } catch (e) {
             setError((e as Error).message);
@@ -156,15 +172,18 @@ export function ServerForm({
           )}
         </div>
         <div className="form-grid host-fields">
-          <Field label="IPv4 или IPv6">
-            <input
-              required
-              placeholder="83.217.221.18"
-              value={form.host}
-              readOnly={!!hostSshUser}
-              onChange={(e) => changed('host', e.target.value)}
-            />
-          </Field>
+          {hostSshUser ? (
+            <Field label="IP-адрес"><input value={address.host} readOnly /></Field>
+          ) : (
+            <Field label="IPv4">
+              <input
+                required={!form.ipv6.trim()}
+                placeholder="203.0.113.10"
+                value={form.ipv4}
+                onChange={(e) => changed('ipv4', e.target.value)}
+              />
+            </Field>
+          )}
           <Field label="Порт SSH">
             <input
               required
@@ -176,6 +195,16 @@ export function ServerForm({
             />
           </Field>
         </div>
+        {!hostSshUser && (
+          <Field label="IPv6" hint="Можно указать один адрес или оба.">
+            <input
+              required={!form.ipv4.trim()}
+              placeholder="2001:db8::10"
+              value={form.ipv6}
+              onChange={(e) => changed('ipv6', e.target.value)}
+            />
+          </Field>
+        )}
         <Field
           label="Пользователь"
           hint={hostSshUser === 'root'
@@ -183,6 +212,7 @@ export function ServerForm({
             : hostSshUser ? undefined : 'Для агентов рекомендуем отдельного пользователя без root-доступа.'}
         >
           <input
+            name="username"
             required
             value={form.username}
             readOnly={!!hostSshUser}
@@ -216,11 +246,12 @@ export function ServerForm({
             }
           >
             <input
+              name="password"
               type="password"
               required={!existing}
               value={form.password}
               onChange={(e) => changed('password', e.target.value)}
-              autoComplete="new-password"
+              autoComplete="current-password"
             />
           </Field>
         ) : (
@@ -241,7 +272,7 @@ export function ServerForm({
           <button
             type="button"
             className="hub-button"
-            disabled={busy || !form.host || !form.name}
+            disabled={busy || !address.host || !form.name}
             onClick={async () => {
               setBusy(true);
               setError('');
@@ -249,7 +280,7 @@ export function ServerForm({
                 const r = await ws.api<{ fingerprint: string }>(
                   '/servers/fingerprint',
                   'POST',
-                  { name: form.name, host: form.host, port: Number(form.port), username: form.username },
+                  { name: form.name, ...address, port: Number(form.port), username: form.username },
                 );
                 setFingerprint(r.fingerprint);
                 setConfirmed(false);
@@ -1077,6 +1108,10 @@ export function MachinesPanel({
     [revoke, setRevoke] = useState(false);
   const [consoleCommand, setConsoleCommand] = useState<string | undefined>();
   const machine = ws.data.servers.find((s) => s.id === selectedId);
+  const sshAddresses = sshAddressFields(machine);
+  const isSsh = !machine?.transport || machine.transport === 'ssh';
+  const ipv4 = isSsh ? sshAddresses.ipv4 || machine?.ipv4 : machine?.ipv4;
+  const ipv6 = isSsh ? sshAddresses.ipv6 || machine?.ipv6 : machine?.ipv6;
   const api = hub.api;
   useEffect(() => {
     if (!password) return;
@@ -1192,21 +1227,9 @@ export function MachinesPanel({
                 <h2>Подключение</h2>
                 <ShieldCheck size={16} />
               </div>
-              <AddressRow
-                label="IPv4"
-                value={
-                  machine.ipv4 ||
-                  (!machine.host.includes(':') ? machine.host : '')
-                }
-              />
-              <AddressRow
-                label="IPv6"
-                value={
-                  machine.ipv6 ||
-                  (machine.host.includes(':') ? machine.host : '')
-                }
-              />
-              {(!machine.transport || machine.transport === 'ssh') && (
+              {ipv4 && <AddressRow label="IPv4" value={ipv4} />}
+              {ipv6 && <AddressRow label="IPv6" value={ipv6} />}
+              {isSsh && (
                 <>
                   <AddressRow
                     label="SSH"

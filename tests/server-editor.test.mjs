@@ -10,6 +10,18 @@ import { createApp } from '../runner/server.mjs';
 import { createEngine } from '../runner/engine.mjs';
 import { fingerprint } from '../runner/ssh.mjs';
 import { serverCredentials } from '../runner/server-editor.mjs';
+import { sshAddressFields, sshAddressInput } from '../lib/machine-connection.mjs';
+
+test('SSH address fields allow IPv6 alone and keep the current family on edit', () => {
+  const ipv4 = '192.0.2.1';
+  const ipv6 = '2001:db8::10';
+  assert.deepEqual(sshAddressFields({ host: ipv6 }), { ipv4: '', ipv6 });
+  assert.deepEqual(sshAddressInput({ ipv4: '', ipv6 }), { host: ipv6, alternateHost: '' });
+  assert.deepEqual(sshAddressInput({ ipv4, ipv6 }), { host: ipv4, alternateHost: ipv6 });
+  const edited = sshAddressInput({ ipv4, ipv6 }, ipv6);
+  assert.deepEqual(edited, { host: ipv6, alternateHost: ipv4 });
+  assert.deepEqual(sshAddressFields(edited), { ipv4, ipv6 });
+});
 
 test('server editing validates SSH before committing and preserves linked projects', async (t) => {
   const privateKey = generateKeyPairSync('rsa', {
@@ -110,6 +122,8 @@ test('server editing validates SSH before committing and preserves linked projec
         { port: 0 },
         { port: 65536 },
         { host: 'example.invalid' },
+        { alternateHost: 'example.invalid' },
+        { alternateHost: '192.0.2.1' },
         { username: 'someone;id' },
         { password: {} },
         { password: 'one', privateKey: 'two' },
@@ -121,6 +135,15 @@ test('server editing validates SSH before committing and preserves linked projec
       }
     },
   );
+  await t.test('adding and removing a second address keeps the SSH connection', async () => {
+    const count = attempts;
+    assert.equal((await request({ alternateHost: '2001:db8::10' })).status, 200);
+    assert.equal((await request({ name: 'dual-stack' })).status, 200);
+    assert.equal(store.get('servers', id).alternateHost, '2001:db8::10');
+    assert.equal((await request({ alternateHost: '' })).status, 200);
+    assert.equal(store.get('servers', id).alternateHost, '');
+    assert.equal(attempts, count);
+  });
   await t.test(
     'verified credential rotation persists encrypted values and keeps project identity',
     async () => {

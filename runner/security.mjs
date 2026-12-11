@@ -75,6 +75,14 @@ export function serverInput(body) {
     typeof body.host === 'string' && isIP(body.host),
     'Укажите корректный IPv4 или IPv6 адрес',
   );
+  const alternateHost = body.alternateHost;
+  assert(
+    alternateHost === undefined ||
+      alternateHost === '' ||
+      (typeof alternateHost === 'string' &&
+        isIP(alternateHost) === (isIP(body.host) === 4 ? 6 : 4)),
+    'Дополнительный IP должен быть адресом другого семейства (IPv4 или IPv6)',
+  );
   const port = Number(body.port ?? 22);
   if (body.consoleUrl) {
     let url;
@@ -104,6 +112,7 @@ export function serverInput(body) {
   return {
     name: body.name,
     host: body.host,
+    ...(alternateHost !== undefined ? { alternateHost } : {}),
     port,
     username: body.username,
     region: String(body.region || 'Свой сервер').slice(0, 80),

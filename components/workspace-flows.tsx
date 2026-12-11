@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { MigrationDecisions } from './migration-progress';
 import { cancellableJobs, jobStatus } from '@/lib/job-actions.mjs';
 import { projectNamePattern, projectNameHint } from '@/lib/project-name.mjs';
+import { sshAddressFields, sshAddressInput } from '@/lib/machine-connection.mjs';
+import { offerSshPasswordSave } from '@/lib/ssh-password';
 import { ExistingProjectPanel, runtimeLabels } from './adopt-project';
 import { PathPicker } from './path-picker';
 import type { GitRepo } from './git-connections';
@@ -546,13 +548,15 @@ function ServerForm({
   onDone: () => void;
   server?: Server;
 }) {
-  const [host, setHost] = useState(server?.host || '');
+  const [addresses, setAddresses] = useState(() => sshAddressFields(server));
   const [port, setPort] = useState(String(server?.port || 22));
   const [name, setName] = useState(server?.name || '');
   const [fingerprint, setFingerprint] = useState(server?.fingerprint || '');
   const [trusted, setTrusted] = useState(!!server?.fingerprint);
   const [auth, setAuth] = useState(server ? 'keep' : 'password');
   const [error, setError] = useState('');
+  const address = sshAddressInput(addresses, server?.host);
+  const username = server?.username || 'root';
   const pending =
     ws.busy ||
     (!!server &&
@@ -569,6 +573,11 @@ function ServerForm({
     setFingerprint('');
     setTrusted(false);
   };
+  const changeAddress = (family: keyof typeof addresses, value: string) => {
+    const next = { ...addresses, [family]: value };
+    setAddresses(next);
+    if (sshAddressInput(next, server?.host).host !== address.host) reset();
+  };
   return (
     <form
       className="flow-form"
@@ -578,19 +587,19 @@ function ServerForm({
         if (!fingerprint || !trusted)
           return setError('Получите и подтвердите отпечаток SSH-ключа');
         const body = Object.fromEntries(new FormData(e.currentTarget));
+        const connection = { name, ...address, port: Number(port), username };
         try {
           await ws.action(
             server ? '/servers/' + server.id : '/servers',
             {
               ...body,
-              name,
-              host,
-              port: Number(port),
-              username: 'root',
+              ...connection,
               fingerprint,
             },
             server ? 'PATCH' : 'POST',
           );
+          if (typeof body.password === 'string' && body.password)
+            void offerSshPasswordSave(connection, body.password);
           onDone();
         } catch (err) {
           setError((err as Error).message);
@@ -616,15 +625,12 @@ function ServerForm({
           />
         </Field>
         <div className="form-row">
-          <Field label="IP-адрес">
+          <Field label="IPv4">
             <Input
-              value={host}
-              onChange={(e) => {
-                setHost(e.target.value);
-                reset();
-              }}
+              value={addresses.ipv4}
+              onChange={(e) => changeAddress('ipv4', e.target.value)}
               placeholder="203.0.113.10"
-              required
+              required={!addresses.ipv6.trim()}
             />
           </Field>
           <Field label="SSH-порт">
@@ -641,6 +647,14 @@ function ServerForm({
             />
           </Field>
         </div>
+        <Field label="IPv6" hint="Можно указать один адрес или оба.">
+          <Input
+            value={addresses.ipv6}
+            onChange={(e) => changeAddress('ipv6', e.target.value)}
+            placeholder="2001:db8::10"
+            required={!addresses.ipv4.trim()}
+          />
+        </Field>
         <Field label="Расположение (необязательно)">
           <Input
             name="region"
@@ -653,13 +667,13 @@ function ServerForm({
           <Button
             type="button"
             variant="outline"
-            disabled={pending || !host || !name}
+            disabled={pending || !address.host || !name}
             onClick={async () => {
               setError('');
               try {
                 const result = await ws.action<{ fingerprint: string }>(
                   '/servers/fingerprint',
-                  { host, port: Number(port), username: 'root', name },
+                  { ...address, port: Number(port), username, name },
                 );
                 setFingerprint(result.fingerprint);
                 setTrusted(false);
@@ -688,7 +702,7 @@ function ServerForm({
             Получение ключа ещё не подтверждает подлинность сервера.
           </small>
         </div>
-        <Field label="Способ входа (root)">
+        <Field label={`Способ входа (${username})`}>
           <Picker
             label="Способ входа"
             value={auth}
@@ -703,17 +717,22 @@ function ServerForm({
           />
         </Field>
         {auth === 'password' ? (
-          <Field label="Root-пароль">
-            <Input
-              name="password"
-              type="password"
-              autoComplete="new-password"
-              placeholder={
-                server ? 'Пустое поле — оставить текущий доступ' : undefined
-              }
-              required={!server}
-            />
-          </Field>
+          <>
+            <Field label="Пользователь">
+              <Input name="username" value={username} readOnly autoComplete="username" />
+            </Field>
+            <Field label="SSH-пароль">
+              <Input
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                placeholder={
+                  server ? 'Пустое поле — оставить текущий доступ' : undefined
+                }
+                required={!server}
+              />
+            </Field>
+          </>
         ) : auth === 'privateKey' ? (
           <Field
             label="Приватный SSH-ключ"
