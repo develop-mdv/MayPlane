@@ -108,6 +108,7 @@ try {
     (await response.text()).includes('MayPlane'),
   );
   const page = await request('/');
+  assert.match(await page.clone().text(), /<html[^>]+lang="en"/);
   assert.match(
     page.headers.get('content-security-policy'),
     /frame-ancestors 'none'/,
@@ -116,6 +117,9 @@ try {
   assert.match(page.headers.get('permissions-policy'), /\bmicrophone=\(self\)/);
   const designFrame = await request('/service-card-design');
   assert.equal(designFrame.status, 200);
+  assert.match(await designFrame.clone().text(), /<html lang="en">/);
+  const russianFrame = await request('/service-card-design?lang=ru');
+  assert.match(await russianFrame.text(), /<html lang="ru">/);
   assert.equal(designFrame.headers.get('x-frame-options'), 'SAMEORIGIN');
   const script = /<script>([\s\S]*?)<\/script>/.exec(
     await designFrame.text(),

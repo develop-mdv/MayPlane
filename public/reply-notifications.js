@@ -36,17 +36,22 @@ self.addEventListener('push', (event) => {
       )
         return;
       const isReply = notice.kind === 'reply';
-      const provider = providers[notice.provider] || 'Агент';
+      const russian = notice.language === 'ru';
+      const provider = providers[notice.provider] || (russian ? 'Агент' : 'Agent');
       const title = isReply
-        ? provider + ' ответил'
+        ? provider + (russian ? ' ответил' : ' replied')
         : notice.kind === 'input'
-          ? 'Агент ждёт вашего ответа'
-          : 'Нужно подтверждение';
+          ? (russian ? 'Агент ждёт вашего ответа' : 'The agent needs a reply')
+          : (russian ? 'Нужно подтверждение' : 'Approval required');
       const tag = isReply ? 'mayplane-replies' : 'mayplane-approval';
+      const fallbackBody = russian
+        ? (isReply ? 'Открыть чат в MayPlane' : 'Посмотреть запрос в MayPlane')
+        : (isReply ? 'Open chat in MayPlane' : 'View request in MayPlane');
       await self.registration.showNotification(title, {
         body:
           [notice.chat, notice.preview].filter(Boolean).join('\n') ||
-          (isReply ? 'Открыть чат в MayPlane' : 'Посмотреть запрос в MayPlane'),
+          fallbackBody,
+        lang: russian ? 'ru' : 'en',
         icon: '/favicon.svg',
         tag,
         silent: notice.sound === false,

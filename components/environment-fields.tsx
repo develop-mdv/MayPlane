@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import type { EnvDefinition } from '@/lib/domain';
 import { useId, useState } from 'react';
 import { Eye, EyeOff, Plus, Trash2, Upload } from 'lucide-react';
@@ -27,6 +29,7 @@ export function EnvironmentFields({
   requiredKeys?: string[];
   definitions?: EnvDefinition[];
 }) {
+  const { t } = useLanguage();
   const id = useId();
   const definitionFor = (name: string) =>
     definitions.find((e) => e.name === name) || {
@@ -61,17 +64,14 @@ export function EnvironmentFields({
   }
   return (
     <fieldset className="environment-fields" disabled={disabled}>
-      <legend>Переменные окружения</legend>
+      <legend>{t('Environment variables')}</legend>
       <p className="env-hint">
         {readOnly
-          ? 'Снимок переменных с сервера. Значения доступны только для просмотра.'
-          : 'Каждую переменную можно изменить отдельно. Значения вводите без обрамляющих кавычек. Пустые необязательные поля можно оставить — применятся настройки приложения.'}
+          ? t('Snapshot of variables from the server. Values are viewable only.')
+          : t('You can change each variable individually, enter values without framing quotation marks, leave empty optional fields, apply the application settings.')}
       </p>
       {!readOnly && !!missing.length && (
-        <p className="env-required-notice">
-          Для развёртывания заполните: {missing.join(', ')}. Сохранить изменения
-          можно и до заполнения всех полей.
-        </p>
+        <p className="env-required-notice">{t('For deployment, fill in:') + ' '}{missing.join(', ')}{t('. You can save before filling in every field.')}</p>
       )}
       {document.rows.map((row, index) => {
         const shown = visible.has(row.id);
@@ -79,10 +79,10 @@ export function EnvironmentFields({
         const definition = definitionFor(row.key);
         const required = definition.required === true;
         const placeholder = required
-          ? 'Заполните перед деплоем'
+          ? t('Fill in before the deploitation')
           : definition.required === false
-            ? 'Можно оставить пустым'
-            : 'Значение';
+            ? t('You can leave it empty')
+            : t('Meaning');
         return (
           <div
             className={`environment-row ${required && !row.value.trim() ? 'environment-missing' : ''}`}
@@ -94,10 +94,10 @@ export function EnvironmentFields({
               </div>
             )}
             <label className="form-field" htmlFor={`${id}-${row.id}-key`}>
-              <span>Имя</span>
+              <span>{t('Name')}</span>
               <Input
                 id={`${id}-${row.id}-key`}
-                aria-label={`Имя переменной ${index + 1}`}
+                aria-label={t('Variable name {0}', index + 1)}
                 readOnly={readOnly}
                 value={row.key}
                 onChange={(e) => change(row.id, { key: e.target.value })}
@@ -111,13 +111,13 @@ export function EnvironmentFields({
             </label>
             <div className="environment-value">
               <label className="form-field" htmlFor={`${id}-${row.id}`}>
-                <span>Значение</span>
+                <span>{t('Meaning')}</span>
               </label>
               <div className="environment-value-input">
                 {shown ? (
                   <Textarea
                     id={`${id}-${row.id}`}
-                    aria-label={`Значение ${row.key || index + 1}`}
+                    aria-label={t('Meaning {0}', row.key || index + 1)}
                     readOnly={readOnly}
                     value={row.value}
                     onChange={(e) => change(row.id, { value: e.target.value })}
@@ -129,14 +129,14 @@ export function EnvironmentFields({
                 ) : (
                   <Input
                     id={`${id}-${row.id}`}
-                    aria-label={`Значение ${row.key || index + 1}`}
+                    aria-label={t('Meaning {0}', row.key || index + 1)}
                     type="password"
                     value={multiline ? '••••••••' : row.value}
                     readOnly={readOnly || multiline}
                     onChange={(e) => change(row.id, { value: e.target.value })}
                     autoComplete="new-password"
                     placeholder={
-                      multiline ? 'Многострочное значение' : placeholder
+                      multiline ? t('Multi-line meaning') : placeholder
                     }
                   />
                 )}
@@ -145,7 +145,7 @@ export function EnvironmentFields({
                   variant="ghost"
                   size="icon"
                   disabled={disabled}
-                  aria-label={`${shown ? 'Скрыть' : 'Показать'} значение ${row.key || index + 1}`}
+                  aria-label={t('{0} meaning {1}', shown ? t('Hide') : t('Show'), row.key || index + 1)}
                   aria-pressed={shown}
                   onClick={() =>
                     setVisible((previous) => {
@@ -167,7 +167,7 @@ export function EnvironmentFields({
                 variant="ghost"
                 size="icon"
                 disabled={disabled}
-                aria-label={`Удалить переменную ${row.key || index + 1}`}
+                aria-label={t('Delete the variable {0}', row.key || index + 1)}
                 onClick={() =>
                   onChange({
                     ...document,
@@ -193,15 +193,13 @@ export function EnvironmentFields({
                     onChange={(e) =>
                       change(row.id, { interpolate: e.target.checked })
                     }
-                  />
-                  Подставлять значения других переменных через $VAR
-                </label>
+                  />{t('Substitute the values of other variables with $VAR')}</label>
               )}
           </div>
         );
       })}
       {!document.rows.length && (
-        <p className="muted">Переменные пока не добавлены.</p>
+        <p className="muted">{t('Variables haven\'t been added yet.')}</p>
       )}
       {(validation || importError) && (
         <p className="form-error" role="alert">
@@ -230,20 +228,18 @@ export function EnvironmentFields({
                 })
               }
             >
-              <Plus size={16} /> Добавить переменную
-            </Button>
+              <Plus size={16} />{' ' + t('Add a variable')}</Button>
             <label className="environment-import">
-              <Upload size={16} /> Импорт .env
-              <input
+              <Upload size={16} />{' ' + t('Import.env')}<input
                 type="file"
-                aria-label="Импортировать переменные из .env"
+                aria-label={t('Import Variables from .env')}
                 onChange={async (event) => {
                   const input = event.currentTarget;
                   const file = input.files?.[0];
                   if (!file) return;
                   try {
                     if (file.size >= 65536)
-                      throw new Error('Файл .env должен быть меньше 64 КБ');
+                      throw new Error(t('The .env file should be less than 64 KB'));
                     const parsed = parseEnvDocument(await file.text());
                     setVisible(new Set());
                     onChange(parsed);
@@ -257,10 +253,7 @@ export function EnvironmentFields({
               />
             </label>
           </div>
-          <p className="env-hint">
-            Импорт заменяет список в редакторе. Изменения применятся после
-            сохранения.
-          </p>
+          <p className="env-hint">{t('Import replaces the list in the editor. Changes will apply after saving.')}</p>
         </>
       )}
     </fieldset>
@@ -268,15 +261,16 @@ export function EnvironmentFields({
 }
 
 export function EnvRequirement({ definition }: { definition: EnvDefinition }) {
+  const { t } = useLanguage();
   return (
     <span
       className={`env-requirement-badge env-requirement-${definition.required === true ? 'required' : definition.required === false ? 'optional' : 'unknown'}`}
     >
       {definition.required === true
-        ? 'Обязательная'
+        ? t('Mandatory')
         : definition.required === false
-          ? 'Необязательная'
-          : 'Не определено'}
+          ? t('Optional')
+          : t('Undefined')}
     </span>
   );
 }
@@ -287,29 +281,26 @@ export function EnvExplanation({
   definition: EnvDefinition;
   missing?: boolean;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="env-explanation">
       {definition.description && <p>{definition.description}</p>}
       {missing && (
-        <p className="env-missing-text">Заполните перед развёртыванием.</p>
+        <p className="env-missing-text">{t('Fill in before deployment.')}</p>
       )}
       {definition.required === false && (
         <p>
           {definition.defaultValue !== undefined ? (
-            <>
-              Если не заполнять, по умолчанию:{' '}
-              <code>{definition.defaultValue || '(пустое значение)'}</code>.
+            <>{t('If you do not fill in, by default:')}{' '}
+              <code>{definition.defaultValue || t('(empty value)')}</code>.
             </>
           ) : (
-            'Можно не заполнять. Приложение применит настройки по умолчанию или отключит необязательную функцию.'
+            t('You don\'t have to fill in. The application will apply default settings or disable an optional feature.')
           )}
         </p>
       )}
       {definition.required === null && (
-        <p>
-          Обязательность пока не проверена. Уточните её через анализ проекта или
-          чат.
-        </p>
+        <p>{t('Requirement has not yet been verified, but it can be clarified through project analysis or chat.')}</p>
       )}
     </div>
   );

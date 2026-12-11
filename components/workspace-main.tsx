@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { WorkspaceSelect } from './workspace-select';
 import {
   useCallback,
@@ -83,12 +85,12 @@ import type { WorkspaceFileReference, WorkspaceMode } from '@/lib/workspace-file
 type View = 'chat' | 'projects' | 'services' | 'servers' | 'settings';
 type ChatTab = 'panel' | 'machine';
 const sections = [
-  { id: 'chat', label: 'Чаты', icon: MessageSquare },
-  { id: 'projects', label: 'Проекты', icon: FolderGit2 },
-  { id: 'services', label: 'Сервисы', icon: Boxes },
-  { id: 'servers', label: 'Серверы', icon: Server },
+  { id: 'chat', label: 'Chats', icon: MessageSquare },
+  { id: 'projects', label: 'Projects', icon: FolderGit2 },
+  { id: 'services', label: 'Services', icon: Boxes },
+  { id: 'servers', label: 'Servers', icon: Server },
 ] as const;
-const settings = { id: 'settings', label: 'Настройки', icon: Settings2 } as const;
+const settings = { id: 'settings', label: 'Settings', icon: Settings2 } as const;
 
 function NavigationTooltip({
   label,
@@ -115,12 +117,14 @@ function NavigationTooltip({
   );
 }
 
-const chatPlural = new Intl.PluralRules('ru');
-function chatCount(count: number) {
-  const form = chatPlural.select(count);
-  return `${count} ${form === 'one' ? 'чат' : form === 'few' ? 'чата' : 'чатов'}`;
-}
+const russianPlurals = new Intl.PluralRules('ru');
 export default function WorkspaceMain() {
+  const { t, locale } = useLanguage();
+  function chatCount(count: number) {
+    if (locale === 'en') return t(count === 1 ? '{0} chat' : '{0} chats', count);
+    const form = russianPlurals.select(count);
+    return `${count} ${form === 'one' ? 'чат' : form === 'few' ? 'чата' : 'чатов'}`;
+  }
   const ws = useWorkspace(),
     hub = useHub(ws);
   const [view, setView] = useState<View>('chat'),
@@ -213,7 +217,7 @@ export default function WorkspaceMain() {
   const consoleSupported = !!machine && machine.transport !== 'connector';
   const consoleMounted = inConversation && consoleSupported && consoleView !== 'closed';
   const consoleVisible = consoleMounted && (!mobile || consoleView === 'console');
-  const consoleLabel = mobile && consoleVisible ? 'Чат' : 'Консоль';
+  const consoleLabel = mobile && consoleVisible ? t('Chat') : t('Console');
   const [readingLatest, setReadingLatest] = useState(true);
   const [noticeTarget, setNoticeTarget] = useState<{ id: string; request?: number } | null>(null);
   const notifications = useReplyNotifications(hub.data.sessions, hub.ready,
@@ -221,13 +225,13 @@ export default function WorkspaceMain() {
     !edit && !move && !removal && !(mobile && (sidebar || info)) ? session.id : null,
     hub.api, !!hub.data.capabilities?.replyPush);
   const sectionName =
-    sections.find((item) => item.id === view)?.label || settings.label;
-  const ownerName = owner.user?.username || 'Владелец';
+    t(sections.find((item) => item.id === view)?.label || settings.label);
+  const ownerName = owner.user?.username || t('Owner');
   const connectionLabel = ws.initializing
-    ? 'Подключение…'
+    ? t('Connection…')
     : connected
-      ? 'Панель на связи'
-      : 'Нет подключения';
+      ? t('Panel online')
+      : t('No connection');
   const listLoading =
     ws.initializing || (connected && !hub.ready && !hub.error);
   const closeToast = useCallback(() => setToast(''), []);
@@ -464,7 +468,7 @@ export default function WorkspaceMain() {
   async function archiveChat(s: AgentSession) {
     try {
       await hub.mutate(`/sessions/${s.id}`, { archived: !s.archived }, 'PATCH');
-      setToast(s.archived ? 'Чат восстановлен' : 'Чат в архиве');
+      setToast(s.archived ? t('Chat restored') : t('Chat in archive'));
       if (s.id === selectedSession) setSelectedSession(null);
     } catch (e) {
       setError((e as Error).message);
@@ -480,8 +484,8 @@ export default function WorkspaceMain() {
   }
   const contextPath = session?.cwd || project?.path;
   const scopeTitle =
-    (archive && project ? `Архив · ${project.name}` : project?.name) ||
-    (scope === 'loose' ? 'Чаты без проекта' : archive ? 'Архив чатов' : 'Чаты');
+    (archive && project ? t('Archive · {0}', project.name) : project?.name) ||
+    (scope === 'loose' ? t('Chats without a project') : archive ? t('Chat archive') : t('Chats'));
   const searchTerm = query.trim().toLocaleLowerCase('ru');
   const searchProjects = hub.data.projects.filter((p) =>
     p.name.toLocaleLowerCase('ru').includes(searchTerm),
@@ -501,9 +505,9 @@ export default function WorkspaceMain() {
         <span className="inspector-project-icon">
           <FolderGit2 size={27} />
         </span>
-        <h3>{project?.name || 'Без проекта'}</h3>
+        <h3>{project?.name || t('No project')}</h3>
         <div className="inspector-field">
-          <span>Машина</span>
+          <span>{t('Machine')}</span>
           <button
             className="text-button"
             onClick={() => {
@@ -517,23 +521,23 @@ export default function WorkspaceMain() {
           </button>
         </div>
         <div className="inspector-field">
-          <span>Рабочая папка</span>
+          <span>{t('Working directory')}</span>
           <div className="copy-code">
             <code>{contextPath}</code>
             {contextPath && <CopyButton value={contextPath} />}
           </div>
         </div>
         <div className="inspector-field">
-          <span>Агент</span>
+          <span>{t('Agent')}</span>
           <strong>{providerNames[session.provider]}</strong>
         </div>
         <div className="inspector-field">
-          <span>Доступ</span>
+          <span>{t('Access')}</span>
           <p>
             <ShieldCheck size={14} />
             {session.mode === 'read-only'
-              ? 'Только чтение'
-              : 'Дополнительные права по запросу'}
+              ? t('Read-only')
+              : t('Additional rights upon request')}
           </p>
         </div>
         <button
@@ -541,13 +545,8 @@ export default function WorkspaceMain() {
           disabled={activeSession(session)}
           onClick={() => moveChat(session)}
         >
-          <FolderInput size={14} />
-          Изменить проект
-        </button>
-        <p className="inspector-note">
-          Проект определяет рабочую папку. Для переноса на другую машину
-          создайте новый чат.
-        </p>
+          <FolderInput size={14} />{t('Edit project')}</button>
+        <p className="inspector-note">{t('The project defines the working folder. To transfer to another machine, create a new chat.')}</p>
       </>
     ) : null;
   const sidebarContents = (
@@ -555,7 +554,7 @@ export default function WorkspaceMain() {
       <div className="brand-row">
         <button
           className="brand"
-          aria-label="MayPlane — главная"
+          aria-label={t('MayPlane is the main')}
           onClick={() => openChatList()}
         >
           <span className="workspace-brand-mark" aria-hidden="true" />
@@ -565,7 +564,7 @@ export default function WorkspaceMain() {
         </button>
         <button
           className="icon-button sidebar-close"
-          aria-label="Закрыть меню"
+          aria-label={t('Close menu')}
           onClick={() => setSidebar(false)}
         >
           <X size={18} />
@@ -576,9 +575,7 @@ export default function WorkspaceMain() {
         disabled={!connected}
         onClick={() => startSession()}
       >
-        <SquarePen size={17} />
-        Новый чат
-      </button>
+        <SquarePen size={17} />{t('New chat')}</button>
       <ProjectNavigation
         projects={hub.data.projects}
         sessions={hub.data.sessions}
@@ -612,7 +609,7 @@ export default function WorkspaceMain() {
         <div className="sidebar-bottom">
           <button
             className={`workspace-owner ${view === 'settings' ? 'active' : ''}`}
-            aria-label="Настройки"
+            aria-label={t('Settings')}
             aria-current={view === 'settings' ? 'page' : undefined}
             onClick={() => openSection('settings')}
           >
@@ -633,8 +630,8 @@ export default function WorkspaceMain() {
     </>
   );
   const navigationToggle = navigationExpanded
-    ? 'Свернуть навигацию'
-    : 'Развернуть навигацию';
+    ? t('Collapse navigation')
+    : t('Expand navigation');
   return (
     <div className="workspace-app" ref={shellRef}>
       {mobile ? (
@@ -645,9 +642,7 @@ export default function WorkspaceMain() {
               className="workspace-sidebar mobile-open"
               finalFocus={menuRef}
             >
-              <Drawer.Title className="sr-only">
-                Меню рабочего пространства
-              </Drawer.Title>
+              <Drawer.Title className="sr-only">{t('Workspace menu')}</Drawer.Title>
               {sidebarContents}
             </Drawer.Popup>
           </Drawer.Portal>
@@ -675,30 +670,30 @@ export default function WorkspaceMain() {
               <nav
                 id="workspace-navigation"
                 className="workspace-rail-nav"
-                aria-label="Главная навигация"
+                aria-label={t('Main navigation')}
               >
                 {sections.map(({ id, label, icon: Icon }) => (
                   <NavigationTooltip
                     key={id}
-                    label={id === 'servers' ? `${label} · ${serverCount}` : label}
+                    label={id === 'servers' ? `${t(label)} · ${serverCount}` : t(label)}
                     disabled={navigationExpanded}
                   >
                     <button
                       type="button"
                       className="workspace-rail-button"
-                      aria-label={label}
+                      aria-label={t(label)}
                       aria-current={view === id ? 'page' : undefined}
                       onClick={() => openSection(id)}
                     >
                       <Icon size={18} />
-                      {navigationExpanded && <span>{label}</span>}
+                      {navigationExpanded && <span>{t(label)}</span>}
                       {id === 'servers' && navigationExpanded && (
                         <small>{serverCount}</small>
                       )}
                       {id === 'chat' &&
                         running > 0 &&
                         (navigationExpanded ? (
-                          <span className="running-count" title="Активные чаты">
+                          <span className="running-count" title={t('Active chats')}>
                             {running}
                           </span>
                         ) : (
@@ -709,12 +704,12 @@ export default function WorkspaceMain() {
                 ))}
                 <div className="workspace-rail-footer">
                   <NavigationTooltip
-                    label={`${settings.label} · ${ownerName} · ${connectionLabel}`}
+                    label={`${t(settings.label)} · ${ownerName} · ${connectionLabel}`}
                   >
                     <button
                       type="button"
                       className="workspace-rail-button"
-                      aria-label={settings.label}
+                      aria-label={t(settings.label)}
                       aria-current={view === 'settings' ? 'page' : undefined}
                       onClick={() => openSection('settings')}
                     >
@@ -723,7 +718,7 @@ export default function WorkspaceMain() {
                         className={`rail-status ${connected ? 'live-dot' : 'offline-dot'}`}
                         aria-hidden="true"
                       />
-                      {navigationExpanded && <span>{settings.label}</span>}
+                      {navigationExpanded && <span>{t(settings.label)}</span>}
                     </button>
                   </NavigationTooltip>
                 </div>
@@ -740,8 +735,8 @@ export default function WorkspaceMain() {
               <button
                 type="button"
                 className="icon-button chat-back"
-                aria-label="Вернуться к списку чатов"
-                title="К списку чатов"
+                aria-label={t('Back to the chat list')}
+                title={t('Back to chats')}
                 onClick={backToChats}
               >
                 <ArrowLeft size={18} />
@@ -750,7 +745,7 @@ export default function WorkspaceMain() {
               <button
                 ref={menuRef}
                 className="icon-button mobile-menu"
-                aria-label="Открыть меню"
+                aria-label={t('Open menu')}
                 aria-expanded={sidebar}
                 aria-haspopup="dialog"
                 onClick={() => setSidebar(true)}
@@ -760,8 +755,8 @@ export default function WorkspaceMain() {
             )}
             <span className="breadcrumb-home">
               {inConversation
-                ? project?.name || 'Чаты'
-                : 'Рабочее пространство'}
+                ? project?.name || t('Chats')
+                : t('Workspace')}
             </span>
             <ChevronRight size={13} aria-hidden="true" />
             {inConversation ? (
@@ -790,7 +785,7 @@ export default function WorkspaceMain() {
           <div className="header-actions">
             {view === 'chat' && !session && notifications.offerPermission && (
               <button type="button" className="icon-button reply-permission-trigger"
-                aria-label="Включить пуши" title="Включить пуши"
+                aria-label={t('Enable push notifications')} title={t('Enable push notifications')}
                 onClick={() => {
                   const showSettings = () => {
                     setSettingsSection('notifications');
@@ -801,34 +796,34 @@ export default function WorkspaceMain() {
                   }).catch(showSettings);
                 }}>
                 <Bell size={17} />
-                {!mobile && <span>Включить пуши</span>}
+                {!mobile && <span>{t('Enable push notifications')}</span>}
               </button>
             )}
             {view === 'chat' && session ? (
               <>
                 <span className={`session-state ${session.status}`}>
                   <i />
-                  {sessionLabels[session.status]}
+                  {t(sessionLabels[session.status])}
                 </span>
                 <button
                   type="button"
                   className="icon-button workspace-header-files"
-                  aria-label="Файлы чата"
-                  title="Файлы чата"
+                  aria-label={t('Chat files')}
+                  title={t('Chat files')}
                   disabled={!connected}
                   onClick={() =>
                     setBrowser({ id: session.id, session: true, mode: 'files' })
                   }
                 >
                   <FolderOpen size={17} />
-                  <span>Файлы</span>
+                  <span>{t('Files')}</span>
                 </button>
                 {!mobile && (
                   <button
                     type="button"
                     className="icon-button workspace-header-files"
-                    aria-label="Изменения в чате"
-                    title="Изменения в чате"
+                    aria-label={t('Chat changes')}
+                    title={t('Chat changes')}
                     disabled={!connected}
                     onClick={() =>
                       setBrowser({
@@ -839,7 +834,7 @@ export default function WorkspaceMain() {
                     }
                   >
                     <FileDiff size={17} />
-                    <span>Изменения</span>
+                    <span>{t('Changes')}</span>
                   </button>
                 )}
                 <button
@@ -849,7 +844,7 @@ export default function WorkspaceMain() {
                   aria-expanded={consoleVisible}
                   aria-controls={consoleMounted ? 'chat-console' : undefined}
                   aria-label={consoleLabel}
-                  title={consoleSupported ? consoleLabel : 'Для этой машины консоль недоступна'}
+                  title={consoleSupported ? consoleLabel : t('The console is not available for this machine')}
                   disabled={!consoleMounted && (!connected || !consoleSupported)}
                   onClick={toggleConsole}
                 >
@@ -879,13 +874,13 @@ export default function WorkspaceMain() {
               <button
                 type="button"
                 className="workspace-search"
-                aria-label="Поиск по пространству"
+                aria-label={t('Search workspace')}
                 aria-keyshortcuts="Control+K Meta+K"
-                title="Поиск по пространству (Ctrl или ⌘ + K)"
+                title={t('Search workspace (Ctrl or ⌘ + K)')}
                 onClick={openSearch}
               >
                 <Search size={16} />
-                <span>Поиск по пространству</span>
+                <span>{t('Search workspace')}</span>
                 <kbd>Ctrl / ⌘ K</kbd>
               </button>
             )}
@@ -906,15 +901,14 @@ export default function WorkspaceMain() {
                     .refresh()
                     .catch((reason: Error) => setError(reason.message));
               }}
-            >
-              Повторить <ArrowUpRight size={13} />
+            >{t('Repeat') + ' '}<ArrowUpRight size={13} />
             </button>
           </div>
         )}
         {error && (
           <div className="connection-banner" role="alert">
             <span>{error}</span>
-            <button aria-label="Закрыть ошибку" onClick={() => setError('')}>
+            <button aria-label={t('Closing the mistake')} onClick={() => setError('')}>
               <X size={15} />
             </button>
           </div>
@@ -924,9 +918,7 @@ export default function WorkspaceMain() {
         >
           {listLoading && view !== 'settings' ? (
             <output className="workspace-loading">
-              <LoaderCircle className="spin" size={19} /> Загружаем рабочее
-              пространство…
-            </output>
+              <LoaderCircle className="spin" size={19} />{' ' + t('Loading up the workspace…')}</output>
           ) : view === 'servers' ? (
             <MachinesPanel
               key={selectedMachine}
@@ -978,9 +970,7 @@ export default function WorkspaceMain() {
             <div className="hub-page projects-page">
               <div className="page-heading">
                 <div>
-                  <h1>
-                    Проекты
-                    <span className="heading-count">
+                  <h1>{t('Projects')}<span className="heading-count">
                       {hub.data.projects.length}
                     </span>
                   </h1>
@@ -991,9 +981,7 @@ export default function WorkspaceMain() {
                     disabled={!connected}
                     onClick={() => setNewProject(true)}
                   >
-                    <Plus size={16} />
-                    Добавить проект
-                  </button>
+                    <Plus size={16} />{t('Add project')}</button>
                 )}
               </div>
               {hub.data.projects.length ? (
@@ -1033,8 +1021,7 @@ export default function WorkspaceMain() {
                             navigate('services', { projectId: p.id })
                           }
                         >
-                          <Boxes size={14} /> Сервисы
-                          <span>{servicesInProject(p).length}</span>
+                          <Boxes size={14} />{' ' + t('Services')}<span>{servicesInProject(p).length}</span>
                         </button>
                         {/^https:\/\//i.test(p.repo) && (
                           <a
@@ -1042,8 +1029,7 @@ export default function WorkspaceMain() {
                             href={p.repo}
                             target="_blank"
                             rel="noreferrer"
-                          >
-                            Репозиторий <ArrowUpRight size={14} />
+                          >{t('Repository') + ' '}<ArrowUpRight size={14} />
                           </a>
                         )}
                       </div>
@@ -1051,15 +1037,13 @@ export default function WorkspaceMain() {
                         <button
                           className="hub-button"
                           onClick={() => selectProject(p.id)}
-                        >
-                          Открыть чаты
-                          <ChevronRight size={14} />
+                        >{t('Open chat rooms')}<ChevronRight size={14} />
                         </button>
                         <button
                           type="button"
                           className="icon-button"
-                          title="Файлы и Git"
-                          aria-label={`Файлы проекта ${p.name}`}
+                          title={t('Files and Git')}
+                          aria-label={t('Project files for {0}', p.name)}
                           disabled={!connected}
                           onClick={() =>
                             setBrowser({
@@ -1085,23 +1069,19 @@ export default function WorkspaceMain() {
                   <div className="empty-icon">
                     <FolderGit2 size={30} />
                   </div>
-                  <h2>Добавьте рабочую папку</h2>
-                  <p>У проекта будут свои чаты с любыми агентами.</p>
+                  <h2>{t('Add a work folder')}</h2>
+                  <p>{t('The project will have its own chats with any agents.')}</p>
                   <button
                     className="hub-button primary"
                     disabled={!connected}
                     onClick={() => setNewProject(true)}
                   >
-                    <Plus size={16} />
-                    Добавить проект
-                  </button>
+                    <Plus size={16} />{t('Add project')}</button>
                   <button
                     className="text-button"
                     disabled={!connected}
                     onClick={() => startSession(null)}
-                  >
-                    Начать чат без проекта
-                  </button>
+                  >{t('Start a chat without a project')}</button>
                 </div>
               )}
             </div>
@@ -1144,16 +1124,16 @@ export default function WorkspaceMain() {
                   <div className="chat-console-heading">
                     <Terminal size={17} aria-hidden="true" />
                     <div>
-                      <h2 id="chat-console-title">Консоль</h2>
+                      <h2 id="chat-console-title">{t('Console')}</h2>
                       <p title={contextPath}>
-                        {machine.name} · {contextPath || 'Домашняя папка'}
+                        {machine.name} · {contextPath || t('Home folder')}
                       </p>
                     </div>
                     <button
                       type="button"
                       className="icon-button"
-                      aria-label="Завершить сеанс консоли"
-                      title="Завершить сеанс консоли"
+                      aria-label={t('End the console session')}
+                      title={t('End the console session')}
                       onClick={() => {
                         closeConsole();
                         consoleToggle.current?.focus();
@@ -1188,7 +1168,7 @@ export default function WorkspaceMain() {
                       <CopyButton value={project.path} />
                     </p>
                   ) : archive && visible.length > 0 ? (
-                    <p>Восстановите чат, чтобы продолжить диалог.</p>
+                    <p>{t('Restore the chat to continue the dialogue.')}</p>
                   ) : null}
                 </div>
                 <div className="heading-actions">
@@ -1205,17 +1185,14 @@ export default function WorkspaceMain() {
                         })
                       }
                     >
-                      <FolderOpen size={16} /> Файлы и Git
-                    </button>
+                      <FolderOpen size={16} />{' ' + t('Files and Git')}</button>
                   )}
                   {project && (
                     <button
                       className="hub-button"
                       onClick={() => renameProject(project)}
                     >
-                      <Pencil size={14} />
-                      Переименовать
-                    </button>
+                      <Pencil size={14} />{t('Rename')}</button>
                   )}
                   {mobile && showCreateChat && (
                     <button
@@ -1223,8 +1200,7 @@ export default function WorkspaceMain() {
                       disabled={!connected}
                       onClick={() => startSession()}
                     >
-                      <Plus size={16} /> Новый чат
-                    </button>
+                      <Plus size={16} />{' ' + t('New chat')}</button>
                   )}
                 </div>
               </div>
@@ -1247,21 +1223,18 @@ export default function WorkspaceMain() {
               )}
               {allChats && (
                 <fieldset className="chat-source-bar">
-                  <legend className="sr-only">Источник чатов</legend>
+                  <legend className="sr-only">{t('Chat source')}</legend>
                   <button
                     type="button"
                     aria-pressed={chatTab === 'panel'}
                     onClick={() => setChatTab('panel')}
-                  >
-                    В панели
-                  </button>
+                  >{t('In the panel')}</button>
                   <button
                     type="button"
                     aria-pressed={chatTab === 'machine'}
                     onClick={() => setChatTab('machine')}
                   >
-                    <Monitor size={15} aria-hidden="true" /> На машинах
-                  </button>
+                    <Monitor size={15} aria-hidden="true" />{' ' + t('On machines')}</button>
                 </fieldset>
               )}
               {showMachineChats ? (
@@ -1287,13 +1260,13 @@ export default function WorkspaceMain() {
                         </span>
                         <span className="chat-row-copy">
                           <strong className={notifications.unread.has(s.id) ? 'has-unread-reply' : undefined}>
-                            {notifications.unread.has(s.id) && <span className="sr-only">Непрочитанный ответ. </span>}
+                            {notifications.unread.has(s.id) && <span className="sr-only">{t('Unread answer.') + ' '}</span>}
                             {s.title}
                           </strong>
                           <small>
                             {providerNames[s.provider]} ·{' '}
                             {hub.data.projects.find((p) => p.id === s.projectId)
-                              ?.name || 'Без проекта'}{' '}
+                              ?.name || t('No project')}{' '}
                             ·{' '}
                             {
                               ws.data.servers.find((m) => m.id === s.machineId)
@@ -1303,14 +1276,14 @@ export default function WorkspaceMain() {
                         </span>
                         {s.status !== 'idle' && (
                           <span className={`row-status ${s.status}`}>
-                            {s.pendingRequest?.kind === 'approval' ? 'Нужно подтверждение' : sessionLabels[s.status]}
+                            {s.pendingRequest?.kind === 'approval' ? t('Approval required') : t(sessionLabels[s.status])}
                           </span>
                         )}
                         <time
                           dateTime={s.updatedAt}
-                          title={new Date(s.updatedAt).toLocaleString('ru')}
+                          title={new Date(s.updatedAt).toLocaleString(locale)}
                         >
-                          {new Date(s.updatedAt).toLocaleDateString('ru', {
+                          {new Date(s.updatedAt).toLocaleDateString(locale, {
                             day: 'numeric',
                             month: 'short',
                           })}
@@ -1333,10 +1306,8 @@ export default function WorkspaceMain() {
                 >
                   <div className="project-chat-empty-copy">
                     <h2 id="project-chat-empty-title">
-                      <MessageSquare size={17} aria-hidden="true" />
-                      Первый чат в проекте
-                    </h2>
-                    <p>Агент будет работать в папке этого проекта.</p>
+                      <MessageSquare size={17} aria-hidden="true" />{t('The first chat in the project')}</h2>
+                    <p>{t('The agent will work in the folder of this project.')}</p>
                   </div>
                   <button
                     type="button"
@@ -1344,20 +1315,18 @@ export default function WorkspaceMain() {
                     disabled={!connected}
                     onClick={() => startSession(project.id)}
                   >
-                    <SquarePen size={16} aria-hidden="true" />
-                    Начать чат
-                  </button>
+                    <SquarePen size={16} aria-hidden="true" />{t('Start chatting')}</button>
                 </section>
               ) : (
                 <div className="empty-state">
                   <div className="empty-icon">
                     <MessageSquare size={30} />
                   </div>
-                  <h2>{archive ? 'В архиве пусто' : 'Начните первый чат'}</h2>
+                  <h2>{archive ? t('The archive is empty') : t('Start the first chat')}</h2>
                   <p>
                     {archive
-                      ? 'Здесь появятся чаты, которые вы отправите в архив.'
-                      : 'Для обычного чата проект создавать не обязательно.'}
+                      ? t('There will be chat rooms that you will send to the archive.')
+                      : t('For a regular chat project is not necessary to create.')}
                   </p>
                   <button
                     className="hub-button primary"
@@ -1369,16 +1338,14 @@ export default function WorkspaceMain() {
                     ) : (
                       <SquarePen size={16} />
                     )}
-                    {archive ? 'К списку чатов' : 'Начать чат'}
+                    {archive ? t('Back to chats') : t('Start chatting')}
                   </button>
                   {!project && !archive && (
                     <button
                       className="text-button"
                       disabled={!connected}
                       onClick={() => setNewProject(true)}
-                    >
-                      Добавить рабочую папку проекта
-                    </button>
+                    >{t('Add the project work folder')}</button>
                   )}
                 </div>
               )}
@@ -1387,7 +1354,7 @@ export default function WorkspaceMain() {
           {info &&
             inConversation &&
             (mobile || consoleVisible ? (
-              <Modal title="Контекст чата" onClose={() => setInfo(false)}>
+              <Modal title={t('Chat context')} onClose={() => setInfo(false)}>
                 <div className="project-inspector inspector-dialog">
                   {inspectorBody}
                 </div>
@@ -1395,10 +1362,10 @@ export default function WorkspaceMain() {
             ) : (
               <aside className="project-inspector">
                 <div className="inspector-heading">
-                  <h2>Контекст чата</h2>
+                  <h2>{t('Chat context')}</h2>
                   <button
                     className="icon-button"
-                    aria-label="Закрыть информацию"
+                    aria-label={t('Close the information')}
                     onClick={() => setInfo(false)}
                   >
                     <X size={16} />
@@ -1409,7 +1376,7 @@ export default function WorkspaceMain() {
             ))}
         </div>
         {!inConversation && (
-          <nav className="mobile-sections" aria-label="Разделы пространства">
+          <nav className="mobile-sections" aria-label={t('Workspace sections')}>
             {[...sections, settings].map(({ id, label, icon: Icon }) => (
               <button
                 type="button"
@@ -1418,7 +1385,7 @@ export default function WorkspaceMain() {
                 onClick={() => openSection(id)}
               >
                 <Icon size={19} />
-                <span>{label}</span>
+                <span>{t(label)}</span>
               </button>
             ))}
           </nav>
@@ -1430,7 +1397,7 @@ export default function WorkspaceMain() {
           api={hub.api}
           id={browser.id}
           session={browser.session}
-          title={browserChat?.title || browserProject?.name || 'Рабочая папка'}
+          title={browserChat?.title || browserProject?.name || t('Working directory')}
           path={browserChat?.cwd || browserProject?.path}
           active={activeSession(browserChat)}
           machineName={
@@ -1454,7 +1421,7 @@ export default function WorkspaceMain() {
           onSaved={(p) => {
             setNewProject(false);
             selectProject(p.id);
-            setToast('Проект добавлен');
+            setToast(t('Project added'));
           }}
         />
       )}
@@ -1488,7 +1455,7 @@ export default function WorkspaceMain() {
           onSaved={() => {
             setServerForm(null);
             navigate('servers');
-            setToast('Подключение сохранено');
+            setToast(t('Connection saved'));
             void hub.refresh();
           }}
         />
@@ -1502,14 +1469,14 @@ export default function WorkspaceMain() {
             setPair(false);
             navigate('servers');
             if (machineId) setSelectedMachine(machineId);
-            setToast('Компьютер добавлен');
+            setToast(t('Computer added'));
           }}
         />
       )}
       {edit && (
         <Modal
           title={
-            edit.kind === 'chat' ? 'Переименовать чат' : 'Переименовать проект'
+            edit.kind === 'chat' ? t('Rename chat') : t('Rename the project')
           }
           onClose={() => setEdit(null)}
           initialFocus={editTitleInput}
@@ -1538,7 +1505,7 @@ export default function WorkspaceMain() {
               }
             }}
           >
-            <Field label="Название">
+            <Field label={t('Name')}>
               <input
                 ref={editTitleInput}
                 required
@@ -1548,14 +1515,14 @@ export default function WorkspaceMain() {
               />
             </Field>
             <ErrorText error={modalError} />
-            <Submit busy={modalBusy}>Сохранить</Submit>
+            <Submit busy={modalBusy}>{t('Save')}</Submit>
           </form>
         </Modal>
       )}
       {move && (
         <Modal
-          title="Изменить проект чата"
-          description="История и агент сохранятся. Проект можно выбрать только на той же машине."
+          title={t('Change chat project')}
+          description={t('Chat history and agent settings are preserved. Choose a project on the same machine.')}
           onClose={() => setMove(null)}
         >
           <form
@@ -1572,7 +1539,7 @@ export default function WorkspaceMain() {
                 );
                 setMove(null);
                 openSession(next);
-                setToast('Проект чата изменён');
+                setToast(t('The chat project changed'));
               } catch (e) {
                 setModalError((e as Error).message);
               } finally {
@@ -1580,13 +1547,13 @@ export default function WorkspaceMain() {
               }
             }}
           >
-            <Field label="Проект">
+            <Field label={t('Project')}>
               <WorkspaceSelect
-                aria-label="Проект"
+                aria-label={t('Project')}
                 value={moveProject}
                 onValueChange={setMoveProject}
                 options={[
-                  { value: '', label: 'Без проекта' },
+                  { value: '', label: t('No project') },
                   ...hub.data.projects
                     .filter((p) => p.machineId === move.machineId)
                     .map((p) => ({
@@ -1598,11 +1565,11 @@ export default function WorkspaceMain() {
             </Field>
             <p className="hub-note">
               {moveProject
-                ? 'Следующие сообщения будут выполняться в папке выбранного проекта.'
-                : 'Чат останется в текущей рабочей папке и переместится в «Без проекта».'}
+                ? t('The following messages will be executed in the folder of the selected project.')
+                : t('The chat will remain in the current work folder and move to No Project.')}
             </p>
             <ErrorText error={modalError} />
-            <Submit busy={modalBusy}>Переместить чат</Submit>
+            <Submit busy={modalBusy}>{t('Move chat')}</Submit>
           </form>
         </Modal>
       )}
@@ -1626,14 +1593,14 @@ export default function WorkspaceMain() {
               result.deletedMachines.includes(selectedMachine)
             )
               setSelectedMachine(null);
-            setToast('Удалено из панели');
+            setToast(t('Removed from the panel'));
           }}
         />
       )}
       {search && (
         <Modal
-          title="Поиск"
-          description="Проекты, чаты, сервисы и машины"
+          title={t('Search')}
+          description={t('Projects, chats, services and machines')}
           onClose={() => setSearch(false)}
         >
           <div className="command-search">
@@ -1655,8 +1622,8 @@ export default function WorkspaceMain() {
                   first.click();
                 }
               }}
-              placeholder="Название или часть названия…"
-              aria-label="Поиск"
+              placeholder={t('The name or part of the name…')}
+              aria-label={t('Search')}
             />
           </div>
           <div className="search-results" ref={searchResults}>
@@ -1671,7 +1638,7 @@ export default function WorkspaceMain() {
               >
                 <FolderGit2 size={17} />
                 <span>{p.name}</span>
-                <small>Проект</small>
+                <small>{t('Project')}</small>
               </button>
             ))}
             {searchChats.map((s) => (
@@ -1683,7 +1650,7 @@ export default function WorkspaceMain() {
                 <AgentIcon provider={s.provider} size={17} labeled={s.archived} />
                 <span>{s.title}</span>
                 <small>
-                  {s.archived ? 'Архив' : providerNames[s.provider]}
+                  {s.archived ? t('Archive') : providerNames[s.provider]}
                 </small>
               </button>
             ))}
@@ -1699,7 +1666,7 @@ export default function WorkspaceMain() {
               >
                 <Server size={17} />
                 <span>{m.name}</span>
-                <small>Машина</small>
+                <small>{t('Machine')}</small>
               </button>
             ))}
             {searchServices.map((s) => (
@@ -1714,14 +1681,14 @@ export default function WorkspaceMain() {
               >
                 <Boxes size={17} />
                 <span>{s.name}</span>
-                <small>Сервис</small>
+                <small>{t('Service')}</small>
               </button>
             ))}
             {!searchProjects.length &&
               !searchChats.length &&
               !searchMachines.length &&
               !searchServices.length && (
-                <p className="muted">Ничего не найдено</p>
+                <p className="muted">{t('Nothing found')}</p>
               )}
           </div>
         </Modal>

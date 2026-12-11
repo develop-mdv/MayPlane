@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import {
   useCallback,
   useEffect,
@@ -70,6 +72,7 @@ export function useReplyNotifications(
   api: Hub['api'],
   pushAvailable: boolean,
 ) {
+  const { t } = useLanguage();
   const [settings, setSettings] = useState(preferences);
   const [permission, setPermission] = useState(desktopPermission);
   const [unread, setUnread] = useState<Set<string>>(() => new Set());
@@ -264,10 +267,10 @@ export function useReplyNotifications(
           const event = target ?? remaining[0];
           systemNotice.current = event;
           const title = request
-            ? requestTitle(request.kind)
+            ? t(requestTitle(request.kind))
             : target
-              ? providerNames[target.provider] + ' ответил'
-              : 'Новые ответы агентов';
+              ? providerNames[target.provider] + (' ' + t('replied'))
+              : t('New agent replies');
           let context = '';
           if (target && settings.previews) {
             const preview = await loadPreview(target);
@@ -286,11 +289,11 @@ export function useReplyNotifications(
             body:
               context ||
               (request
-                ? 'Посмотреть запрос в MayPlane'
+                ? t('View the request in MayPlane')
                 : target
-                  ? 'Открыть чат в MayPlane'
+                  ? t('Open a chat in MayPlane')
                   : remaining.filter((item) => item.kind === 'reply').length +
-                    ' чата с ответами'),
+                    (' ' + t('chats with replies'))),
             icon: '/favicon.svg',
             tag: notificationTag,
             silent: !settings.sound,
@@ -363,15 +366,11 @@ export function useReplyNotifications(
   const awaitingDecision =
     ready && sessions.some((s) => !s.archived && s.pendingRequest);
   useEffect(() => {
-    if (!count && !awaitingDecision) return;
-    const original = document.title;
+    const baseTitle = t('MayPlane — Workspace');
     document.title = awaitingDecision
-      ? `Нужно решение · ${original}`
-      : `(${count}) ${original}`;
-    return () => {
-      document.title = original;
-    };
-  }, [count, awaitingDecision]);
+      ? t('Action needed · {0}', baseTitle)
+      : count ? `(${count}) ${baseTitle}` : baseTitle;
+  }, [count, awaitingDecision, t]);
 
   async function change(key: Preference, enabled: boolean) {
     if (key === 'desktop' && enabled) {
@@ -408,5 +407,5 @@ export function useReplyNotifications(
 }
 
 export const requestTitle = (kind: ChatNotice['kind']) =>
-  kind === 'input' ? 'Агент ждёт вашего ответа' : 'Нужно подтверждение';
+  kind === 'input' ? 'Your agent is waiting for your response' : 'Approval required';
 export type ReplyNotifications = ReturnType<typeof useReplyNotifications>;

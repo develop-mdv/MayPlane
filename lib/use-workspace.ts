@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Snapshot, Job } from './domain';
 import { panelCsrf, notifySignedOut } from './panel-session';
@@ -17,7 +19,7 @@ async function apiRequest<T>(
 ): Promise<T> {
   if (!custom)
     throw new Error(
-      'Нет соединения с панелью. Проверьте её запуск и обновите страницу.',
+      'No connection to the panel. Check its launch and update the page.',
     );
   if (
     custom.url &&
@@ -25,7 +27,7 @@ async function apiRequest<T>(
       window.location.origin
   )
     throw new Error(
-      'Откройте нужную панель по её адресу и войдите там. Доступ между разными панелями не передаётся.',
+      'Open the desired panel at its address and enter there. There is no access between the different panels.',
     );
   const multipart = body instanceof FormData;
   const response = await fetch(custom.url + '/api' + path, {
@@ -44,12 +46,12 @@ async function apiRequest<T>(
   });
   const result = (await response
     .json()
-    .catch(() => ({ error: 'Адрес не является API mayplane' }))) as T & {
+    .catch(() => ({ error: 'This address does not serve the MayPlane API' }))) as T & {
     error?: string;
   };
   if (response.status === 401) notifySignedOut();
   if (!response.ok)
-    throw new Error(result.error || `Ошибка ${response.status}`);
+    throw new Error(result.error || `Request failed (HTTP ${response.status})`);
   if (path === '/state') {
     const state = result as unknown as Snapshot;
     if (
@@ -57,11 +59,12 @@ async function apiRequest<T>(
       !Array.isArray(state.servers) ||
       !Array.isArray(state.jobs)
     )
-      throw new Error('Адрес не является API mayplane');
+      throw new Error('This address does not serve the MayPlane API');
   }
   return result;
 }
 export function useWorkspace() {
+  const { t } = useLanguage();
   const [data, setData] = useState<Snapshot>(empty);
   const [connection, setConnection] = useState<Connection | null>(null);
   const [error, setError] = useState('');
@@ -89,7 +92,7 @@ export function useWorkspace() {
       .catch(() => {
         if (active && generation.current === expected)
           setError(
-            'Не удалось подключиться к серверной части. Проверьте запуск MayPlane и обновите страницу.',
+            'I couldn\'t connect to the server part. Check the MayPlane launch and update the page.',
           );
       })
       .finally(() => {
@@ -135,7 +138,7 @@ export function useWorkspace() {
     if (url) {
       const parsed = new URL(url);
       if (parsed.username || parsed.password || parsed.search || parsed.hash)
-        throw new Error('Укажите адрес без параметров и паролей');
+        throw new Error(t('Enter the address without settings and passwords'));
       if (
         parsed.protocol !== 'https:' &&
         !(
@@ -143,7 +146,7 @@ export function useWorkspace() {
           ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)
         )
       )
-        throw new Error('Для удалённого исполнителя требуется HTTPS');
+        throw new Error(t('HTTPS is required for a remote performer'));
       normalized = parsed.href.replace(/\/$/, '');
     }
     const next = { url: normalized, token };
@@ -158,7 +161,7 @@ export function useWorkspace() {
     generation.current++;
     setConnection(null);
     setData(empty);
-    setError('Серверная часть отключена. Подключитесь в настройках.');
+    setError(t('The server part is disabled. Connect to the settings.'));
   }
   async function action<T = Job>(
     path: string,
@@ -172,7 +175,7 @@ export function useWorkspace() {
       ++stateRevision.current;
       const state = await request<Snapshot>('/state');
       if (expected !== generation.current)
-        throw new Error('Подключение изменилось во время запроса');
+        throw new Error(t('The connection changed during the request'));
       setData(state);
       return result;
     } finally {

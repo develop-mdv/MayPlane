@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { FileMedia } from '@/lib/workspace-files';
 import { ReadStatus } from './workspace-read';
@@ -13,6 +15,7 @@ export function WorkspaceMedia({
   value: FileMedia;
   name: string;
 }) {
+  const { t } = useLanguage();
   const { data, mime } = value;
   const [preview, setPreview] = useState<{ url: string; blob: Blob }>();
   const [error, setError] = useState('');
@@ -27,7 +30,7 @@ export function WorkspaceMedia({
       next = { blob, url: URL.createObjectURL(blob) };
     } catch {
       // eslint-disable-next-line react/react-compiler -- Report failure creating the browser preview URL.
-      setError('Не удалось прочитать файл.');
+      setError('I couldn\'t read the file.');
       return;
     }
     // eslint-disable-next-line react/react-compiler -- Object URLs are allocated and revoked in this effect.
@@ -37,17 +40,16 @@ export function WorkspaceMedia({
 
   if (data === undefined)
     return (
-      <p className="files-note">Предпросмотр доступен для файлов до 10 МБ.</p>
+      <p className="files-note">{t('Preview is available for files up to 10 MB.')}</p>
     );
   if (!preview) return <ReadStatus loading={!error} error={error} />;
   const { url, blob } = preview;
   const onError = () =>
-    setError('Не удалось воспроизвести или отобразить файл.');
+    setError(t('It was not possible to reproduce or display the file.'));
 
   return (
     <div className="file-media">
-      <a className="text-button" href={url} download={name}>
-        Скачать {name}
+      <a className="text-button" href={url} download={name}>{t('Download') + ' '}{name}
       </a>
       {error ? (
         <ReadStatus error={error} />

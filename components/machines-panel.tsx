@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
   Server as ServerIcon,
@@ -55,11 +57,12 @@ const pct = (v: number | null | undefined) =>
 const ansiSequence = /\x1b\[[0-9;?]*[a-zA-Z]/g;
 
 function AddressRow({ label, value }: { label: string; value?: string }) {
+  const { t } = useLanguage();
   return (
     <div className="address-row">
       <span>{label}</span>
       <div>
-        <code>{value || 'Не определён'}</code>
+        <code>{value || t('Unknown')}</code>
         {value && <CopyButton value={value} />}
       </div>
     </div>
@@ -78,8 +81,9 @@ export function ServerForm({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const { t } = useLanguage();
   const [form, setForm] = useState({
-    name: existing?.name || (hostSshUser ? `Хост панели - ${hostSshUser}` : ''),
+    name: existing?.name || (hostSshUser ? t('Panel host - {0}', hostSshUser) : ''),
     ...sshAddressFields(existing || (hostSshUser ? { host: '127.0.0.1' } : undefined)),
     port: String(existing?.port || 22),
     username: existing?.username || hostSshUser || 'root',
@@ -105,10 +109,10 @@ export function ServerForm({
   };
   return (
     <Modal
-      title={hostSshUser ? `Хост панели по SSH · ${hostSshUser}` : existing ? 'Настройки SSH-сервера' : 'Подключить сервер'}
+      title={hostSshUser ? t('Panel host over SSH · {0}', hostSshUser) : existing ? t('Settings of the SSH server') : t('Connect the server')}
       description={hostSshUser
-        ? `Укажите ключ или пароль для пользователя ${hostSshUser}, которому разрешён вход по SSH на этом сервере.`
-        : 'Любой Linux-сервер с SSH: VPS, выделенный сервер или машина в VPN.'}
+        ? t('Specify the key or password for the {0} user who is allowed to log in via SSH on this server.', hostSshUser)
+        : t('Any Linux server with SSH: VPS, dedicated server, or machine in a VPN.')}
       onClose={onClose}
     >
       <form
@@ -151,7 +155,7 @@ export function ServerForm({
         }}
       >
         <div className={hostSshUser ? undefined : 'form-grid'}>
-          <Field label="Название">
+          <Field label={t('Name')}>
             <input
               required
               placeholder="Production"
@@ -161,7 +165,7 @@ export function ServerForm({
             />
           </Field>
           {!hostSshUser && (
-            <Field label="Провайдер / расположение">
+            <Field label={t('Provider/location')}>
               <input
                 placeholder="Hetzner · Helsinki"
                 value={form.region}
@@ -173,7 +177,7 @@ export function ServerForm({
         </div>
         <div className="form-grid host-fields">
           {hostSshUser ? (
-            <Field label="IP-адрес"><input value={address.host} readOnly /></Field>
+            <Field label={t('IP address')}><input value={address.host} readOnly /></Field>
           ) : (
             <Field label="IPv4">
               <input
@@ -184,7 +188,7 @@ export function ServerForm({
               />
             </Field>
           )}
-          <Field label="Порт SSH">
+          <Field label={t('SSH port')}>
             <input
               required
               type="number"
@@ -196,7 +200,7 @@ export function ServerForm({
           </Field>
         </div>
         {!hostSshUser && (
-          <Field label="IPv6" hint="Можно указать один адрес или оба.">
+          <Field label="IPv6" hint={t('You can give one address or both.')}>
             <input
               required={!form.ipv4.trim()}
               placeholder="2001:db8::10"
@@ -206,10 +210,10 @@ export function ServerForm({
           </Field>
         )}
         <Field
-          label="Пользователь"
+          label={t('User')}
           hint={hostSshUser === 'root'
-            ? 'Чаты и SSH-консоль на этом подключении работают от root.'
-            : hostSshUser ? undefined : 'Для агентов рекомендуем отдельного пользователя без root-доступа.'}
+            ? t('The chats and SSH console on this connection run from root.')
+            : hostSshUser ? undefined : t('For agents, we recommend a separate user without root access.')}
         >
           <input
             name="username"
@@ -225,24 +229,20 @@ export function ServerForm({
             type="button"
             className={method === 'password' ? 'active' : ''}
             onClick={() => setMethod('password')}
-          >
-            Пароль
-          </button>
+          >{t('Password')}</button>
           <button
             type="button"
             className={method === 'key' ? 'active' : ''}
             onClick={() => setMethod('key')}
-          >
-            SSH-ключ
-          </button>
+          >{t('SSH-key')}</button>
         </div>
         {method === 'password' ? (
           <Field
-            label="SSH-пароль"
+            label={t('SSH password')}
             hint={
               existing
-                ? 'Пустое поле сохраняет прежние доступы.'
-                : 'Хранится зашифрованным на серверной части панели.'
+                ? t('The empty field retains the previous accesses.')
+                : t('It is stored encrypted on the server part of the panel.')
             }
           >
             <input
@@ -256,8 +256,8 @@ export function ServerForm({
           </Field>
         ) : (
           <Field
-            label="Приватный ключ"
-            hint="Ключ без passphrase. Хранится зашифрованным."
+            label={t('Private key')}
+            hint={t('The key is without passphrase. It\'s stored encrypted.')}
           >
             <textarea
               rows={4}
@@ -291,9 +291,7 @@ export function ServerForm({
               }
             }}
           >
-            <ShieldCheck size={16} />
-            Получить отпечаток SSH
-          </button>
+            <ShieldCheck size={16} />{t('Get an SSH print')}</button>
           {fingerprint && (
             <>
               <code>{fingerprint}</code>
@@ -302,16 +300,14 @@ export function ServerForm({
                   type="checkbox"
                   checked={confirmed}
                   onChange={(e) => setConfirmed(e.target.checked)}
-                />
-                Сверил отпечаток с консолью или панелью провайдера
-              </label>
+                />{t('Checked the print with the console or panel provider')}</label>
             </>
           )}
         </div>
         {!hostSshUser && (
           <Field
-            label="VNC / консоль провайдера · необязательно"
-            hint="HTTPS-ссылка на консоль в панели провайдера, без токенов и паролей в URL."
+            label={t('VNC/Console Provider · optional')}
+            hint={t('HTTPS-link to the console in the provider dashboard, without tokens and passwords in the URL.')}
           >
             <input
               type="url"
@@ -323,16 +319,14 @@ export function ServerForm({
         )}
         <ErrorText error={error} />
         <div className="form-actions">
-          <button type="button" className="hub-button" onClick={onClose}>
-            Отмена
-          </button>
+          <button type="button" className="hub-button" onClick={onClose}>{t('Cancel')}</button>
           <button
             className="hub-button primary"
             type="submit"
             disabled={busy || !confirmed || !fingerprint}
           >
             {busy && <LoaderCircle size={15} className="spin" />}
-            {existing ? 'Сохранить' : hostSshUser ? `Подключить ${hostSshUser}` : 'Подключить сервер'}
+            {existing ? t('Save') : hostSshUser ? t('Connect {0}', hostSshUser) : t('Connect the server')}
           </button>
         </div>
       </form>
@@ -358,7 +352,8 @@ export function PairComputer({
   onClose: () => void;
   onPaired: (machineId?: string) => void;
 }) {
-  const [name, setName] = useState('Домашний ПК'),
+  const { t } = useLanguage();
+  const [name, setName] = useState(t('Home PC')),
     [ticket, setTicket] = useState<{ code: string; endpoint: string; pin?: string } | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -370,7 +365,7 @@ export function PairComputer({
     [lan, setLan] = useState<ConnectorLan | null>(null),
     [lanAddress, setLanAddress] = useState(''),
     [kind, setKind] = useState('computer'),
-    [hostName, setHostName] = useState('Хост панели');
+    [hostName, setHostName] = useState(t('Panel host'));
   useEffect(() => {
     if (!expiresAt) return;
     const timer = setInterval(
@@ -458,7 +453,7 @@ export function PairComputer({
         const network = lan?.active
           ? lan
           : await api<ConnectorLan>('/hub/connector-lan', 'POST', { address: lanAddress });
-        if (!network.active) throw new Error('Адрес локальной сети недоступен.');
+        if (!network.active) throw new Error(t('The local network address is not available.'));
         setLan(network);
         nextEndpoint = network.active.url;
         pin = network.active.pin;
@@ -483,8 +478,8 @@ export function PairComputer({
     : '';
   return (
     <Modal
-      title="Подключить машину"
-      description="Установите коннектор на Windows, macOS или Linux одной командой."
+      title={t('Connect a machine')}
+      description={t('Install the connector on Windows, macOS or Linux with one command.')}
       onClose={onClose}
     >
       <div className="hub-form">
@@ -493,20 +488,16 @@ export function PairComputer({
             type="button"
             className={kind === 'computer' ? 'active' : ''}
             onClick={() => setKind('computer')}
-          >
-            ПК, Mac mini или локальный сервер
-          </button>
+          >{t('PC, Mac mini, or local server')}</button>
           <button
             type="button"
             className={kind === 'host' ? 'active' : ''}
             onClick={() => setKind('host')}
-          >
-            Хост панели
-          </button>
+          >{t('Panel host')}</button>
         </div>
         {kind === 'host' ? (
           <>
-            <Field label="Название хоста">
+            <Field label={t('Name of the host')}>
               <input
                 value={hostName}
                 onChange={(e) => setHostName(e.target.value)}
@@ -516,13 +507,10 @@ export function PairComputer({
             <div className="connection-choice">
               <Monitor size={24} />
               <div>
-                <strong>
-                  Хост панели · {hub.data.host?.name || 'сервер панели'}
+                <strong>{t('Panel host ·') + ' '}{hub.data.host?.name || t('panel')}
                 </strong>
-                <p>
-                  На этой машине работает серверная часть панели. Агенты будут
-                  работать с её файлами, от пользователя{' '}
-                  {hub.data.host?.username || 'панели'}.
+                <p>{t('This machine runs the server part of the panel, and the agents will work with the files from the user')}{' '}
+                  {hub.data.host?.username || t('panels')}.
                 </p>
               </div>
               <button
@@ -541,17 +529,14 @@ export function PairComputer({
                   }
                 }}
               >
-                {hub.data.localMachineId ? 'Уже добавлен' : 'Добавить хост'}
+                {hub.data.localMachineId ? t('Already added') : t('Add a host')}
               </button>
             </div>
-            <p className="hub-note">
-              Это не компьютер, с которого открыт браузер. Если панель размещена
-              на VPS, здесь добавится VPS.
-            </p>
+            <p className="hub-note">{t('This is not the computer that opens the browser. If the panel is hosted on a VPS, VPS will be added here.')}</p>
           </>
         ) : (
           <>
-            <Field label="Название">
+            <Field label={t('Name')}>
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -559,7 +544,7 @@ export function PairComputer({
                 disabled={!!ticket || busy}
               />
             </Field>
-            <Field label="Система подключаемого компьютера">
+            <Field label={t('Connected computer system')}>
               <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
                 <option value="windows">Windows</option>
                 <option value="macos">macOS</option>
@@ -569,11 +554,9 @@ export function PairComputer({
             <ErrorText error={addressError} />
             {local && (
               <>
-                <p className="hub-note">
-                  Оба компьютера должны быть в одной локальной сети. Если ОС спросит про доступ к сети, разрешите его для частной сети.
-                </p>
+                <p className="hub-note">{t('Both computers must be on the same LAN, and if the OS asks about network access, allow it for a private network.')}</p>
                 {!!lan?.addresses.length && (
-                  <Field label="Адрес панели в локальной сети">
+                  <Field label={t('Address of the panel in the local network')}>
                     <select value={lanAddress} disabled={!!ticket || busy || !!lan.active} onChange={(e) => setLanAddress(e.target.value)}>
                       {lan.addresses.map(({ address, name }) => (
                         <option key={`${address}-${name}`} value={address}>{address} · {name}</option>
@@ -582,40 +565,37 @@ export function PairComputer({
                   </Field>
                 )}
                 {lan && !lan.addresses.length && (
-                  <p className="hub-note">Локальный IP не найден. Подключите хост панели к сети или откройте панель по доступному HTTPS-адресу.</p>
+                  <p className="hub-note">{t('Local IP is not found. Connect the panel host to the network or open the panel at the available HTTPS address.')}</p>
                 )}
                 <ErrorText error={lan?.error || ''} />
               </>
             )}
             {command && (
               <div className="connector-command">
-                <p className="hub-note">
-                  На втором компьютере откройте {platform === 'windows' ? 'PowerShell' : 'Терминал'}, вставьте команду и нажмите Enter. Вернитесь сюда после установки.
-                </p>
-                <CopyButton value={command} label="Скопировать команду" showLabel />
+                <p className="hub-note">{t('On the other computer, open') + ' '}{platform === 'windows' ? 'PowerShell' : t('Terminal')}{t(', insert the command and press Enter. Come back here after installation.')}</p>
+                <CopyButton value={command} label={t('Copy command')} showLabel />
                 <details>
-                  <summary>Показать команду</summary>
-                  <textarea aria-label="Команда подключения" readOnly value={command} rows={4} onFocus={(event) => event.target.select()} />
+                  <summary>{t('Show command')}</summary>
+                  <textarea aria-label={t('Pairing command')} readOnly value={command} rows={4} onFocus={(event) => event.target.select()} />
                 </details>
                 {!ticket?.pin && (
                   <details>
-                    <summary>Подключить уже установленный вручную коннектор</summary>
-                    <p className="hub-note">Введите этот код, когда коннектор его запросит.</p>
+                    <summary>{t('Connect an already manually installed connector')}</summary>
+                    <p className="hub-note">{t('Enter this code when the connector requests it.')}</p>
                     <div className="copy-code">
                       <code>{ticket?.code}</code>
-                      <CopyButton value={ticket?.code || ''} label="Скопировать одноразовый код" />
+                      <CopyButton value={ticket?.code || ''} label={t('Copy one-time code')} />
                     </div>
                   </details>
                 )}
-                <p className="hub-note">
-                  Ожидаем компьютер. Команда действует {Math.floor(expires / 60)}:{String(expires % 60).padStart(2, '0')}.
-                  {ticket?.pin && <> Для подключения должен быть доступен TCP-порт {lan?.port} на хосте панели.</>}
+                <p className="hub-note">{t('We\'re waiting for the computer') + ' '}{Math.floor(expires / 60)}:{String(expires % 60).padStart(2, '0')}.
+                  {ticket?.pin && <>{' ' + t('A TCP port must be available to connect') + ' '}{lan?.port}{' ' + t('on the panel host.')}</>}
                 </p>
               </div>
             )}
             {pairedMachine && (
               <>
-                <p role="status" className="hub-note">Ключ принят. Ожидаем запуск коннектора…</p>
+                <p className="hub-note"><output>{t('We\'re waiting for the connector to launch.')}</output></p>
                 <button className="hub-button" onClick={async () => {
                   try {
                     await refreshMachines();
@@ -623,26 +603,26 @@ export function PairComputer({
                   } catch (e) {
                     setError((e as Error).message);
                   }
-                }}>Открыть карточку компьютера</button>
+                }}>{t('Open a computer card')}</button>
               </>
             )}
             {!pairedMachine && !command && (
               <>
-                {ticket && <p role="status" className="hub-note">Время действия команды истекло.</p>}
+                {ticket && <p className="hub-note"><output>{t('The command has expired.')}</output></p>}
                 <button
                   className="hub-button primary"
                   disabled={busy || !name.trim() || !endpoint || (useLanByDefault && !lanAddress)}
                   onClick={() => void createPair()}
                 >
                   {busy ? <LoaderCircle size={16} className="spin" /> : <Link2 size={16} />}
-                  {ticket ? 'Создать новую команду' : 'Получить команду подключения'}
+                  {ticket ? t('Generate a new command') : t('Get pairing command')}
                 </button>
               </>
             )}
             {!ticket && local && lan?.active && (
               <details>
-                <summary>Управление подключением в локальной сети</summary>
-                <p className="hub-note">Отключение остановит соединения через этот локальный адрес.</p>
+                <summary>{t('Connection management in the local network')}</summary>
+                <p className="hub-note">{t('Disabling will stop connections through this local address.')}</p>
                 <button className="hub-button" disabled={busy} onClick={async () => {
                   setBusy(true);
                   setError('');
@@ -655,16 +635,14 @@ export function PairComputer({
                   } finally {
                     setBusy(false);
                   }
-                }}>Отключить локальный доступ</button>
+                }}>{t('Disable local access')}</button>
               </details>
             )}
             {!ticket && local && (
               <details>
-                <summary>Сопряжение через уже настроенный туннель</summary>
-                <p className="hub-note">Туннель должен вести с подключаемого компьютера на {endpoint}.</p>
-                <button className="hub-button" disabled={busy || !name.trim()} onClick={() => void createPair(false)}>
-                  Получить команду для туннеля
-                </button>
+                <summary>{t('Connection through an already configured tunnel')}</summary>
+                <p className="hub-note">{t('The tunnel must lead from the connected computer to the') + ' '}{endpoint}.</p>
+                <button className="hub-button" disabled={busy || !name.trim()} onClick={() => void createPair(false)}>{t('Get a tunnel command')}</button>
               </details>
             )}
           </>
@@ -690,6 +668,7 @@ function ProviderPanel({
   onAccounts: () => void;
   onAccountChanged: (id: string | null) => Promise<unknown>;
 }) {
+  const { t } = useLanguage();
   const [status, setStatus] = useState<AgentStatus | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -801,18 +780,18 @@ function ProviderPanel({
           <strong>{providerNames[provider]}</strong>
           <p>
             {status?.installed
-              ? status.account?.email || status.version || 'Установлен'
-              : 'Агент на этой машине'}
+              ? status.account?.email || status.version || t('Installed')
+              : t('Agent on this machine')}
           </p>
         </div>
         <span className={`state-badge ${status?.installed ? 'online' : ''}`}>
           {status
             ? status.installed
-              ? 'Установлен'
+              ? t('Installed')
               : status.error && !status.missing
-                ? 'Ошибка проверки'
-                : 'Не найден'
-            : 'Не проверен'}
+                ? t('Check failed')
+                : t('Not found')
+            : t('Not checked')}
         </span>
       </div>
       <AccountSelect
@@ -839,9 +818,7 @@ function ProviderPanel({
           disabled={busy || !!taskId || !available(machine)}
           onClick={() => void check()}
         >
-          <RefreshCw size={14} className={busy ? 'spin' : ''} />
-          Проверить
-        </button>
+          <RefreshCw size={14} className={busy ? 'spin' : ''} />{t('Check')}</button>
         <button
           className="hub-button"
           disabled={busy || !!taskId || !available(machine)}
@@ -850,9 +827,9 @@ function ProviderPanel({
           <Download size={14} />
           {status?.installed
             ? provider === 'opencode'
-              ? 'Проверить установку'
-              : 'Обновить'
-            : 'Установить'}
+              ? t('Check installation')
+              : t('Refresh')
+            : t('Install')}
         </button>
         <button
           className="hub-button"
@@ -863,16 +840,16 @@ function ProviderPanel({
         >
           <LogIn size={14} />
           {machine.agentAccounts?.[provider]
-            ? 'Настроить аккаунт'
-            : 'Добавить аккаунт'}
+            ? t('Set up an account')
+            : t('Add an account')}
         </button>
         {(provider === 'codex' || provider === 'claude') &&
           status?.account &&
           !machine.agentAccounts?.[provider] && (
             <button
               className="icon-button"
-              title={`Выйти из ${providerNames[provider]}`}
-              aria-label={`Выйти из ${providerNames[provider]}`}
+              title={t('Sign out of {0}', providerNames[provider])}
+              aria-label={t('Sign out of {0}', providerNames[provider])}
               onClick={() => void operate('logout')}
               disabled={busy}
             >
@@ -883,9 +860,7 @@ function ProviderPanel({
       {!machine.agentAccounts?.[provider] &&
         provider === 'opencode' &&
         (!machine.transport || machine.transport === 'ssh') && (
-          <button className="text-button" onClick={onLoginTerminal}>
-            Войти непосредственно на этой машине
-          </button>
+          <button className="text-button" onClick={onLoginTerminal}>{t('Sign in directly on this machine')}</button>
         )}
       {provider === 'claude' && !machine.agentAccounts?.claude && (
         <button
@@ -893,21 +868,14 @@ function ProviderPanel({
           className="text-button"
           disabled={busy || !!taskId || !available(machine)}
           onClick={() => void operate('login')}
-        >
-          Войти с подпиской Claude на этой машине
-        </button>
+        >{t('Sign in with a Claude subscription on this machine')}</button>
       )}
       {provider === 'claude' && (
-        <p className="hub-note">
-          Используйте свою подписку Claude без API-ключа или выберите
-          API-аккаунт из настроек. Подписка хранится на этой машине и
-          используется при выборе «Подписка / профиль Claude на машине».
-        </p>
+        <p className="hub-note">{t('Use your Claude subscription without an API key, or select an API account from your settings.The subscription is stored on that machine and used when selecting "Claude Subscription/Profile on the Machine."')}</p>
       )}
       {status?.account && (
         <p className="hub-note">
-          <Check size={14} />
-          Аккаунт подключён{' '}
+          <Check size={14} />{t('Account connected')}{' '}
           {status.account.planType ? `· ${status.account.planType}` : ''}
         </p>
       )}
@@ -916,21 +884,16 @@ function ProviderPanel({
         status.ready &&
         !status.account && (
           <p className="hub-note">
-            <LogIn size={14} /> Codex установлен. Войдите с ChatGPT или
-            настройте API-доступ на этой машине.
-          </p>
+            <LogIn size={14} />{' ' + t('Codex is installed. Sign in with ChatGPT or set up API access on this machine.')}</p>
         )}
       {status?.installed && status.ready === false && (
         <p className="hub-note">
-          {providerNames[provider]} установлен, но подключиться к агенту не
-          удалось. Подробности ниже.
-        </p>
+          {providerNames[provider]}{' ' + t('it\'s installed, but it\'s not been able to connect to the agent.')}</p>
       )}
       <ErrorText error={status?.error || ''} />
       {login?.verificationUrl && (
         <div className="device-login">
-          <p>
-            Откройте страницу входа и введите код. Аккаунт подключится на{' '}
+          <p>{t('Open the login page and enter the code. The account will connect to')}{' '}
             <b>{machine.name}</b>.
           </p>
           <div>
@@ -941,13 +904,10 @@ function ProviderPanel({
               href={login.verificationUrl}
               target="_blank"
               rel="noreferrer"
-            >
-              Войти <ArrowUpRight size={15} />
+            >{t('Sign in') + ' '}<ArrowUpRight size={15} />
             </a>
           </div>
-          <button className="text-button" onClick={() => void check()}>
-            Я вошёл — проверить подключение
-          </button>
+          <button className="text-button" onClick={() => void check()}>{t('I signed in — check connection')}</button>
         </div>
       )}
       {task && (
@@ -955,10 +915,10 @@ function ProviderPanel({
           <div>
             <span>
               {task.status === 'running'
-                ? 'Выполняется…'
+                ? t('Performed…')
                 : task.status === 'success'
-                  ? 'Готово'
-                  : 'Операция завершилась с ошибкой'}
+                  ? t('Ready')
+                  : t('The operation failed')}
             </span>
             {taskId && (
               <button
@@ -966,14 +926,12 @@ function ProviderPanel({
                 onClick={async () => {
                   await hub.mutate(`/tasks/${taskId}/stop`);
                 }}
-              >
-                Остановить
-              </button>
+              >{t('Stop')}</button>
             )}
           </div>
           <pre>
             {task.output.replace(ansiSequence, '') ||
-              'Ожидаем вывод…'}
+              t('Waiting for output…')}
           </pre>
           {task.loginUrl && task.status === 'running' && (
             <a
@@ -981,8 +939,7 @@ function ProviderPanel({
               href={task.loginUrl}
               target="_blank"
               rel="noreferrer"
-            >
-              Открыть вход Claude Code <ArrowUpRight size={14} />
+            >{t('Open the entrance to Claude Code') + ' '}<ArrowUpRight size={14} />
             </a>
           )}
           {task.status === 'running' && task.operation === 'login' && (
@@ -1004,14 +961,12 @@ function ProviderPanel({
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={
                   provider === 'claude'
-                    ? 'Код со страницы входа, если Claude его запросил'
-                    : 'Ответ для CLI (для меню можно использовать SSH-консоль)'
+                    ? t('Code from the login page if requested by Claude')
+                    : t('Answer for CLI (you can use the SSH console for the menu)')
                 }
-                aria-label={`Ввод для входа ${providerNames[provider]}`}
+                aria-label={t('Sign-in input for {0}', providerNames[provider])}
               />
-              <button className="hub-button" type="submit">
-                Отправить
-              </button>
+              <button className="hub-button" type="submit">{t('Send')}</button>
             </form>
           )}
         </div>
@@ -1019,8 +974,7 @@ function ProviderPanel({
       <ErrorText error={error} />
       {confirm && (
         <div className="install-confirm">
-          <p>
-            Установить{' '}
+          <p>{t('Install')}{' '}
             <code>
               {provider === 'codex'
                 ? '@openai/codex'
@@ -1029,48 +983,33 @@ function ProviderPanel({
                   : '@opencode/cli'}
             </code>{' '}
             {provider === 'claude' ? (
-              <>
-                в личный каталог пользователя; при необходимости установится
-                отдельный Node.js для адаптера
-              </>
+              <>{t('to the user\'s personal directory; if necessary, a separate Node.js for the adapter will be installed')}</>
             ) : machine.platform !== 'win32' ? (
-              <>
-                через официальный установщик {providerNames[provider]} без npm
-              </>
+              <>{t('through the official installer') + ' '}{providerNames[provider]}{' ' + t('npm')}</>
             ) : (
-              <>
-                через <code>npm install --global</code>
+              <>{t('through') + ' '}<code>npm install --global</code>
               </>
-            )}{' '}
-            на <b>{machine.name}</b> от пользователя{' '}
-            <b>{machine.username || 'владельца коннектора'}</b>?{' '}
+            )}{' '}{t('on') + ' '}<b>{machine.name}</b>{' ' + t('user-only')}{' '}
+            <b>{machine.username || t('connector')}</b>?{' '}
             {provider === 'claude' ? (
-              <>
-                Установится приватный адаптер. Вход, настройки и проекты
-                сохранятся.
-              </>
+              <>{t('You\'ll install a private adapter, and you\'ll keep the input, settings, and designs.')}</>
             ) : machine.platform !== 'win32' ? (
-              <>
-                На машине нужен curl.{' '}
+              <>{t('This machine needs curl.')}{' '}
                 {provider === 'codex'
-                  ? 'Codex будет установлен или обновлён в ~/.local/bin; вход и настройки сохраняются.'
-                  : 'Существующая установка, настройки и запущенные процессы сохраняются.'}
+                  ? t('Codex will be installed or updated in ~/.local/bin; input and settings are saved.')
+                  : t('Existing installation, settings and running processes are saved.')}
               </>
             ) : (
-              <>На машине нужны Node.js и npm.</>
+              <>{t('This machine needs Node.js and npm.')}</>
             )}
           </p>
           <div>
-            <button className="hub-button" onClick={() => setConfirm(false)}>
-              Отмена
-            </button>
+            <button className="hub-button" onClick={() => setConfirm(false)}>{t('Cancel')}</button>
             <button
               className="hub-button primary"
               disabled={busy}
               onClick={() => void operate('install')}
-            >
-              Установить
-            </button>
+            >{t('Install')}</button>
           </div>
         </div>
       )}
@@ -1101,6 +1040,7 @@ export function MachinesPanel({
   onAccounts: () => void;
   onRemove: (machine: Server) => void;
 }) {
+  const { t, locale } = useLanguage();
   const [consoleServer, setConsoleServer] = useState<Server | null>(null),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
@@ -1146,9 +1086,7 @@ export function MachinesPanel({
       {machine ? (
         <>
           <button className="back-link" onClick={() => onSelect(null)}>
-            <ArrowLeft size={15} />
-            Все машины
-          </button>
+            <ArrowLeft size={15} />{t('All machines')}</button>
           <div className="page-heading">
             <div>
               <div className="title-with-status">
@@ -1157,22 +1095,20 @@ export function MachinesPanel({
                   className={`state-badge ${available(machine) ? 'online' : ''}`}
                 >
                   <i />
-                  {available(machine) ? 'На связи' : 'Не в сети'}
+                  {available(machine) ? t('Online') : t('Not online')}
                 </span>
               </div>
               <p>
-                {machine.region || 'Свой сервер'}
+                {machine.region || t('Your server')}
                 <span className="separator">·</span>
                 {machine.specs}
               </p>
             </div>
             <div className="heading-actions">
               <button type="button" className="hub-button" disabled={!ws.connection || !!ws.error} onClick={() => onNewChat(machine)}>
-                <MessageSquare size={15} /> Новый чат
-              </button>
+                <MessageSquare size={15} />{' ' + t('New chat')}</button>
               <button type="button" className="hub-button" onClick={() => onServices(machine.id)}>
-                <Boxes size={15} />
-                Сервисы <span>{hub.data.services.filter((s) => s.machineId === machine.id).length}</span>
+                <Boxes size={15} />{t('Services') + ' '}<span>{hub.data.services.filter((s) => s.machineId === machine.id).length}</span>
               </button>
               {machine.consoleUrl && (
                 <a
@@ -1181,9 +1117,7 @@ export function MachinesPanel({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  <Monitor size={16} />
-                  VNC / консоль
-                  <ArrowUpRight size={13} />
+                  <Monitor size={16} />{t('VNC/console')}<ArrowUpRight size={13} />
                 </a>
               )}
               {machine.transport !== 'connector' ? (
@@ -1196,27 +1130,25 @@ export function MachinesPanel({
                   }}
                 >
                   <Terminal size={16} />
-                  {machine.transport === 'local' ? 'Консоль хоста' : 'SSH-консоль'}
+                  {machine.transport === 'local' ? t('Host console') : t('SSH console')}
                 </button>
               ) : (
                 <span className="connection-pill">
-                  <ShieldCheck size={14} />
-                  Исходящее WSS
-                </span>
+                  <ShieldCheck size={14} />{t('Outgoing WSS')}</span>
               )}
               <DropdownMenu>
-                <DropdownMenuTrigger className="icon-button" aria-label="Действия с машиной"><MoreHorizontal size={18} /></DropdownMenuTrigger>
+                <DropdownMenuTrigger className="icon-button" aria-label={t('Machine actions')}><MoreHorizontal size={18} /></DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="workspace-menu">
                   {(!machine.transport || machine.transport === 'ssh') && (
-                    <DropdownMenuItem onClick={() => onAdd(machine)}><Settings2 />Настройки подключения</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => onAdd(machine)}><Settings2 />{t('Connection settings')}</DropdownMenuItem>
                   )}
-                  <DropdownMenuItem variant="destructive" onClick={() => onRemove(machine)}><Trash2 />Удалить машину</DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" onClick={() => onRemove(machine)}><Trash2 />{t('Remove machine')}</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
           </div>
           <Suspense
-            fallback={<p className="metrics-help">Загрузка графиков…</p>}
+            fallback={<p className="metrics-help">{t('Loading charts …')}</p>}
           >
             <MachineMetrics key={machine.id} machine={machine} />
           </Suspense>
@@ -1224,7 +1156,7 @@ export function MachinesPanel({
           <div className="machine-details-grid">
             <section className="detail-card">
               <div className="section-title">
-                <h2>Подключение</h2>
+                <h2>{t('Connection')}</h2>
                 <ShieldCheck size={16} />
               </div>
               {ipv4 && <AddressRow label="IPv4" value={ipv4} />}
@@ -1236,18 +1168,18 @@ export function MachinesPanel({
                     value={`ssh ${machine.port !== 22 ? '-p ' + machine.port + ' ' : ''}${machine.username}@${machine.host}`}
                   />
                   <div className="address-row">
-                    <span>SSH-пароль</span>
+                    <span>{t('SSH password')}</span>
                     <div>
                       <code>{password || '••••••••••••'}</code>
                       <button
                         className="icon-button"
                         title={
                           password
-                            ? 'Скрыть пароль'
-                            : 'Показать пароль на 15 секунд'
+                            ? t('Hide password')
+                            : t('Show your password for 15 seconds')
                         }
                         aria-label={
-                          password ? 'Скрыть пароль' : 'Показать пароль'
+                          password ? t('Hide password') : t('Show password')
                         }
                         onClick={async () => {
                           if (password) {
@@ -1272,124 +1204,111 @@ export function MachinesPanel({
                     </div>
                   </div>
                   <AddressRow
-                    label="Ключ сервера"
+                    label={t('Server key')}
                     value={machine.fingerprint}
                   />
                 </>
               )}
               {machine.transport === 'connector' && (
                 <div className="address-row">
-                  <span>Доступ компьютера</span>
+                  <span>{t('Computer access')}</span>
                   <button
                     className="text-button danger"
                     onClick={() => setRevoke(true)}
                   >
-                    <Unplug size={13} />
-                    Отозвать подключение
-                  </button>
+                    <Unplug size={13} />{t('Revoke the connection')}</button>
                 </div>
               )}
             </section>
             <section className="detail-card">
               <div className="section-title">
-                <h2>Сеть и система</h2>
+                <h2>{t('Network and system')}</h2>
                 <Network size={16} />
               </div>
               <AddressRow
-                label="Платформа"
+                label={t('Platform')}
                 value={machine.platform || 'Linux'}
               />
               <AddressRow
-                label="Пользователь"
-                value={machine.username || 'Владелец коннектора'}
+                label={t('User')}
+                value={machine.username || t('The connector owner')}
               />
               <AddressRow
-                label="Ядра процессора"
+                label={t('Processor cores')}
                 value={
                   machine.cpuCores ? `${machine.cpuCores} vCPU` : undefined
                 }
               />
               <AddressRow
-                label="Оперативная память"
+                label={t('RAM')}
                 value={
                   machine.memoryTotalBytes
-                    ? formatBytes(machine.memoryTotalBytes)
+                    ? formatBytes(machine.memoryTotalBytes, locale)
                     : undefined
                 }
               />
               <AddressRow
-                label="Объём диска"
+                label={t('Disk capacity')}
                 value={
                   machine.diskTotalBytes
-                    ? formatBytes(machine.diskTotalBytes)
+                    ? formatBytes(machine.diskTotalBytes, locale)
                     : undefined
                 }
               />
               <AddressRow
-                label="Диск измерения"
+                label={t('Monitored volume')}
                 value={
                   machine.transport === 'local' ||
                   machine.transport === 'connector'
-                    ? 'Том домашней папки'
-                    : 'Корневой том /'
+                    ? t('Home folder volume')
+                    : t('Root volume /')
                 }
               />
               <AddressRow
-                label="Время работы"
+                label={t('Uptime')}
                 value={
                   machine.uptime
-                    ? `${Math.floor(machine.uptime / 86400)} дн ${Math.floor((machine.uptime % 86400) / 3600)} ч`
+                    ? t('{0} d {1} hr', Math.floor(machine.uptime / 86400), Math.floor((machine.uptime % 86400) / 3600))
                     : undefined
                 }
               />
               <AddressRow
-                label="Получено"
+                label={t('Received')}
                 value={
                   machine.networkRx == null
                     ? undefined
-                    : formatBytes(machine.networkRx)
+                    : formatBytes(machine.networkRx, locale)
                 }
               />
               <AddressRow
-                label="Отправлено"
+                label={t('Sent')}
                 value={
                   machine.networkTx == null
                     ? undefined
-                    : formatBytes(machine.networkTx)
+                    : formatBytes(machine.networkTx, locale)
                 }
               />
-              <p className="hub-note">
-                Трафик — счётчики с запуска ОС. Графики содержат только реальные
-                измерения панели.
-              </p>
+              <p className="hub-note">{t('Network totals are measured since the machine booted.')}</p>
             </section>
           </div>
           {machine.transport === 'connector' && !machine.managedConnector && (
             <section className="detail-card">
-              <h2>Постоянное подключение</h2>
-              <p className="hub-note">
-                В каталоге MayPlane на этой машине остановите ручной коннектор
-                (Ctrl+C) и включите автозапуск для своего пользователя. Машина
-                должна оставаться включённой.
-              </p>
+              <h2>{t('Start connector automatically')}</h2>
+              <p className="hub-note">{t('In the MayPlane directory on this machine, stop the manual connector (Ctrl+C) and enable auto-start for your user. The machine must remain on.')}</p>
               <div className="copy-code">
                 <code>npm run connector -- --install-service</code>
                 <CopyButton value="npm run connector -- --install-service" />
               </div>
-              <p className="hub-note">
-                Отключение:{' '}
-                <code>npm run connector -- --uninstall-service</code>.
-                Автозапуск действует после входа пользователя в ОС. Отзыв
-                доступа в панели отдельно блокирует ключ подключения.
-              </p>
+              <p className="hub-note">{t('Shutdown:')}{' '}
+                <code>npm run connector -- --uninstall-service</code>{t('Autostart is valid after the user logs in to the OS. Access revocation in the panel separately blocks the connection key.')}</p>
             </section>
           )}
           <div className="section-heading">
             <div>
-              <h2>Агенты на машине</h2>
-              <p>Установка, личный аккаунт и готовность к работе.</p>
+              <h2>{t('Agents on this machine')}</h2>
+              <p>{t('Installation, personal account and readiness to work.')}</p>
             </div>
-            <span className="muted">Аккаунт панели или профиль машины</span>
+            <span className="muted">{t('Panel account or machine profile')}</span>
           </div>
           <div className="agents-grid">
             {agentProviders.map((p) => (
@@ -1413,20 +1332,14 @@ export function MachinesPanel({
           </div>
           <div className="security-caption">
             <ShieldCheck size={16} />
-            <p>
-              SSH-ключ проверяется при каждом соединении. Секреты в панели
-              зашифрованы. Агенты выполняют задачи с правами пользователя
-              машины.
-            </p>
+            <p>{t('The SSH key is checked at each connection, the secrets in the panel are encrypted, the agents perform tasks with the machine\'s user rights.')}</p>
           </div>
         </>
       ) : (
         <>
           <div className="page-heading">
             <div>
-              <h1>
-                Серверы и компьютеры
-                <span className="heading-count">{ws.data.servers.length}</span>
+              <h1>{t('Servers and computers')}<span className="heading-count">{ws.data.servers.length}</span>
               </h1>
             </div>
             {ws.data.servers.length > 0 && <div className="heading-actions">
@@ -1435,35 +1348,31 @@ export function MachinesPanel({
                 onClick={onPair}
                 disabled={!ws.connection}
               >
-                <Monitor size={16} />
-                Подключить компьютер
-              </button>
+                <Monitor size={16} />{t('Connect a computer')}</button>
               <button
                 className="hub-button primary"
                 onClick={() => onAdd()}
                 disabled={!ws.connection}
               >
-                <Plus size={17} />
-                Добавить сервер
-              </button>
+                <Plus size={17} />{t('Add a server')}</button>
             </div>}
           </div>
           {ws.data.servers.length > 0 && <div className="overview-strip">
             <div>
               <i className="live-dot" />
               <strong>{ws.data.servers.filter(available).length}</strong>
-              <span>на связи</span>
+              <span>{t('online')}</span>
             </div>
             <div>
               <span className="offline-dot" />
               <strong>
                 {ws.data.servers.filter((s) => !available(s)).length}
               </strong>
-              <span>не в сети</span>
+              <span>{t('offline')}</span>
             </div>
             <div>
               <ShieldCheck size={15} />
-              <span>Зашифрованные подключения</span>
+              <span>{t('Encrypted connections')}</span>
             </div>
           </div>}
           {ws.data.servers.length ? (
@@ -1486,24 +1395,24 @@ export function MachinesPanel({
                       className={`state-badge ${available(m) ? 'online' : ''}`}
                     >
                       <i />
-                      {available(m) ? 'На связи' : 'Не в сети'}
+                      {available(m) ? t('Online') : t('Not online')}
                     </span>
                     <ChevronRight size={17} />
                   </div>
                   <h3>{m.name}</h3>
                   <p>
                     {m.transport === 'local'
-                      ? 'Хост панели'
-                      : m.region || 'Свой сервер'}
+                      ? t('Panel host')
+                      : m.region || t('Your server')}
                     <span>·</span>
                     {m.transport === 'connector'
-                      ? 'Коннектор'
+                      ? t('Connector')
                       : m.transport === 'local'
-                        ? 'На сервере панели'
+                        ? t('On the server panel')
                         : 'SSH'}
                   </p>
                   <code className="machine-host">
-                    {m.ipv4 || m.host || 'Исходящее соединение'}
+                    {m.ipv4 || m.host || t('Outgoing connection')}
                   </code>
                   <div className="mini-metrics">
                     {[
@@ -1513,7 +1422,7 @@ export function MachinesPanel({
                         value: m.memory,
                         kind: 'memory' as const,
                       },
-                      { label: 'Диск', value: m.disk, kind: 'disk' as const },
+                      { label: t('Disk'), value: m.disk, kind: 'disk' as const },
                     ].map((x) => (
                       <div key={x.label}>
                         <span>
@@ -1521,7 +1430,7 @@ export function MachinesPanel({
                           <b>{pct(x.value)}</b>
                         </span>
                         <small className="mini-metric-capacity">
-                          {resourceSummary(m, x.kind)}
+                          {resourceSummary(m, x.kind, locale)}
                         </small>
                         <div>
                           <i
@@ -1545,27 +1454,19 @@ export function MachinesPanel({
               <div className="empty-icon">
                 <ServerIcon size={29} />
               </div>
-              <h2>Подключите первую машину</h2>
-              <p>
-                Сервер по SSH или компьютер через защищённый коннектор.
-                <br />
-                Затем добавьте проект и начните диалог с агентом.
-              </p>
+              <h2>{t('Connect your first machine')}</h2>
+              <p>{t('SSH server or computer via a secure connector.')}<br />{t('Then add the project and start a dialogue with the agent.')}</p>
               <button
                 className="hub-button primary"
                 onClick={() => onAdd()}
                 disabled={!ws.connection}
               >
-                <Plus size={16} />
-                Добавить сервер
-              </button>
+                <Plus size={16} />{t('Add a server')}</button>
               <button
                 className="text-button"
                 onClick={onPair}
                 disabled={!ws.connection}
-              >
-                Подключить компьютер
-              </button>
+              >{t('Connect a computer')}</button>
             </div>
           )}
         </>
@@ -1578,14 +1479,12 @@ export function MachinesPanel({
       />
       {revoke && machine && (
         <Modal
-          title="Отозвать доступ компьютера?"
-          description={`Коннектор ${machine.name} отключится, активные процессы агентов будут остановлены. Для повторного подключения потребуется новый код.`}
+          title={t('Revoke computer access?')}
+          description={t('The {0} connector will disconnect and any running agent processes will stop. You\'ll need a new code to reconnect.', machine.name)}
           onClose={() => setRevoke(false)}
         >
           <div className="form-actions">
-            <button className="hub-button" onClick={() => setRevoke(false)}>
-              Отмена
-            </button>
+            <button className="hub-button" onClick={() => setRevoke(false)}>{t('Cancel')}</button>
             <button
               className="hub-button danger"
               disabled={busy}
@@ -1600,9 +1499,7 @@ export function MachinesPanel({
                   setBusy(false);
                 }
               }}
-            >
-              Отозвать доступ
-            </button>
+            >{t('Withdraw access')}</button>
           </div>
         </Modal>
       )}

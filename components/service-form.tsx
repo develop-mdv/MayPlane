@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { WorkspaceSelect } from './workspace-select';
 
 import { useEffect, useRef, useState, type SubmitEvent } from 'react';
@@ -17,7 +19,7 @@ import { ErrorText, Field, Modal, Submit } from './hub-ui';
 import { PathField } from './path-picker';
 
 export const serviceSourceNames: Record<ServiceSource['type'], string> = {
-  manual: 'Ручная карточка',
+  manual: 'Manual',
   docker: 'Docker',
   compose: 'Docker Compose',
   systemd: 'systemd',
@@ -69,6 +71,7 @@ export function ServiceForm({
   onClose: () => void;
   onSaved: (service: HubService) => void;
 }) {
+  const { t } = useLanguage();
   const [form, setForm] = useState<ServiceFields>(() => ({
     name: service?.name || '',
     description: service?.description || '',
@@ -139,17 +142,17 @@ export function ServiceForm({
           }));
           setWarning(draft.warning || '');
           if (optionsRef.current) optionsRef.current.open = true;
-          setFeedback('Черновик заполнен. Проверьте поля перед сохранением.');
+          setFeedback('Draft ready. Review the fields before saving.');
           setJobId('');
         } else if (draft.status === 'failed') {
-          setError(draft.error || 'Не удалось оформить сервис.');
+          setError(draft.error || 'Could not set up the service card.');
           setFeedback('');
           setJobId('');
         } else {
           setFeedback(
             draft.status === 'collecting'
-              ? 'Собираем сведения на машине…'
-              : 'Codex на хосте панели заполняет карточку…',
+              ? 'Gathering information from the machine…'
+              : 'Codex on the panel host fills out the card.',
           );
           timer = setTimeout(() => void poll(), 1100);
         }
@@ -221,7 +224,7 @@ export function ServiceForm({
     setBusy('starting');
     setError('');
     setWarning('');
-    setFeedback('Собираем сведения на машине…');
+    setFeedback(t('Gathering information from the machine…'));
     setDiscovery(null);
     try {
       const { id } = await api<{ id: string }>(
@@ -260,7 +263,7 @@ export function ServiceForm({
 
   return (
     <Modal
-      title={service ? 'Редактировать сервис' : 'Добавить сервис'}
+      title={service ? t('Edit the service') : t('Add service')}
       onClose={() => {
         if (!busy) onClose();
       }}
@@ -272,7 +275,7 @@ export function ServiceForm({
       >
         <fieldset className="service-form-fields" disabled={locked}>
           <div className="form-grid">
-            <Field label="Название">
+            <Field label={t('Name')}>
               <input
                 value={form.name}
                 required
@@ -280,7 +283,7 @@ export function ServiceForm({
                 onChange={(event) => field('name', event.target.value)}
               />
             </Field>
-            <Field label="Окружение">
+            <Field label={t('Environment')}>
               <input
                 value={form.environment}
                 maxLength={40}
@@ -290,9 +293,9 @@ export function ServiceForm({
             </Field>
           </div>
           <div className="form-grid">
-            <Field label="Машина">
+            <Field label={t('Machine')}>
               <WorkspaceSelect
-                aria-label="Машина"
+                aria-label={t('Machine')}
                 value={form.machineId}
                 disabled={service?.legacy}
                 required
@@ -310,30 +313,30 @@ export function ServiceForm({
                   });
                 }}
                 options={[
-                  { value: '', label: 'Выберите машину' },
+                  { value: '', label: t('Select a machine') },
                   ...machines.map((m) => ({ value: m.id, label: m.name })),
                 ]}
               />
             </Field>
-            <Field label="Проект">
+            <Field label={t('Project')}>
               <WorkspaceSelect
-                aria-label="Проект"
+                aria-label={t('Project')}
                 value={form.projectId || ''}
                 onValueChange={(choice) => field('projectId', choice || null)}
                 options={[
-                  { value: '', label: 'Без проекта' },
+                  { value: '', label: t('No project') },
                   ...projects.map((project) => ({
                     value: project.id,
-                    label: `${project.name} · ${machines.find((m) => m.id === project.machineId)?.name || 'рабочая папка'}`,
+                    label: `${project.name} · ${machines.find((m) => m.id === project.machineId)?.name || t('work-folder')}`,
                   })),
                 ]}
               />
             </Field>
           </div>
           <div className="service-source-fields">
-            <Field label="Источник состояния и логов">
+            <Field label={t('Status and log source')}>
               <WorkspaceSelect
-                aria-label="Источник состояния и логов"
+                aria-label={t('Status and log source')}
                 value={source.type}
                 onValueChange={(choice) => {
                   const source = blankSources[choice as ServiceSource['type']];
@@ -366,12 +369,10 @@ export function ServiceForm({
                 <LoaderCircle size={15} className="spin" />
               ) : (
                 <Search size={15} />
-              )}
-              Найти на сервере
-            </button>
+              )}{t('Discover on server')}</button>
           </div>
           {source.type === 'docker' && (
-            <Field label="Имя контейнера">
+            <Field label={t('Container name')}>
               <input
                 value={source.container}
                 required
@@ -384,7 +385,7 @@ export function ServiceForm({
           )}
           {source.type === 'compose' && (
             <div className="form-grid">
-              <Field label="Проект Compose">
+              <Field label={t('Compose project')}>
                 <input
                   value={source.stack}
                   required
@@ -394,7 +395,7 @@ export function ServiceForm({
                   }
                 />
               </Field>
-              <Field label="Сервис в Compose">
+              <Field label={t('Compose service')}>
                 <input
                   value={source.component}
                   required
@@ -410,7 +411,7 @@ export function ServiceForm({
             </div>
           )}
           {source.type === 'systemd' && (
-            <Field label="Имя службы systemd">
+            <Field label={t('systemd unit name')}>
               <input
                 value={source.unit}
                 placeholder="app.service"
@@ -430,7 +431,7 @@ export function ServiceForm({
                   <button
                     type="button"
                     className="icon-button"
-                    aria-label={'Убрать компонент ' + serviceSourceLabel(entry)}
+                    aria-label={(t('Remove the component') + ' ') + serviceSourceLabel(entry)}
                     onClick={() =>
                       field(
                         'additionalSources',
@@ -452,22 +453,21 @@ export function ServiceForm({
                 }
                 onClick={() => void discover('additional')}
               >
-                <Plus size={14} /> Добавить компонент
-              </button>
+                <Plus size={14} />{' ' + t('Add a component')}</button>
             </div>
           )}
           {discovery && (
             <section
               className="service-discovery"
-              aria-label="Найденные сервисы"
+              aria-label={t('Services found')}
             >
               {Object.entries(discovery.warnings).map(([kind, message]) => (
                 <p className="hub-note" key={kind}>
-                  {serviceSourceNames[kind as 'docker' | 'systemd']} · {message}
+                  {t(serviceSourceNames[kind as 'docker' | 'systemd'])} · {t(message)}
                 </p>
               ))}
               {!!discovery.candidates.length && (
-                <Field label="Поиск по найденным">
+                <Field label={t('Search discovered services')}>
                   <input
                     value={resultQuery}
                     onChange={(event) => setResultQuery(event.target.value)}
@@ -499,20 +499,20 @@ export function ServiceForm({
                     >
                       <strong>{serviceSourceLabel(candidate.source)}</strong>
                       <small>
-                        {serviceSourceNames[candidate.source.type]} ·{' '}
+                        {t(serviceSourceNames[candidate.source.type])} ·{' '}
                         {added
-                          ? 'В карточке'
+                          ? t('In this card')
                           : linked
-                            ? 'Уже добавлен'
+                            ? t('Already added')
                             : candidate.status === 'running'
-                              ? 'Запущен'
-                              : 'Найден'}
+                              ? t('Running')
+                              : t('Found')}
                       </small>
                     </button>
                   );
                 })}
                 {!visibleCandidates?.length && (
-                  <p className="hub-note">Подходящие сервисы не найдены.</p>
+                  <p className="hub-note">{t('No suitable services have been found.')}</p>
                 )}
               </div>
               {discovery.for === 'additional' && (
@@ -520,9 +520,7 @@ export function ServiceForm({
                   type="button"
                   className="text-button"
                   onClick={() => setDiscovery(null)}
-                >
-                  Готово
-                </button>
+                >{t('Ready')}</button>
               )}
             </section>
           )}
@@ -530,10 +528,10 @@ export function ServiceForm({
         <div className="service-draft">
           <div>
             <output className="hub-note">
-              {feedback ||
-                'Codex на хосте панели заполнит черновик по сведениям о сервисе.'}
+              {t(feedback) ||
+                t('Codex on the panel host will use the service details to draft the card.')}
             </output>
-            {warning && <p className="hub-note">{warning}</p>}
+            {warning && <p className="hub-note">{t(warning)}</p>}
           </div>
           {jobId ? (
             <button
@@ -541,11 +539,9 @@ export function ServiceForm({
               className="hub-button"
               onClick={() => {
                 setJobId('');
-                setFeedback('Оформление отменено.');
+                setFeedback(t('Service card setup canceled.'));
               }}
-            >
-              Отменить оформление
-            </button>
+            >{t('Cancel card setup')}</button>
           ) : (
             <button
               type="button"
@@ -557,16 +553,14 @@ export function ServiceForm({
                 <LoaderCircle size={15} className="spin" />
               ) : (
                 <Sparkles size={15} />
-              )}
-              Оформить сервис
-            </button>
+              )}{t('Draft service card')}</button>
           )}
         </div>
         <ErrorText error={busy === 'saving' ? '' : error} />
         <details className="session-options service-options" ref={optionsRef} open={!!service}>
-          <summary>Описание, ссылки и параметры запуска <ChevronDown size={16} /></summary>
+          <summary>{t('Description, links and launch parameters') + ' '}<ChevronDown size={16} /></summary>
           <fieldset className="service-form-fields" disabled={locked}>
-            <Field label="Описание">
+            <Field label={t('Description')}>
               <textarea
                 rows={2}
                 maxLength={500}
@@ -577,8 +571,8 @@ export function ServiceForm({
             <div className="form-grid">
               <PathField api={api} machineId={machine?.id} machineName={machine?.name} platform={machine?.platform}
                 startPath={projects.find((p) => p.id === form.projectId && p.machineId === form.machineId)?.path}
-                label="Каталог запуска" value={form.directory} onChange={(path) => field('directory', path)} disabled={locked} />
-              <Field label="Адрес приложения">
+                label={t('Launch directory')} value={form.directory} onChange={(path) => field('directory', path)} disabled={locked} />
+              <Field label={t('Application URL')}>
                 <input
                   type="url"
                   value={form.url}
@@ -588,7 +582,7 @@ export function ServiceForm({
                 />
               </Field>
             </div>
-            <Field label="Репозиторий">
+            <Field label={t('Repository')}>
               <input
                 type="url"
                 maxLength={1000}
@@ -598,8 +592,8 @@ export function ServiceForm({
               />
             </Field>
             <Field
-              label="Заметки"
-              hint="Например, где конфиг и что проверить после обновления."
+              label={t('Notes')}
+              hint={t('For example, where to configure and what to check after the update.')}
             >
               <textarea
                 rows={3}
@@ -610,8 +604,8 @@ export function ServiceForm({
             </Field>
             {automatic && (
               <Field
-                label="HTTP-проверка"
-                hint="Необязательно. Панель проверяет адрес на самой машине сервиса."
+                label={t('HTTP verification')}
+                hint={t('The panel checks the address on the service machine itself.')}
               >
                 <input
                   type="url"
@@ -630,17 +624,13 @@ export function ServiceForm({
             className="hub-button"
             onClick={onClose}
             disabled={!!busy}
-          >
-            Отмена
-          </button>
+          >{t('Cancel')}</button>
           <Submit
             busy={busy === 'saving'}
             disabled={
               locked || !machine || !sourceReady(source) || !form.name.trim()
             }
-          >
-            Сохранить сервис
-          </Submit>
+          >{t('Save service')}</Submit>
         </div>
       </form>
     </Modal>

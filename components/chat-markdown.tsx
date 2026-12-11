@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { memo, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -92,6 +94,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   root?: string;
   onOpenFile?: OpenFile;
 }) {
+  const { t } = useLanguage();
   const ranges = inlineMentionRanges(text, mentions);
   // Keep mention names out of Markdown parsing, including names with brackets or emphasis.
   let markerId = 0;
@@ -146,7 +149,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     img: ({ src, alt, title }) =>
       link(
         typeof src === 'string' ? src : undefined,
-        restore(alt || 'Изображение'),
+        restore(alt || t('Image')),
         title,
       ),
     span: ({ node, children }) => {
@@ -185,7 +188,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     },
     table: ({ node: _node, ...props }) => (
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Allow keyboard scrolling on narrow screens.
-      <section className="chat-table" aria-label="Таблица" tabIndex={0}>
+      <section className="chat-table" aria-label={t('Table')} tabIndex={0}>
         <table {...props} />
       </section>
     ),

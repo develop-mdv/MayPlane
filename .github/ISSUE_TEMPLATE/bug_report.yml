@@ -1,0 +1,21 @@
+name: Bug report
+description: Report a problem with MayPlane
+body:
+  - type: input
+    id: version
+    attributes:
+      label: MayPlane version or commit
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, install method, and relevant agent or browser versions.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Include steps to reproduce and what you expected to happen. Remove real server addresses, credentials, and tokens from any logs or screenshots.
+    validations:
+      required: true

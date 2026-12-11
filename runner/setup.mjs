@@ -16,11 +16,11 @@ for (let i = 0; i < args.length; i++) {
     continue;
   }
   if (['--reset', '--password-stdin', '--require-existing-owner'].includes(args[i])) continue;
-  throw new Error('Параметры: --username LOGIN, --password-stdin, --reset, --require-existing-owner');
+  throw new Error('Options: --username LOGIN, --password-stdin, --reset, --require-existing-owner');
 }
 const envPath = process.env.MAYPLANE_ENV_FILE || '.env.runner';
 if (!existsSync(envPath)) {
-  if (requireExistingOwner) throw new Error('Для обновления нужна существующая конфигурация MayPlane.');
+  if (requireExistingOwner) throw new Error('Updating requires an existing MayPlane configuration.');
   const directory = process.env.MAYPLANE_DATA_DIR || '.runner-data';
   const priorDatabase =
     existsSync(directory) &&
@@ -29,14 +29,14 @@ if (!existsSync(envPath)) {
     );
   if (priorDatabase && !process.env.MAYPLANE_ENCRYPTION_KEY)
     throw new Error(
-      'Найдена существующая база без конфигурации ключа. Восстановите прежний MAYPLANE_ENCRYPTION_KEY; новый ключ не создан.',
+      'An existing database was found without its encryption key. Restore the original MAYPLANE_ENCRYPTION_KEY to continue.',
     );
   const key =
     process.env.MAYPLANE_ENCRYPTION_KEY || randomBytes(32).toString('hex');
   if (!/^[a-f0-9]{64}$/i.test(key))
-    throw new Error('Некорректный MAYPLANE_ENCRYPTION_KEY');
+    throw new Error('Invalid MAYPLANE_ENCRYPTION_KEY');
   if (priorDatabase) openStore(directory, Buffer.from(key, 'hex')).close();
-  if (/[\r\n]/.test(directory)) throw new Error('Некорректный каталог данных');
+  if (/[\r\n]/.test(directory)) throw new Error('Invalid data directory');
   writeFileSync(
     envPath,
     `MAYPLANE_ENCRYPTION_KEY=${key}\nMAYPLANE_DATA_DIR=${directory.replaceAll('\\', '/')}\nHOST=127.0.0.1\nPORT=8788\nMAYPLANE_WEB_PORT=8789\nALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000\nMAYPLANE_PUBLIC_URL=\nMAYPLANE_ACCESS_MODE=local\n`,
@@ -55,14 +55,14 @@ try {
     ? store.db.prepare('SELECT username FROM owner_credentials WHERE id=1').get()
     : undefined;
   if (requireExistingOwner && (!existingOwner || args.includes('--reset')))
-    throw new Error('Для обновления нужна существующая учётная запись MayPlane. Восстановите доступ с консоли VPS.');
+    throw new Error('Updating requires an existing MayPlane owner account. Recover access from the VPS console.');
   let password;
   if (args.includes('--password-stdin')) {
     const chunks = [];
     let length = 0;
     for await (const chunk of process.stdin) {
       length += chunk.length;
-      if (length > 1026) throw new Error('Пароль слишком длинный');
+      if (length > 1026) throw new Error('Password is too long');
       chunks.push(chunk);
     }
     password = Buffer.concat(chunks)
@@ -83,11 +83,11 @@ try {
       });
   if (credentials)
     console.log(
-      `\nMayPlane — данные для входа (показываются один раз)\nЛогин: ${credentials.username}\nПароль: ${credentials.password}\nАдрес: ${config.publicUrl || `http://127.0.0.1:${config.port}`}\nСохраните пароль в менеджере паролей. Изменить его можно в настройках.\n`,
+      `\nMayPlane — initial login details (shown once)\nUsername: ${credentials.username}\nPassword: ${credentials.password}\nURL: ${config.publicUrl || `http://127.0.0.1:${config.port}`}\nSave this password in a password manager. You can change it in Settings.\n`,
     );
   else
     console.log(
-      'Учётная запись и ключ существующей базы сохранены. Для восстановления входа: npm run auth:reset',
+      'The existing account and database key were preserved. To reset access, run npm run auth:reset.',
     );
 } finally {
   store.close();

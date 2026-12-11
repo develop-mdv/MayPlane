@@ -40,8 +40,8 @@ test('hosted connector addresses require TLS and never accept credentials or amb
 });
 test('automatic address follows configured public URL, separate API or browser origin including IP and ports', () => {
   assert.equal(
-    automaticConnectorEndpoint({ pageOrigin: 'https://83.217.221.18:8443' }),
-    'wss://83.217.221.18:8443/api/connector',
+    automaticConnectorEndpoint({ pageOrigin: 'https://192.0.2.24:8443' }),
+    'wss://192.0.2.24:8443/api/connector',
   );
   assert.equal(
     automaticConnectorEndpoint({ pageOrigin: 'https://panel.example.com' }),
@@ -72,7 +72,7 @@ test('automatic address follows configured public URL, separate API or browser o
   );
   assert.throws(
     () =>
-      automaticConnectorEndpoint({ pageOrigin: 'http://83.217.221.18:8788' }),
+      automaticConnectorEndpoint({ pageOrigin: 'http://192.0.2.24:8788' }),
     /HTTPS/,
   );
 });

@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { useState } from 'react';
 import {
   Archive,
@@ -46,47 +48,38 @@ export function ChatActions({
   onInfo?: () => void;
   onChanges?: () => void;
 }) {
+  const { t } = useLanguage();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         className="icon-button chat-actions-trigger"
-        aria-label={`Действия с чатом: ${session.title}`}
+        aria-label={t('Actions for chat {0}', session.title)}
       >
         <MoreHorizontal size={15} />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="workspace-menu" align="end">
         {onChanges && (
           <DropdownMenuItem onClick={onChanges}>
-            <FileDiff />
-            Изменения в чате
-          </DropdownMenuItem>
+            <FileDiff />{t('Chat changes')}</DropdownMenuItem>
         )}
         {onInfo && (
           <DropdownMenuItem onClick={onInfo}>
-            <Info />
-            Контекст чата
-          </DropdownMenuItem>
+            <Info />{t('Chat context')}</DropdownMenuItem>
         )}
         <DropdownMenuItem onClick={onRename} disabled={activeSession(session)}>
-          <Pencil />
-          Переименовать
-        </DropdownMenuItem>
+          <Pencil />{t('Rename')}</DropdownMenuItem>
         <DropdownMenuItem onClick={onMove} disabled={activeSession(session)}>
-          <FolderInput />
-          Переместить в проект
-        </DropdownMenuItem>
+          <FolderInput />{t('Move the project')}</DropdownMenuItem>
         <DropdownMenuItem onClick={onArchive} disabled={activeSession(session)}>
           <Archive />
-          {session.archived ? 'Восстановить чат' : 'Архивировать чат'}
+          {session.archived ? t('Restore chat') : t('Archive chat')}
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={onDelete}
           variant="destructive"
           disabled={activeSession(session)}
         >
-          <Trash2 />
-          Удалить чат
-        </DropdownMenuItem>
+          <Trash2 />{t('Delete the chat')}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -101,23 +94,20 @@ export function ProjectActions({
   onRename: () => void;
   onRemove: () => void;
 }) {
+  const { t } = useLanguage();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         className="icon-button"
-        aria-label={`Действия с проектом ${project.name}`}
+        aria-label={t('Actions for project {0}', project.name)}
       >
         <MoreHorizontal size={14} />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="workspace-menu" align="end">
         <DropdownMenuItem onClick={onRename}>
-          <Pencil />
-          Переименовать проект
-        </DropdownMenuItem>
+          <Pencil />{t('Rename the project')}</DropdownMenuItem>
         <DropdownMenuItem variant="destructive" onClick={onRemove}>
-          <Trash2 />
-          Удалить проект
-        </DropdownMenuItem>
+          <Trash2 />{t('Delete the project')}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -164,6 +154,7 @@ export function ProjectNavigation({
   onRemoveProject: (p: HubProject) => void;
   onDeleteChat: (s: AgentSession) => void;
 }) {
+  const { t } = useLanguage();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const selectedProject = sessions.find(
     (s) => s.id === selectedSession,
@@ -205,15 +196,15 @@ export function ProjectNavigation({
           </span>
           <span id={`chat-label-${s.id}`}>
             <strong className={unread.has(s.id) ? 'has-unread-reply' : undefined}>
-              {unread.has(s.id) && <span className="sr-only">Непрочитанный ответ. </span>}
-              {s.title || 'Чат без названия'}
+              {unread.has(s.id) && <span className="sr-only">{t('Unread answer.') + ' '}</span>}
+              {s.title || t('Untitled chat')}
             </strong>
             <small>
               {providerNames[s.provider]} ·{' '}
-              {machines.find((m) => m.id === s.machineId)?.name || 'Машина'}
+              {machines.find((m) => m.id === s.machineId)?.name || t('Machine')}
               {s.status === 'approval' && (
                 <span className="sr-only">
-                  {s.pendingRequest?.kind === 'approval' ? '. Нужно подтверждение' : '. Агент ждёт ответа'}
+                  {s.pendingRequest?.kind === 'approval' ? t('I need confirmation') : t('The agent\'s waiting for an answer')}
                 </span>
               )}
             </small>
@@ -232,12 +223,12 @@ export function ProjectNavigation({
   return (
     <div className="project-tree">
       <div className="sidebar-section-heading">
-        <span>{archive ? 'АРХИВ ЧАТОВ' : 'ПРОЕКТЫ И ЧАТЫ'}</span>
+        <span>{archive ? t('CHAT ARCHIVE') : t('PROJECTS AND CHATS')}</span>
         <div>
           <button
             className={`icon-button ${archive ? 'is-active' : ''}`}
             aria-label={
-              archive ? 'Показать активные чаты' : 'Показать архив чатов'
+              archive ? t('Show active chats') : t('Show the chat archive')
             }
             onClick={onToggleArchive}
           >
@@ -245,7 +236,7 @@ export function ProjectNavigation({
           </button>
           <button
             className="icon-button"
-            aria-label="Добавить проект"
+            aria-label={t('Add project')}
             disabled={disabled}
             onClick={onNewProject}
           >
@@ -260,7 +251,7 @@ export function ProjectNavigation({
           >
             <button
               className="tree-collapse"
-              aria-label={`${collapsed.has(p.id) ? 'Развернуть' : 'Свернуть'} проект ${p.name}`}
+              aria-label={t('{0} project {1}', collapsed.has(p.id) ? t('Deploy') : t('Swerve'), p.name)}
               aria-expanded={!collapsed.has(p.id)}
               onClick={() => toggle(p.id)}
             >
@@ -280,7 +271,7 @@ export function ProjectNavigation({
             </button>
             <button
               className="icon-button"
-              aria-label={`Новый чат в проекте ${p.name}`}
+              aria-label={t('New chat in {0}', p.name)}
               disabled={disabled || archive}
               onClick={() => onNewChat(p.id)}
             >
@@ -298,7 +289,7 @@ export function ProjectNavigation({
                 rows(chats(p.id))
               ) : (
                 <p className="tree-empty">
-                  {archive ? 'Нет архивных чатов' : 'Пока нет чатов'}
+                  {archive ? t('No archive chats') : t('No chats yet')}
                 </p>
               )}
             </div>
@@ -306,11 +297,7 @@ export function ProjectNavigation({
         </section>
       ))}
       {!projects.length && (
-        <p className="sidebar-empty">
-          Добавьте рабочую папку,
-          <br />
-          чтобы собрать её чаты вместе.
-        </p>
+        <p className="sidebar-empty">{t('Add a work folder,')}<br />{t('to put her chats together.')}</p>
       )}
       <section className="tree-project loose-chats">
         <div
@@ -318,7 +305,7 @@ export function ProjectNavigation({
         >
           <button
             className="tree-collapse"
-            aria-label="Свернуть или развернуть чаты без проекта"
+            aria-label={t('Turn off or deploy chats without a project')}
             aria-expanded={!collapsed.has('loose')}
             onClick={() => toggle('loose')}
           >
@@ -333,12 +320,12 @@ export function ProjectNavigation({
             onClick={() => onSelectProject(null)}
           >
             <MessageSquare size={15} />
-            <span>Без проекта</span>
+            <span>{t('No project')}</span>
           </button>
           <button
             className="icon-button"
             disabled={disabled || archive}
-            aria-label="Новый чат без проекта"
+            aria-label={t('New chat without a project')}
             onClick={() => onNewChat(null)}
           >
             <Plus size={14} />
@@ -350,7 +337,7 @@ export function ProjectNavigation({
               rows(chats(null))
             ) : (
               <p className="tree-empty">
-                {archive ? 'Архив пуст' : 'Можно начать с обычного чата'}
+                {archive ? t('Archive is empty') : t('Start a chat outside a project')}
               </p>
             )}
           </div>

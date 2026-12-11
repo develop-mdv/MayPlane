@@ -53,3 +53,6 @@ __pycache__/
 # Outbound computer connector credentials
 .mayplane-connector/
 connection.json
+
+# Local Windows PowerShell cache
+/Microsoft/Windows/PowerShell/ModuleAnalysisCache

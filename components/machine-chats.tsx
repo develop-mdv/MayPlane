@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { WorkspaceSelect } from './workspace-select';
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -42,6 +44,7 @@ type MachineChatsProps = {
 };
 
 export function MachineChats(props: MachineChatsProps) {
+  const { t } = useLanguage();
   const { machines, source, disabled, onConnect } = props;
   const machine =
     machines.find((item) => item.id === source.machineId) ||
@@ -54,15 +57,14 @@ export function MachineChats(props: MachineChatsProps) {
   if (!machine)
     return (
       <div className="machine-chat-empty">
-        <p>Подключите машину, чтобы открыть сохранённые на ней чаты.</p>
+        <p>{t('Connect the machine to open the chats stored on it.')}</p>
         <button
           type="button"
           className="hub-button"
           disabled={disabled}
           onClick={onConnect}
         >
-          <Monitor size={15} /> Подключить машину
-        </button>
+          <Monitor size={15} />{' ' + t('Connect a machine')}</button>
       </div>
     );
 
@@ -84,6 +86,7 @@ function MachineChatList({
   onSourceChange,
   onOpened,
 }: MachineChatsProps & { machine: Server }) {
+  const { t, locale } = useLanguage();
   const [page, setPage] = useState<Page | null>(null);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -167,13 +170,13 @@ function MachineChatList({
     `${row.title} ${row.cwd}`.toLowerCase().includes(filter),
   );
   return (
-    <section className="machine-chats" aria-label="Чаты на машине">
+    <section className="machine-chats" aria-label={t('Machine chats')}>
       <div className="machine-chats-toolbar">
         <label htmlFor={machineInputId} className="machine-chat-field">
-          <span>Машина</span>
+          <span>{t('Machine')}</span>
           <WorkspaceSelect
             id={machineInputId}
-            aria-label="Машина"
+            aria-label={t('Machine')}
             value={machineId}
             onValueChange={(choice) =>
               onSourceChange({ machineId: choice, provider })
@@ -181,15 +184,15 @@ function MachineChatList({
             options={machines.map((item) => ({
               value: item.id,
               label:
-                item.name + (item.status === 'offline' ? ' · Не в сети' : ''),
+                item.name + (item.status === 'offline' ? (' ' + t('· Offline')) : ''),
             }))}
           />
         </label>
         <label htmlFor={agentInputId} className="machine-chat-field">
-          <span>Агент</span>
+          <span>{t('Agent')}</span>
           <WorkspaceSelect
             id={agentInputId}
-            aria-label="Агент"
+            aria-label={t('Agent')}
             value={provider}
             onValueChange={(choice) =>
               onSourceChange({
@@ -208,8 +211,8 @@ function MachineChatList({
             <Search size={15} aria-hidden="true" />
             <input
               type="search"
-              aria-label="Поиск в загруженных чатах"
-              placeholder="Поиск по названию или папке"
+              aria-label={t('Search in downloaded chat rooms')}
+              placeholder={t('Search by name or folder')}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -219,8 +222,8 @@ function MachineChatList({
           type="button"
           className="hub-button machine-chat-refresh"
           disabled={!canLoad || busy}
-          aria-label="Обновить список чатов на машине"
-          title="Обновить список"
+          aria-label={t('Refresh chats on this machine')}
+          title={t('Update the list')}
           onClick={() => void load()}
         >
           <RefreshCw size={15} className={canLoad && loading ? 'spin' : ''} />
@@ -229,21 +232,20 @@ function MachineChatList({
       {!canLoad && (
         <output className="machine-chat-status">
           {disabled
-            ? 'Подключитесь к панели, чтобы загрузить чаты.'
-            : 'Машина не в сети. Список обновится после подключения.'}
+            ? t('Connect to the panel to download the chats.')
+            : t('The machine is offline. The list will refresh when it reconnects.')}
         </output>
       )}
       <ErrorText error={canLoad ? error : ''} />
       {canLoad && !page && !error && (
         <output className="machine-chat-status">
-          <LoaderCircle size={15} className="spin" /> Загружаем чаты…
-        </output>
+          <LoaderCircle size={15} className="spin" />{' ' + t('Loading chats…')}</output>
       )}
       {canLoad && page && !loading && !error && !rows.length && (
         <output className="machine-chat-status">
           {filter
-            ? 'Среди загруженных чатов совпадений нет.'
-            : 'Сохранённых чатов у этого агента нет.'}
+            ? t('There are no matches among the uploaded chat rooms.')
+            : t('This agent doesn\'t have any saved chats.')}
         </output>
       )}
       {!!rows.length && (
@@ -264,15 +266,15 @@ function MachineChatList({
                   <strong title={row.title}>{row.title}</strong>
                   <small>
                     <code title={row.cwd}>{row.cwd}</code>
-                    {row.active && <span>Выполняется</span>}
-                    {row.importedSessionId && <span>В панели</span>}
+                    {row.active && <span>{t('Implemented')}</span>}
+                    {row.importedSessionId && <span>{t('In the panel')}</span>}
                   </small>
                 </span>
                 <time
                   dateTime={row.updatedAt}
-                  title={new Date(row.updatedAt).toLocaleString('ru-RU')}
+                  title={new Date(row.updatedAt).toLocaleString(locale)}
                 >
-                  {new Date(row.updatedAt).toLocaleDateString('ru-RU', {
+                  {new Date(row.updatedAt).toLocaleDateString(locale, {
                     day: 'numeric',
                     month: 'short',
                   })}
@@ -293,9 +295,7 @@ function MachineChatList({
           className="text-button machine-chat-more"
           disabled={!canLoad || busy}
           onClick={() => void load(page.nextCursor)}
-        >
-          Показать ещё
-        </button>
+        >{t('Show more')}</button>
       )}
     </section>
   );

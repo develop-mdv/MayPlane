@@ -708,3 +708,30 @@ button.workspace-select-trigger[data-popup-open] > svg {
     min-width: 44px;
   }
 }
+
+.language-settings {
+  padding: 18px 20px;
+}
+
+.language-select {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  color: var(--muted-foreground);
+  font-size: var(--type-control);
+}
+
+.language-select select {
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+}
+
+.owner-auth-card > .language-select {
+  margin-top: 20px;
+}

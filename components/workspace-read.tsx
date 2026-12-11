@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { useEffect, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import type { WorkspaceApi } from '@/lib/workspace-files';
@@ -52,11 +54,11 @@ export function ReadStatus({
   loading?: boolean;
   error?: string;
 }) {
+  const { t } = useLanguage();
   return error ? (
     <ErrorText error={error} />
   ) : loading ? (
     <output className="files-note files-loading">
-      <LoaderCircle size={15} className="spin" /> Загрузка…
-    </output>
+      <LoaderCircle size={15} className="spin" />{' ' + t('Loading…')}</output>
   ) : null;
 }

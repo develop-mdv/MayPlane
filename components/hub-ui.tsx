@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { Copy, Check, X, LoaderCircle } from 'lucide-react';
 import {
@@ -45,13 +47,15 @@ export function Modal({
 }
 export function CopyButton({
   value,
-  label = 'Скопировать',
+  label: customLabel,
   showLabel = false,
 }: {
   value: string;
   label?: string;
   showLabel?: boolean;
 }) {
+  const { t } = useLanguage();
+  const label = customLabel ?? t('Copy');
   const [copied, setCopied] = useState(false),
     [error, setError] = useState('');
   useEffect(() => {
@@ -64,20 +68,20 @@ export function CopyButton({
       <button
         type="button"
         className={showLabel ? 'hub-button primary' : 'icon-button'}
-        aria-label={copied ? 'Скопировано' : label}
-        title={copied ? 'Скопировано' : label}
+        aria-label={copied ? t('Copied') : label}
+        title={copied ? t('Copied') : label}
         onClick={async () => {
           try {
             await navigator.clipboard.writeText(value);
             setCopied(true);
             setError('');
           } catch {
-            setError('Не удалось скопировать. Выделите значение вручную.');
+            setError(t('I couldn\'t copy it. Identify it manually.'));
           }
         }}
       >
         {copied ? <Check size={15} /> : <Copy size={15} />}
-        {showLabel && (copied ? 'Скопировано' : label)}
+        {showLabel && (copied ? t('Copied') : label)}
       </button>
       {error && (
         <span role="alert" className="inline-error">
@@ -105,9 +109,10 @@ export function Field({
   );
 }
 export function ErrorText({ error }: { error: string }) {
+  const { t } = useLanguage();
   return error ? (
     <p className="hub-error" role="alert">
-      {error}
+      {t(error)}
     </p>
   ) : null;
 }
@@ -134,6 +139,7 @@ export function Toast({
   message: string;
   onClose: () => void;
 }) {
+  const { t } = useLanguage();
   useEffect(() => {
     if (!message) return;
     const timer = setTimeout(onClose, 6000);
@@ -146,7 +152,7 @@ export function Toast({
       <button
         className="icon-button"
         onClick={onClose}
-        aria-label="Закрыть уведомление"
+        aria-label={t('Close the notice')}
       >
         <X size={15} />
       </button>

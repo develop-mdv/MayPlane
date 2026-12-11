@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   serviceStatusLabels,
@@ -87,6 +89,7 @@ export function ServiceDesign({
   subject: ServiceDesignSubject;
   values?: Record<string, number>;
 }) {
+  const { t, locale } = useLanguage();
   const { html = '', css = '' } = configuration.design || {};
   const bindings = designBindings(subject, configuration, values);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -123,9 +126,9 @@ export function ServiceDesign({
     <iframe
       ref={frame}
       className="service-design-frame"
-      src="/service-card-design"
+      src={`/service-card-design?lang=${locale}`}
       title={
-        subject.name ? `Оформление · ${subject.name}` : 'Оформление сервиса'
+        subject.name ? t('Design · {0}', subject.name) : t('Service card design')
       }
       sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
       referrerPolicy="no-referrer"

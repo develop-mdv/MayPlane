@@ -46,7 +46,7 @@ test('setup cannot replace a missing database key or initialize owner credential
     timeout: 10000,
   });
   assert.notEqual(absent.status, 0);
-  assert.match(absent.stderr, /новый ключ не создан/);
+  assert.match(absent.stderr, /Restore the original MAYPLANE_ENCRYPTION_KEY/);
   assert.equal(existsSync(envFile), false);
   const wrong = spawnSync(process.execPath, args, {
     env: { ...env, MAYPLANE_ENCRYPTION_KEY: randomBytes(32).toString('hex') },
@@ -91,14 +91,14 @@ test('CI setup refuses to initialize owner credentials and never prints a passwo
 
   const missing = setup('--require-existing-owner');
   assert.notEqual(missing.status, 0);
-  assert.match(missing.stderr, /существующая учётная запись/);
+  assert.match(missing.stderr, /existing MayPlane owner account/);
   assert.equal(missing.stdout, '');
   const initialized = setup();
   assert.equal(initialized.status, 0, initialized.stderr);
-  assert.match(initialized.stdout, /Пароль:/);
+  assert.match(initialized.stdout, /Password:/);
   const existing = setup('--require-existing-owner');
   assert.equal(existing.status, 0, existing.stderr);
-  assert.doesNotMatch(existing.stdout, /Пароль:/);
+  assert.doesNotMatch(existing.stdout, /Password:/);
 });
 const install = (...args) =>
   execFileSync(bash, ['scripts/install.sh', ...args], {
@@ -112,8 +112,8 @@ test(
     execFileSync(bash, ['-n', 'scripts/install.sh']);
     for (const [mode, address, url, tls] of [
       ['local', '', 'http://127.0.0.1:8788', false],
-      ['ip', '83.217.221.18', 'https://83.217.221.18', true],
-      ['ip', '2a03:6f00:a::160c', 'https://[2a03:6f00:a::160c]', true],
+      ['ip', '192.0.2.24', 'https://192.0.2.24', true],
+      ['ip', '2001:db8::24', 'https://[2001:db8::24]', true],
       ['domain', 'panel.example.com', 'https://panel.example.com', true],
     ]) {
       const plan = JSON.parse(
@@ -133,10 +133,10 @@ test(
       '--mode',
       'ip',
       '--address',
-      '83.217.221.18',
+      '192.0.2.24',
       '--print-caddy',
     );
-    assert.match(ip, /default_sni 83\.217\.221\.18/);
+    assert.match(ip, /default_sni 192\.0\.2\.24/);
     assert.match(ip, /issuer acme/);
     assert.match(ip, /profile shortlived/);
     assert.match(ip, /https:\/\/acme-v02\.api\.letsencrypt\.org\/directory/);
@@ -196,10 +196,10 @@ test('installer uses the detected public IP when no address is supplied', {
   const env = { ...process.env, PATH: directory + delimiter + process.env.PATH };
   const plan = JSON.parse(execFileSync(bash, args, { env, encoding: 'utf8' }));
   assert.equal(plan.url, 'https://[2606:4700::1111]');
-  const override = JSON.parse(execFileSync(bash, [...args, '--address', '83.217.221.18'], {
+  const override = JSON.parse(execFileSync(bash, [...args, '--address', '192.0.2.24'], {
     env, encoding: 'utf8',
   }));
-  assert.equal(override.url, 'https://83.217.221.18');
+  assert.equal(override.url, 'https://192.0.2.24');
 });
 
 test('installer SSH registration pins the host key and preserves the existing record', async (t) => {
@@ -325,12 +325,12 @@ test('TLS status validates the requested hostname even when connecting to the lo
     }),
     undefined,
   );
-  const ip = probe({ url: 'https://83.217.221.18' });
+  const ip = probe({ url: 'https://192.0.2.24' });
   await ip.promise;
   assert.equal(ip.options.servername, undefined);
   assert.equal(
     ip.options.checkServerIdentity('127.0.0.1', {
-      subjectaltname: 'IP Address:83.217.221.18',
+      subjectaltname: 'IP Address:192.0.2.24',
     }),
     undefined,
   );

@@ -93,6 +93,7 @@ export function createNotificationPush(
           owner,
           previews: body.previews !== false,
           sound: body.sound !== false,
+          language: body.language === 'ru' ? 'ru' : 'en',
         };
         save(state);
         return send({ ok: true });
@@ -119,13 +120,14 @@ export function createNotificationPush(
       const topic = endpointId(`${notice.kind}:${notice.id}`).slice(0, 32);
       await Promise.all(
         Object.values(subscriptions).map(
-          async ({ subscription, owner, previews, sound }) => {
+          async ({ subscription, owner, previews, sound, language }) => {
             const payload = {
               id: notice.id,
               version: notice.version,
               kind: notice.kind,
               provider: notice.provider,
               sound,
+              language,
             };
             if (previews)
               Object.assign(payload, {

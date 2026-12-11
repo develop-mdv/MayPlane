@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import type { Hub } from '@/lib/hub';
+import { useLanguage } from '@/components/language';
 
 const route = '/hub/notifications/push';
 let registration: Promise<ServiceWorkerRegistration> | undefined;
@@ -79,6 +80,7 @@ export function useBrowserPush(
   previews: boolean,
   sound: boolean,
 ) {
+  const { locale } = useLanguage();
   const [registered, setRegistered] = useState<{
     api: Hub['api'];
     ok: boolean;
@@ -101,6 +103,7 @@ export function useBrowserPush(
           subscription: current.toJSON(),
           previews,
           sound,
+          language: locale,
         });
         if (alive) setRegistered({ api, ok: true });
       } catch {
@@ -110,7 +113,7 @@ export function useBrowserPush(
     return () => {
       alive = false;
     };
-  }, [api, supported, enabled, previews, sound, attempt]);
+  }, [api, supported, enabled, previews, sound, attempt, locale]);
   return {
     pushReady: enabled && registered?.api === api && registered.ok,
     pushFailed: enabled && registered?.api === api && !registered.ok,

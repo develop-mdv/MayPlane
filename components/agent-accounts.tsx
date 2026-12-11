@@ -1,4 +1,7 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
+import type { Translate } from '@/lib/i18n/translate.mjs';
 import { WorkspaceSelect, type WorkspaceOption } from './workspace-select';
 import { useEffect, useId, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
@@ -61,13 +64,14 @@ type AuthMethod = {
 };
 type AuthProvider = { id: string; name: string; methods: AuthMethod[] };
 const labels = {
-  connected: 'Подключён',
-  pending: 'Ожидает входа',
-  disconnected: 'Не подключён',
-  error: 'Нужен повторный вход',
+  connected: 'Connected',
+  pending: 'Waiting for sign-in',
+  disconnected: 'Disconnected',
+  error: 'Sign-in required',
 };
 
 function accountChoices(
+  t: Translate,
   accounts: AgentAccount[],
   provider: AgentProvider,
   value: string,
@@ -76,13 +80,13 @@ function accountChoices(
 ): WorkspaceOption[] {
   const local =
     provider === 'claude'
-      ? 'Подписка / профиль Claude на машине'
-      : 'Аккаунт машины';
+      ? t('Subscription / machine profile')
+      : t('Machine account');
   const choices: WorkspaceOption[] = [];
   if (defaultName !== undefined)
     choices.push({
       value: '__default',
-      label: `По умолчанию сервера · ${defaultName || local}`,
+      label: t('Machine default · {0}', defaultName || local),
     });
   if (allowNative) choices.push({ value: '', label: local });
   for (const account of accounts) {
@@ -97,14 +101,14 @@ function accountChoices(
       disabled: account.status !== 'connected',
       description: [
         account.email,
-        account.status !== 'connected' && labels[account.status],
+        account.status !== 'connected' && t(labels[account.status]),
       ]
         .filter(Boolean)
         .join(' · '),
     });
   }
   if (value && !choices.some((choice) => choice.value === value)) {
-    choices.push({ value, label: 'Аккаунт недоступен', disabled: true });
+    choices.push({ value, label: t('Account unavailable'), disabled: true });
   }
   return choices;
 }
@@ -126,18 +130,20 @@ export function AccountSelect({
   defaultName?: string;
   allowNative?: boolean;
 }) {
+  const { t } = useLanguage();
   const accounts = hub.data.accounts || [];
   const accountInputId = useId();
   return (
     <label htmlFor={accountInputId} className="hub-field account-select">
-      <span>Аккаунт</span>
+      <span>{t('Account')}</span>
       <WorkspaceSelect
         id={accountInputId}
-        aria-label="Аккаунт агента"
+        aria-label={t('Agent account')}
         value={value}
         disabled={disabled}
         onValueChange={onChange}
         options={accountChoices(
+          t,
           accounts,
           provider,
           value,
@@ -164,6 +170,7 @@ function AccountForm({
   onClose: () => void;
   onStarted: (a: AccountLogin) => void;
 }) {
+  const { t } = useLanguage();
   const [provider, setProvider] = useState<AgentProvider>(
       account?.provider || initialProvider || 'codex',
     ),
@@ -243,11 +250,11 @@ function AccountForm({
       ));
   return (
     <Modal
-      title={account ? 'Повторный вход' : 'Добавить аккаунт'}
+      title={account ? t('Re-entry') : t('Add an account')}
       description={
         provider === 'claude'
-          ? 'Подключите свою подписку на машине или сохраните API-аккаунт.'
-          : 'Подключите личный или рабочий аккаунт один раз и выбирайте его для машин и чатов.'
+          ? t('Connect your subscription to the machine or save an API account.')
+          : t('Connect a personal or work account once and choose it for your machines and chats.')
       }
       onClose={() => {
         if (!busy) onClose();
@@ -283,10 +290,10 @@ function AccountForm({
         }}
       >
         {!account && !subscription && (
-          <Field label="Название аккаунта">
+          <Field label={t('Account name')}>
             <input
-              aria-label="Название аккаунта"
-              placeholder="Личный / Рабочий"
+              aria-label={t('Account name')}
+              placeholder={t('Personal/Working')}
               required
               maxLength={80}
               value={name}
@@ -294,9 +301,9 @@ function AccountForm({
             />
           </Field>
         )}
-        <Field label="Агент">
+        <Field label={t('Agent')}>
           <WorkspaceSelect
-            aria-label="Агент аккаунта"
+            aria-label={t('Account agent')}
             disabled={!!account || busy}
             value={provider}
             onValueChange={(choice) => {
@@ -314,20 +321,15 @@ function AccountForm({
         </Field>
         {loading ? (
           <p className="hub-note">
-            <LoaderCircle size={15} className="spin" /> Загружаем способы
-            авторизации из агента…
-          </p>
+            <LoaderCircle size={15} className="spin" />{' ' + t('Download the authorization methods from the agent.')}</p>
         ) : (
           <>
             {provider === 'claude' && (
-              <p className="hub-note">
-                Войдите со своей подпиской Claude или добавьте Anthropic
-                API-ключ. Для подписки отдельный API-баланс не нужен.
-              </p>
+              <p className="hub-note">{t('Sign in with your Claude subscription or add an Anthropic API key. You don\'t need a separate API balance to subscribe.')}</p>
             )}
             {provider === 'opencode' && (
               <div className="hub-field">
-                <label htmlFor={vendorInputId}>Провайдер</label>
+                <label htmlFor={vendorInputId}>{t('Provider')}</label>
                 <Combobox.Root
                   items={list}
                   value={selected || null}
@@ -355,14 +357,14 @@ function AccountForm({
                   <div className="workspace-provider-input">
                     <Combobox.Input
                       id={vendorInputId}
-                      placeholder="Найти провайдера…"
+                      placeholder={t('Find a provider…')}
                     />
-                    <Combobox.Trigger aria-label="Показать провайдеров">
+                    <Combobox.Trigger aria-label={t('Show the providers')}>
                       <ChevronDown size={15} />
                     </Combobox.Trigger>
                   </div>
                   <ComboboxContent className="workspace-select-popup">
-                    <ComboboxEmpty>Провайдеры не найдены</ComboboxEmpty>
+                    <ComboboxEmpty>{t('Providers not found')}</ComboboxEmpty>
                     <ComboboxList>
                       {(item: AuthProvider) => (
                         <ComboboxItem key={item.id} value={item}>
@@ -374,9 +376,9 @@ function AccountForm({
                 </Combobox.Root>
               </div>
             )}
-            <Field label="Способ подключения">
+            <Field label={t('Connection method')}>
               <WorkspaceSelect
-                aria-label="Способ подключения"
+                aria-label={t('Connection method')}
                 required
                 disabled={busy || !selected}
                 value={method}
@@ -384,7 +386,7 @@ function AccountForm({
                   selectMethod(selected?.methods.find((m) => m.id === choice))
                 }
                 options={[
-                  { value: '', label: 'Выберите способ', disabled: true },
+                  { value: '', label: t('Choose a method'), disabled: true },
                   ...(selected?.methods || []).map((m) => ({
                     value: m.id,
                     label: m.name,
@@ -418,7 +420,7 @@ function AccountForm({
                       setInputs((x) => ({ ...x, [f.key]: choice }))
                     }
                     options={[
-                      { value: '', label: 'Выберите значение', disabled: true },
+                      { value: '', label: t('Select a value'), disabled: true },
                       ...f.options,
                     ]}
                   />
@@ -438,11 +440,11 @@ function AccountForm({
             ))}
             {auth?.type === 'api' && (
               <Field
-                label="API-ключ"
-                hint="Ключ сохраняется в зашифрованном хранилище и не возвращается в браузер."
+                label={t('API key')}
+                hint={t('The key is stored in encrypted storage and is not returned to the browser.')}
               >
                 <input
-                  aria-label="API-ключ аккаунта"
+                  aria-label={t('account API key')}
                   type="password"
                   autoComplete="off"
                   required
@@ -456,9 +458,7 @@ function AccountForm({
         )}
         {!subscription && (
           <p className="hub-note">
-            <ShieldCheck size={16} /> Вход выполняется в отдельном профиле.
-            Аккаунт вашего Codex или OpenCode вне панели не меняется.
-          </p>
+            <ShieldCheck size={16} />{' ' + t('Sign in to a separate profile. Your Codex or OpenCode account outside the panel is unchanged.')}</p>
         )}
         <ErrorText error={error} />
         <div className="form-actions">
@@ -467,14 +467,12 @@ function AccountForm({
             type="button"
             onClick={onClose}
             disabled={busy}
-          >
-            Отмена
-          </button>
+          >{t('Cancel')}</button>
           {!subscription && (
             <Submit busy={busy || loading || !method}>
               {auth?.type === 'api'
-                ? 'Сохранить аккаунт'
-                : 'Перейти к авторизации'}
+                ? t('Save your account')
+                : t('Go to authorization')}
             </Submit>
           )}
         </div>
@@ -494,6 +492,7 @@ function LoginDialog({
   onClose: () => void;
   onRetry: (a: AgentAccount) => void;
 }) {
+  const { t } = useLanguage();
   const [data, setData] = useState(initial),
     [error, setError] = useState(''),
     [code, setCode] = useState(''),
@@ -531,17 +530,14 @@ function LoginDialog({
   }, [api, initial.id, refresh, onClose]);
   return (
     <Modal
-      title={`Вход · ${data.name}`}
+      title={t('Sign in · {0}', data.name)}
       description={`${providerNames[data.provider]}${data.provider === 'opencode' ? ` · ${data.vendor}` : ''}`}
       onClose={onClose}
     >
       <div className="account-login-content">
         {data.status === 'pending' && data.login ? (
           <>
-            <p>
-              Откройте страницу провайдера и завершите вход в нужный личный или
-              рабочий аккаунт.
-            </p>
+            <p>{t('Open the provider’s page and complete the login to the desired personal or work account.')}</p>
             {data.login.userCode && (
               <div className="account-device-code">
                 <code>{data.login.userCode}</code>
@@ -553,7 +549,7 @@ function LoginDialog({
                 <p>{data.login.instructions}</p>
                 <CopyButton
                   value={data.login.instructions}
-                  label="Скопировать инструкцию"
+                  label={t('Copy the instructions')}
                 />
               </div>
             )}
@@ -562,8 +558,7 @@ function LoginDialog({
               href={data.login.url}
               target="_blank"
               rel="noreferrer"
-            >
-              Открыть авторизацию <ExternalLink size={15} />
+            >{t('Open authorization') + ' '}<ExternalLink size={15} />
             </a>
             {data.login.mode === 'code' && (
               <form
@@ -585,22 +580,20 @@ function LoginDialog({
                   }
                 }}
               >
-                <Field label="Код авторизации">
+                <Field label={t('Authorization code')}>
                   <input
-                    aria-label="Код авторизации"
+                    aria-label={t('Authorization code')}
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
                     required
                     autoComplete="off"
                   />
                 </Field>
-                <Submit busy={busy}>Завершить вход</Submit>
+                <Submit busy={busy}>{t('Finish sign-in')}</Submit>
               </form>
             )}
             <p className="hub-note">
-              <LoaderCircle size={14} className="spin" /> Ожидаем подтверждение.
-              Аккаунт появится автоматически.
-            </p>
+              <LoaderCircle size={14} className="spin" />{' ' + t('We are waiting for confirmation. The account will appear automatically.')}</p>
             <button
               type="button"
               className="text-button"
@@ -608,18 +601,14 @@ function LoginDialog({
                 await hub.mutate(`/accounts/${data.id}/cancel`);
                 onClose();
               }}
-            >
-              Отменить вход
-            </button>
+            >{t('Cancel sign-in')}</button>
           </>
         ) : (
           <>
             <ErrorText
-              error={data.error || 'Авторизация завершена или отменена.'}
+              error={data.error || t('Authorization completed or revoked.')}
             />
-            <button className="hub-button" onClick={() => onRetry(data)}>
-              Повторить вход
-            </button>
+            <button className="hub-button" onClick={() => onRetry(data)}>{t('Retry sign-in')}</button>
           </>
         )}
         <ErrorText error={error} />
@@ -631,6 +620,7 @@ function LoginDialog({
 const providerIcons = { codex: Terminal, opencode: Code2, claude: Sparkles };
 
 function MachineDefaults({ hub, ws }: { hub: Hub; ws: Workspace }) {
+  const { t } = useLanguage();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -648,7 +638,7 @@ function MachineDefaults({ hub, ws }: { hub: Hub; ws: Workspace }) {
       await ws.action(`/hub/machines/${machineId}/agents/${provider}/account`, {
         accountId: accountId || null,
       });
-      setNotice(`${machineName} · ${providerNames[provider]} — выбор сохранён`);
+      setNotice(t('Saved {1} for {0}', machineName, providerNames[provider]));
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -659,21 +649,18 @@ function MachineDefaults({ hub, ws }: { hub: Hub; ws: Workspace }) {
     <section className="settings-section">
       <header className="settings-section-heading">
         <div>
-          <h2>Аккаунты на машинах</h2>
-          <p>
-            Аккаунты по умолчанию для новых чатов. В открытых чатах выбор
-            сохраняется.
-          </p>
+          <h2>{t('Machine accounts')}</h2>
+          <p>{t('Default accounts for new chats. Open chats save choice.')}</p>
         </div>
       </header>
       <div className="settings-surface">
         <table
           className="settings-machine-table"
-          aria-label="Аккаунты по умолчанию на машинах"
+          aria-label={t('Default accounts on machines')}
         >
           <thead>
             <tr>
-              <th scope="col">Машина</th>
+              <th scope="col">{t('Machine')}</th>
               {agentProviders.map((p) => (
                 <th scope="col" key={p}>
                   {providerNames[p]}
@@ -698,9 +685,9 @@ function MachineDefaults({ hub, ws }: { hub: Hub; ws: Workspace }) {
                         <strong>{m.name}</strong>
                         <small>
                           {m.transport === 'local'
-                            ? 'Хост панели'
+                            ? t('Panel host')
                             : m.transport === 'connector'
-                              ? 'Коннектор'
+                              ? t('Connector')
                               : 'SSH'}
                         </small>
                       </div>
@@ -708,7 +695,7 @@ function MachineDefaults({ hub, ws }: { hub: Hub; ws: Workspace }) {
                   </th>
                   {agentProviders.map((p) => {
                     const value = m.agentAccounts?.[p] || '';
-                    const options = accountChoices(accounts, p, value);
+                    const options = accountChoices(t, accounts, p, value);
                     return (
                       <td key={p}>
                         <span
@@ -731,7 +718,7 @@ function MachineDefaults({ hub, ws }: { hub: Hub; ws: Workspace }) {
                             title={options[0].label}
                           >
                             {p === 'claude'
-                              ? 'Профиль Claude на машине'
+                              ? t('Claude profile on this machine')
                               : options[0].label}
                           </span>
                         )}
@@ -746,13 +733,14 @@ function MachineDefaults({ hub, ws }: { hub: Hub; ws: Workspace }) {
       </div>
       <ErrorText error={error} />
       <output className="settings-feedback">
-        {saving ? 'Сохраняем выбор…' : notice}
+        {saving ? t('Save the choice…') : notice}
       </output>
     </section>
   );
 }
 
 export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
+  const { t } = useLanguage();
   const [form, setForm] = useState<AgentAccount | 'new' | 'claude' | null>(
       null,
     ),
@@ -806,17 +794,16 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
     <>
       <section className="settings-section">
         <header className="settings-section-heading">
-          <h2>Сохранённые аккаунты</h2>
+          <h2>{t('Saved accounts')}</h2>
           <button
             type="button"
             className="hub-button primary"
             disabled={!ws.connection}
-            aria-label="Добавить аккаунт"
+            aria-label={t('Add an account')}
             onClick={() => setForm('new')}
           >
             <Plus size={16} />
-            <span>
-              Добавить<span className="settings-add-object"> аккаунт</span>
+            <span>{t('Add')}<span className="settings-add-object">{' ' + t('account')}</span>
             </span>
           </button>
         </header>
@@ -826,18 +813,15 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
               <ErrorText error={hub.error} />
             </div>
           ) : !hub.ready && ws.connection ? (
-            <output className="settings-empty">Загружаем аккаунты…</output>
+            <output className="settings-empty">{t('Loading accounts…')}</output>
           ) : !accounts.length ? (
             <div className="settings-empty">
               <span className="settings-row-icon">
                 <UserRound size={20} />
               </span>
               <div>
-                <h3>Пока нет сохранённых аккаунтов</h3>
-                <p>
-                  Добавьте аккаунт агента, чтобы выбирать его в чатах и на
-                  машинах.
-                </p>
+                <h3>{t('No saved accounts yet')}</h3>
+                <p>{t('Add an agent account to select it in chat rooms and on machines.')}</p>
               </div>
             </div>
           ) : (
@@ -866,7 +850,7 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
                     </div>
                     <span className={`account-state ${a.status}`}>
                       <i aria-hidden="true" />
-                      {labels[a.status]}
+                      {t(labels[a.status])}
                     </span>
                     {a.status !== 'connected' && (
                       <button
@@ -875,15 +859,15 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
                         onClick={() => void openLogin(a)}
                       >
                         {a.status === 'pending'
-                          ? 'Продолжить вход'
-                          : 'Подключить'}
+                          ? t('Continue signing in')
+                          : t('Connect')}
                       </button>
                     )}
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         className="icon-button account-menu-trigger"
-                        aria-label={`Действия с аккаунтом ${a.name}`}
-                        title="Действия с аккаунтом"
+                        aria-label={t('Actions for {0}', a.name)}
+                        title={t('Account actions')}
                       >
                         <MoreHorizontal size={18} />
                       </DropdownMenuTrigger>
@@ -896,9 +880,7 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
                             disabled={busy}
                             onClick={() => void openLogin(a)}
                           >
-                            <LogIn />
-                            Войти повторно
-                          </DropdownMenuItem>
+                            <LogIn />{t('Sign in again')}</DropdownMenuItem>
                         )}
                         <DropdownMenuItem
                           disabled={busy}
@@ -908,17 +890,13 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
                             setRenaming(a);
                           }}
                         >
-                          <Pencil />
-                          Переименовать
-                        </DropdownMenuItem>
+                          <Pencil />{t('Rename')}</DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                           disabled={busy || a.status === 'disconnected'}
                           onClick={() => void disconnect(a)}
                         >
-                          <Unplug />
-                          Отключить
-                        </DropdownMenuItem>
+                          <Unplug />{t('Disconnect')}</DropdownMenuItem>
                         <DropdownMenuItem
                           variant="destructive"
                           disabled={busy}
@@ -927,18 +905,13 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
                             setDeleting(a);
                           }}
                         >
-                          <Trash2 />
-                          Удалить аккаунт
-                        </DropdownMenuItem>
+                          <Trash2 />{t('Delete the account')}</DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
                   <ErrorText error={a.error || ''} />
                   {!!a.pendingCleanup && (
-                    <p className="model-catalog-note">
-                      Удаление доступа с {a.pendingCleanup} профилей машин
-                      завершится после их подключения.
-                    </p>
+                    <p className="model-catalog-note">{t('Removal of access from') + ' '}{a.pendingCleanup}{' ' + t('the profiles of the machines will be completed after they are connected.')}</p>
                   )}
                 </article>
               );
@@ -949,17 +922,16 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
               <Sparkles size={19} />
             </span>
             <div>
-              <h3>Подписка Claude</h3>
-              <p>Вход в Claude на выбранной машине без API-ключа.</p>
+              <h3>{t('Subscription by Claude')}</h3>
+              <p>{t('Entrance to Claude on the selected machine without an API key.')}</p>
             </div>
             <button
               type="button"
               className="hub-button"
-              aria-label="Подключить подписку Claude"
+              aria-label={t('Connect to a Claude subscription')}
               disabled={!ws.connection}
               onClick={() => setForm('claude')}
-            >
-              Подключить <ChevronRight size={15} />
+            >{t('Connect') + ' '}<ChevronRight size={15} />
             </button>
           </div>
         </div>
@@ -997,7 +969,7 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
       )}
       {renaming && (
         <Modal
-          title="Название аккаунта"
+          title={t('Account name')}
           onClose={() => {
             if (!busy) setRenaming(null);
           }}
@@ -1018,7 +990,7 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
               }
             }}
           >
-            <Field label="Название">
+            <Field label={t('Name')}>
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -1033,53 +1005,31 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
                 className="hub-button"
                 disabled={busy}
                 onClick={() => setRenaming(null)}
-              >
-                Отмена
-              </button>
+              >{t('Cancel')}</button>
               <Submit
                 busy={busy}
                 disabled={!name.trim() || name.trim() === renaming.name}
-              >
-                Сохранить
-              </Submit>
+              >{t('Save')}</Submit>
             </div>
           </form>
         </Modal>
       )}
       {deleting && (
         <Modal
-          title="Удалить аккаунт?"
-          description={`«${deleting.name}» будет удалён из MayPlane.`}
+          title={t('Delete the account?')}
+          description={t('“{0}” will be removed from MayPlane.', deleting.name)}
           onClose={() => {
             if (!busy) setDeleting(null);
           }}
         >
-          <p className="hub-note">
-            Запись аккаунта и сохранённые ключи или токены будут удалены из
-            панели. Для повторного использования потребуется добавить аккаунт
-            заново.
-          </p>
-          <p className="hub-note">
-            Чаты и их история сохранятся
-            {linkedChats.length ? ` (${linkedChats.length})` : ''}. В связанных
-            чатах нужно будет выбрать другой аккаунт. Проекты, файлы и аккаунт у
-            провайдера сохранятся.
-          </p>
+          <p className="hub-note">{t('The account record and the stored keys or tokens will be removed from the panel, and you will need to add the account again to reuse.')}</p>
+          <p className="hub-note">{t('Chats and their history will be preserved')}{linkedChats.length ? ` (${linkedChats.length})` : ''}{t('In the linked chat rooms, you will need to select another account, projects, files and an account with the provider will be saved.')}</p>
           {linkedMachines.length > 0 && (
-            <p className="hub-note">
-              На {linkedMachines.length} машинах этот аккаунт перестанет быть
-              выбранным по умолчанию. Новые чаты будут использовать профиль
-              машины.
-            </p>
+            <p className="hub-note">{t('Nana') + ' '}{linkedMachines.length}{' ' + t('in the case of machines, this account will no longer be selected by default. New chats will use the profile of the machine.')}</p>
           )}
-          <p className="hub-note">
-            Копии доступа в отдельных профилях чатов будут очищены в фоне. Для
-            недоступных машин очистка продолжится после подключения.
-          </p>
+          <p className="hub-note">{t('Copies of access in individual chat profiles will be cleared in the background. For inaccessible machines, cleaning will continue once connected.')}</p>
           {hasActiveChats && (
-            <p className="model-catalog-note">
-              Сначала завершите или остановите активные чаты этого аккаунта.
-            </p>
+            <p className="model-catalog-note">{t('First, terminate or stop the active chats of this account.')}</p>
           )}
           <ErrorText error={dialogError} />
           <div className="form-actions">
@@ -1088,9 +1038,7 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
               className="hub-button"
               disabled={busy}
               onClick={() => setDeleting(null)}
-            >
-              Отмена
-            </button>
+            >{t('Cancel')}</button>
             <button
               type="button"
               className="hub-button danger"
@@ -1107,8 +1055,8 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
                   setDeleting(null);
                   setNotice(
                     result.pendingCleanup
-                      ? 'Аккаунт удалён. Очистка копий доступа на машинах продолжается в фоне.'
-                      : 'Аккаунт удалён. История чатов сохранена.',
+                      ? t('Account deleted. MayPlane is still removing credential copies from machines in the background.')
+                      : t('Account deleted. Chat history saved.'),
                   );
                   await hub.refresh();
                 } catch (e) {
@@ -1118,7 +1066,7 @@ export function AccountsSettings({ hub, ws }: { hub: Hub; ws: Workspace }) {
                 }
               }}
             >
-              <Trash2 size={14} /> {busy ? 'Удаление…' : 'Удалить аккаунт'}
+              <Trash2 size={14} /> {busy ? t('Removal…') : t('Delete the account')}
             </button>
           </div>
         </Modal>

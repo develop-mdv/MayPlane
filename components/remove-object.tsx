@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type {
@@ -11,10 +13,10 @@ import type { Workspace } from '@/lib/use-workspace';
 import { Modal, Field, ErrorText } from './hub-ui';
 
 const labels = {
-  chat: 'Удалить чат?',
-  project: 'Удалить проект?',
-  service: 'Убрать сервис из списка?',
-  machine: 'Удалить машину?',
+  chat: 'Delete this chat?',
+  project: 'Delete this project?',
+  service: 'Remove this service?',
+  machine: 'Remove this machine?',
 };
 export function RemoveObject({
   target,
@@ -29,6 +31,7 @@ export function RemoveObject({
   onClose: () => void;
   onRemoved: (result: RemovalResult) => void;
 }) {
+  const { t } = useLanguage();
   const [preview, setPreview] = useState<RemovalPreview | null>(null),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
@@ -56,31 +59,24 @@ export function RemoveObject({
     preview.chats + preview.projects + preview.services > 0;
   return (
     <Modal
-      title={labels[target.kind]}
-      description={`«${preview?.name || target.name}» будет удалён из MayPlane.`}
+      title={t(labels[target.kind])}
+      description={t('“{0}” will be removed from MayPlane.', preview?.name || target.name)}
       onClose={() => {
         if (!busy) onClose();
       }}
     >
       {!preview && !error && (
-        <p className="hub-note">Проверяем связанные данные…</p>
+        <p className="hub-note">{t('Checking the linked data…')}</p>
       )}
       {preview && (
         <>
           {target.kind === 'chat' && (
-            <p className="hub-note">
-              История и сообщения этого чата будут удалены из панели без
-              возможности восстановления. Нативная история агентов на
-              машине и файлы проекта сохранятся.
-            </p>
+            <p className="hub-note">{t('This permanently removes the chat and its messages from MayPlane. Native agent history and project files stay on the machine.')}</p>
           )}
           {target.kind === 'project' && (
             <>
-              <p className="hub-note">
-                Рабочая папка и файлы останутся на машине. По умолчанию{' '}
-                {preview.chats} чатов перейдут в «Без проекта» с прежним рабочим
-                каталогом.
-              </p>
+              <p className="hub-note">{t('The working directory and files stay on the machine. By default,')}{' '}
+                {preview.chats}{' ' + t('chats will go to “No Project” with the previous working directory.')}</p>
               {preview.chats > 0 && (
                 <label className="remove-option">
                   <input
@@ -89,40 +85,21 @@ export function RemoveObject({
                     disabled={busy}
                     onChange={(e) => setDeleteChats(e.target.checked)}
                   />
-                  <span>
-                    Удалить также все чаты проекта из панели ({preview.chats}),
-                    включая архивные. Их историю восстановить нельзя.
-                  </span>
+                  <span>{t('Also delete all project chats ({0}), including archived chats. Their history cannot be recovered.', preview.chats)}</span>
                 </label>
               )}
             </>
           )}
           {target.kind === 'service' && (
-            <p className="hub-note">
-              Карточка и сохранённые настройки сервиса будут удалены из панели.
-              Само приложение продолжит работать: контейнеры, файлы, домен и
-              данные на сервере сохранятся. Проекты и чаты останутся.
-            </p>
+            <p className="hub-note">{t('The card and the saved service settings will be removed from the dashboard, the app itself will continue to work: containers, files, domain and data on the server will be saved, projects and chats will remain.')}</p>
           )}
           {preview.detachedServices > 0 && (
-            <p className="hub-note">
-              У связанных сервисов ({preview.detachedServices}) будет очищена
-              ссылка на проект. Карточки останутся в разделе «Сервисы».
-            </p>
+            <p className="hub-note">{t('Disconnect from {0} linked service cards. The cards stay in Services.', preview.detachedServices)}</p>
           )}
           {target.kind === 'machine' && (
             <>
-              <p className="hub-note">
-                Будут удалены подключение и сохранённые доступы, а также
-                связанные данные панели: проекты — {preview.projects}, чаты —{' '}
-                {preview.chats} (включая архив), сервисы — {preview.services}.
-                Историю чатов восстановить нельзя.
-              </p>
-              <p className="hub-note">
-                Машина продолжит работать. Файлы, приложения и нативная история
-                агентов сохранятся. SSH-консоли закроются, коннектор потеряет
-                доступ. Аккаунты в настройках останутся.
-              </p>
+              <p className="hub-note">{t('Delete the connection, saved credentials, and associated panel data: {0} projects, {1} chats including archives, and {2} services. Chat history cannot be recovered.', preview.projects, preview.chats, preview.services)}</p>
+              <p className="hub-note">{t('The machine will keep working. The files, apps, and the agents\' native history will be saved. The SSH consoles will close, the connector will lose access. The accounts in the settings will remain.')}</p>
               {preview.pendingCredentials > 0 && (
                 <label className="remove-option remove-warning">
                   <input
@@ -131,17 +108,11 @@ export function RemoveObject({
                     disabled={busy}
                     onChange={(e) => setAllowUncleared(e.target.checked)}
                   />
-                  <span>
-                    Удалить без очистки {preview.pendingCredentials} копий
-                    доступа в профилях агентов на машине. Эти копии могут
-                    остаться рабочими; при необходимости отзовите их у
-                    провайдера. Для OAuth может потребоваться повторный вход в
-                    аккаунт.
-                  </span>
+                  <span>{t('Remove even though {0} credential copies could not be cleared. They may still work. Revoke them with the provider if needed. You may need to sign in again for OAuth.', preview.pendingCredentials)}</span>
                 </label>
               )}
               {needsName && (
-                <Field label="Для подтверждения введите название машины">
+                <Field label={t('Enter the machine name to confirm')}>
                   <input
                     value={confirmName}
                     onChange={(e) => setConfirmName(e.target.value)}
@@ -162,9 +133,7 @@ export function RemoveObject({
           className="hub-button"
           onClick={onClose}
           disabled={busy}
-        >
-          Отмена
-        </button>
+        >{t('Cancel')}</button>
         <button
           type="button"
           className="hub-button remove-confirm"
@@ -196,7 +165,7 @@ export function RemoveObject({
           }}
         >
           <Trash2 size={15} />
-          {busy ? 'Удаляем…' : 'Удалить из панели'}
+          {busy ? t('Deleting…') : t('Remove from the panel')}
         </button>
       </div>
     </Modal>
