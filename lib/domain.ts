@@ -51,6 +51,7 @@ export type Server = {
   id: string;
   name: string;
   host: string;
+  alternateHost?: string;
   port: number;
   username: string;
   status: Status;

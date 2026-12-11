@@ -23,7 +23,8 @@ while (($#)); do
 done
 [[ -z "$REVISION" || $UPDATE = 1 ]] || fail 'Параметр --revision требует --update'
 [[ -z "$REVISION" || -s "$CONFIG/mayplane.env" ]] || fail 'Для обновления из CI нужна существующая установка MayPlane'
-prompt() { [[ -r /dev/tty ]] || fail 'Укажите --mode и --address для установки без терминала'; read -r -p "$1" "$2" </dev/tty; }
+has_terminal() { (: </dev/tty) 2>/dev/null; }
+prompt() { has_terminal || fail 'Укажите --mode и --address для установки без терминала'; read -r -p "$1" "$2" </dev/tty; }
 if [[ -z "$MODE" && $UPDATE = 1 && -r "$CONFIG/mayplane.env" ]]; then
   MODE=$(sed -n 's/^MAYPLANE_ACCESS_MODE=//p' "$CONFIG/mayplane.env")
   prior_url=$(sed -n 's/^MAYPLANE_PUBLIC_URL=//p' "$CONFIG/mayplane.env")
@@ -39,7 +40,25 @@ if [[ -z "$MODE" ]]; then
 fi
 [[ "$MODE" =~ ^(local|ip|domain)$ ]] || fail 'Режим должен быть local, ip или domain'
 [[ "$LOGIN" =~ ^[a-zA-Z0-9_.@-]{3,64}$ ]] || fail 'Некорректный логин'
-if [[ "$MODE" != local && -z "$ADDRESS" ]]; then prompt 'Публичный IP или домен без https:// и порта: ' ADDRESS; fi
+if [[ "$MODE" = ip && -z "$ADDRESS" ]]; then
+  default_ip=''
+  if command -v curl >/dev/null; then
+    default_ip=$(curl --disable --noproxy '*' -fsS --proto '=https' --max-time 5 https://api64.ipify.org) || default_ip=''
+    if [[ ! "$default_ip" =~ ^[a-fA-F0-9:.]+$ || "$default_ip" != *[.:]* || ${#default_ip} -gt 45 ]]; then default_ip=''; fi
+  fi
+  if [[ -n "$default_ip" ]]; then
+    if has_terminal; then
+      prompt "Публичный IP [$default_ip]. Нажмите Enter, чтобы использовать этот адрес: " ADDRESS
+    fi
+    ADDRESS=${ADDRESS:-$default_ip}
+  elif has_terminal; then
+    prompt 'Введите публичный IP сервера без https:// и порта: ' ADDRESS
+  else
+    fail 'Не удалось определить публичный IP. Укажите --address.'
+  fi
+elif [[ "$MODE" = domain && -z "$ADDRESS" ]]; then
+  prompt 'Введите домен без https:// и порта: ' ADDRESS
+fi
 if [[ "$MODE" = domain ]]; then
   [[ "$ADDRESS" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ && "$ADDRESS" == *.* && "$ADDRESS" != *..* && ${#ADDRESS} -le 253 ]] || fail 'Некорректный домен'
 elif [[ "$MODE" = ip ]]; then
@@ -52,6 +71,96 @@ if [[ "$MODE" != local ]]; then
   [[ "$ADDRESS" == *:* ]] && SITE="[$ADDRESS]"
   PUBLIC_URL="https://$SITE"
 fi
+install_openssh_for_host() (
+  local unit
+  local -a masked=()
+  trap 'if (("${#masked[@]}")); then systemctl unmask --runtime "${masked[@]}"; fi' EXIT
+  for unit in ssh.service ssh.socket; do
+    case "$(systemctl is-enabled "$unit" 2>/dev/null || true)" in
+      masked|masked-runtime) ;;
+      *) systemctl mask --runtime "$unit"; masked+=("$unit");;
+    esac
+  done
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server
+  systemctl disable ssh.service ssh.socket
+)
+
+install_host_ssh() (
+  local port=8791 unit=mayplane-host-ssh dir="$CONFIG/host-ssh"
+  local unit_file="/etc/systemd/system/$unit.service"
+  local shell fingerprint new_unit=0
+  if [[ -e "$unit_file" ]]; then
+    grep -qx '# Managed by MayPlane installer' "$unit_file" || fail "Служба $unit уже существует и не принадлежит установщику"
+  else
+    new_unit=1
+  fi
+  check_port "$port" "$unit"
+  if [[ ! -x /usr/sbin/sshd ]]; then install_openssh_for_host; fi
+  install -d -o root -g root -m 0755 "$dir"
+  for key in host client; do
+    if [[ ! -s "$dir/$key" ]]; then
+      ssh-keygen -q -t ed25519 -N '' -f "$WORK/$key"
+      install -o root -g root -m 0600 "$WORK/$key" "$dir/$key"
+    fi
+  done
+  ssh-keygen -y -f "$dir/client" > "$WORK/host-authorized-keys"
+  install -o root -g root -m 0644 "$WORK/host-authorized-keys" "$dir/authorized_keys"
+  ssh-keygen -y -f "$dir/host" > "$WORK/host.pub"
+  fingerprint=$(ssh-keygen -lf "$WORK/host.pub" | awk '{ print $2 }')
+
+  shell=$(getent passwd mayplane | cut -d: -f7)
+  case "$shell" in
+    */nologin|*/false) usermod --shell /bin/bash mayplane;;
+  esac
+
+  cat > "$WORK/host-sshd.conf" <<EOF
+ListenAddress 127.0.0.1:$port
+HostKey $dir/host
+PidFile none
+AllowUsers mayplane
+PermitRootLogin no
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile $dir/authorized_keys
+DisableForwarding yes
+UsePAM yes
+Subsystem sftp internal-sftp
+EOF
+  install -o root -g root -m 0600 "$WORK/host-sshd.conf" "$dir/sshd_config"
+  trap '
+    status=$?
+    if ((status && new_unit)); then
+      systemctl disable --now "$unit" || true
+      if [[ -f "$unit_file" ]]; then rm -f -- "$unit_file"; fi
+      systemctl daemon-reload || true
+    fi
+    exit "$status"
+  ' EXIT
+  cat > "$WORK/host-ssh.service" <<EOF
+# Managed by MayPlane installer
+[Unit]
+Description=MayPlane loopback SSH
+[Service]
+Type=exec
+ExecStartPre=/usr/bin/install -d -o root -g root -m 0755 /run/sshd
+ExecStartPre=/usr/sbin/sshd -t -f $dir/sshd_config
+ExecStart=/usr/sbin/sshd -D -e -f $dir/sshd_config
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
+  install -o root -g root -m 0644 "$WORK/host-ssh.service" "$unit_file"
+  systemctl daemon-reload
+  systemctl enable "$unit"
+  systemctl restart "$unit"
+  (
+    cd "$release"
+    runuser -u "$STATE_USER" -- env -i HOME="$STATE_HOME" USER="$STATE_USER" PATH="$PATH" \
+      MAYPLANE_ENV_FILE="$CONFIG/mayplane.env" "$NODE" runner/register-host-ssh.mjs "$port" "$fingerprint" < "$dir/client"
+  )
+)
+
 caddyfile() {
   [[ "$MODE" != local ]] || return 0
   printf '{\n  admin off\n'
@@ -324,6 +433,7 @@ for attempt in $(seq 1 60); do
   sleep 3
 done
 ((ready)) || fail 'Не удалось подтвердить готовность. Для IP/домена проверьте доступность 80/443 и правильность всех A/AAAA записей. Небезопасный HTTP не включён.'
+install_host_ssh
 printf '\nMayPlane готов: %s\n' "$PUBLIC_URL"
 [[ "$MODE" = local ]] || printf 'Caddy автоматически получает и продлевает сертификаты. Хранилище: /var/lib/mayplane-proxy.\n'
 printf 'Обновление: sudo bash %s/current/scripts/install.sh --update\nДиагностика: sudo -u %s env MAYPLANE_ENV_FILE=%s/mayplane.env %s/node/bin/node %s/current/runner/doctor.mjs\n' "$PREFIX" "$STATE_USER" "$CONFIG" "$PREFIX" "$PREFIX"

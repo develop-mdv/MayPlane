@@ -2,15 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import ssh2 from 'ssh2';
 import { certificateStatus } from '../runner/tls-status.mjs';
 import { withoutPanelSecrets } from '../runner/config.mjs';
 import { openStore } from '../runner/store.mjs';
+import { fingerprint } from '../runner/ssh.mjs';
 
 const bash =
   process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
@@ -179,6 +181,83 @@ test(
     }
   },
 );
+
+test('installer uses the detected public IP when no address is supplied', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mayplane-ip-detection-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, 'curl'), '#!/bin/sh\nprintf "2606:4700::1111\\n"\n', {
+    mode: 0o700,
+  });
+  const args = ['scripts/install.sh', '--mode', 'ip', '--plan'];
+  const env = { ...process.env, PATH: directory + delimiter + process.env.PATH };
+  const plan = JSON.parse(execFileSync(bash, args, { env, encoding: 'utf8' }));
+  assert.equal(plan.url, 'https://[2606:4700::1111]');
+  const override = JSON.parse(execFileSync(bash, [...args, '--address', '83.217.221.18'], {
+    env, encoding: 'utf8',
+  }));
+  assert.equal(override.url, 'https://83.217.221.18');
+});
+
+test('installer SSH registration pins the host key and preserves the existing record', async (t) => {
+  const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    .privateKey.export({ type: 'pkcs1', format: 'pem' });
+  const publicKey = ssh2.utils.parseKey(privateKey).getPublicSSH();
+  const ssh = new ssh2.Server({ hostKeys: [privateKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => {
+      if (ctx.username === 'mayplane' && ctx.method === 'publickey' &&
+          ctx.key.data.equals(publicKey) &&
+          (!ctx.signature || ssh2.utils.parseKey(privateKey).verify(ctx.blob, ctx.signature, ctx.hashAlgo))) {
+        ctx.accept();
+      } else {
+        ctx.reject();
+      }
+    });
+    client.on('ready', () => client.on('session', (accept) => {
+      accept().on('exec', (accept) => {
+        const channel = accept();
+        channel.write('CORES:4\nDOCKER:yes\n');
+        channel.exit(0);
+        channel.end();
+      });
+    }));
+  });
+  await new Promise((resolve) => ssh.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => ssh.close(resolve)));
+  const directory = await mkdtemp(join(tmpdir(), 'mayplane-register-ssh-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const key = randomBytes(32);
+  const port = ssh.address().port;
+  const pin = await fingerprint({ host: '127.0.0.1', port, username: 'mayplane' });
+  const register = (hostKey) => new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, ['runner/register-host-ssh.mjs', String(port), hostKey], {
+      timeout: 20000,
+      env: {
+        ...withoutPanelSecrets(),
+        MAYPLANE_ENV_FILE: join(directory, 'missing.env'),
+        MAYPLANE_DATA_DIR: directory,
+        MAYPLANE_ENCRYPTION_KEY: key.toString('hex'),
+      },
+    }, (error) => error ? reject(error) : resolve());
+    child.stdin.end(privateKey);
+  });
+  await assert.rejects(register(`SHA256:${'A'.repeat(43)}`), /verification/i);
+  await register(pin);
+  const store = openStore(directory, key);
+  try {
+    const [machine] = store.list('servers');
+    assert.equal(machine.username, 'mayplane');
+    assert.equal(machine.fingerprint, pin);
+    assert.equal(machine.secret, undefined);
+    assert.equal(store.get('servers', machine.id).secret.privateKey, privateKey);
+    await register(pin);
+    assert.deepEqual(store.list('servers'), [machine]);
+  } finally {
+    store.close();
+  }
+});
 
 function probe({
   managed = true,
