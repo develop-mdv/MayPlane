@@ -32,6 +32,7 @@ import {
   Settings2,
   ShieldCheck,
   SquarePen,
+  Terminal,
   LoaderCircle,
   X,
 } from 'lucide-react';
@@ -76,6 +77,7 @@ import { MachineChats, type MachineChatSource } from './machine-chats';
 import { CopyButton, ErrorText, Field, Modal, Submit, Toast } from './hub-ui';
 import { RemoveObject } from './remove-object';
 import { WorkspaceBrowser } from './workspace-browser';
+import { ConsoleSession } from './server-console';
 import type { WorkspaceMode } from '@/lib/workspace-files';
 
 type View = 'chat' | 'projects' | 'services' | 'servers' | 'settings';
@@ -180,6 +182,8 @@ export default function WorkspaceMain() {
     mode: WorkspaceMode;
     turn?: string;
   } | null>(null);
+  const [consoleView, setConsoleView] = useState<'closed' | 'chat' | 'console'>('closed');
+  const consoleToggle = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const searchResults = useRef<HTMLDivElement>(null);
   const editTitleInput = useRef<HTMLInputElement>(null);
@@ -201,10 +205,14 @@ export default function WorkspaceMain() {
   const browserMachineId = browserChat?.machineId || browserProject?.machineId;
   const connected = !!ws.connection && !ws.error;
   const inConversation = view === 'chat' && !!session;
+  const consoleSupported = !!machine && machine.transport !== 'connector';
+  const consoleMounted = inConversation && consoleSupported && consoleView !== 'closed';
+  const consoleVisible = consoleMounted && (!mobile || consoleView === 'console');
+  const consoleLabel = mobile && consoleVisible ? 'Чат' : 'Консоль';
   const [readingLatest, setReadingLatest] = useState(true);
   const [noticeTarget, setNoticeTarget] = useState<{ id: string; request?: number } | null>(null);
   const notifications = useReplyNotifications(hub.data.sessions, hub.ready,
-    inConversation && readingLatest && !browser && !search && !newSession && !newProject &&
+    inConversation && readingLatest && !(mobile && consoleVisible) && !browser && !search && !newSession && !newProject &&
     !edit && !move && !removal && !(mobile && (sidebar || info)) ? session.id : null,
     hub.api, !!hub.data.capabilities?.replyPush);
   const sectionName =
@@ -235,6 +243,7 @@ export default function WorkspaceMain() {
     (visible.length > 0 || showMachineChats);
   useEffect(() => {
     const listener = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest('.ssh-terminal')) return;
       if (
         (e.ctrlKey || e.metaKey) &&
         (e.code === 'KeyK' || e.key.toLowerCase() === 'k')
@@ -252,7 +261,36 @@ export default function WorkspaceMain() {
   useEffect(() => {
     if (search) searchInput.current?.focus();
   }, [search]);
+  useEffect(() => {
+    const shell = shellRef.current;
+    const viewport = window.visualViewport;
+    if (!mobile || !consoleVisible || !shell || !viewport) return;
+    const resize = () => {
+      if (viewport.scale === 1)
+        shell.style.setProperty('--chat-console-height', `${viewport.height}px`);
+    };
+    resize();
+    viewport.addEventListener('resize', resize);
+    return () => {
+      viewport.removeEventListener('resize', resize);
+      shell.style.removeProperty('--chat-console-height');
+    };
+  }, [mobile, consoleVisible]);
+  function closeConsole() {
+    setConsoleView('closed');
+  }
+  function toggleConsole() {
+    if (mobile && consoleMounted) {
+      setConsoleView(consoleVisible ? 'chat' : 'console');
+    } else if (consoleMounted) {
+      closeConsole();
+    } else {
+      setInfo(false);
+      setConsoleView('console');
+    }
+  }
   function navigate(next: View, services: ServiceView = {}) {
+    closeConsole();
     setView(next);
     setInfo(false);
     if (next === 'services')
@@ -799,6 +837,20 @@ export default function WorkspaceMain() {
                     <span>Изменения</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="icon-button workspace-header-files chat-console-toggle"
+                  ref={consoleToggle}
+                  aria-expanded={consoleVisible}
+                  aria-controls={consoleMounted ? 'chat-console' : undefined}
+                  aria-label={consoleLabel}
+                  title={consoleSupported ? consoleLabel : 'Для этой машины консоль недоступна'}
+                  disabled={!consoleMounted && (!connected || !consoleSupported)}
+                  onClick={toggleConsole}
+                >
+                  {mobile && consoleVisible ? <MessageSquare size={17} /> : <Terminal size={17} />}
+                  <span>{consoleLabel}</span>
+                </button>
                 <ChatActions
                   session={session}
                   onInfo={() => setInfo(true)}
@@ -1049,30 +1101,70 @@ export default function WorkspaceMain() {
               )}
             </div>
           ) : session ? (
-            <AgentChat
-              key={session.id}
-              session={session}
-              project={project}
-              machine={machine}
-              machines={ws.data.servers}
-              initialCustomizeServiceId={chatCustomizationId}
-              noticeTarget={noticeTarget?.id === session.id ? noticeTarget : null}
-              onReadingLatest={setReadingLatest}
-              hub={hub}
-              onNewProject={() => setNewProject(true)}
-              onNewSession={() => startSession()}
-              onAccounts={openAccounts}
-              onOpenService={(serviceId) => navigate('services', { serviceId })}
-              onOpenChanges={(turn) =>
-                setBrowser({
-                  id: session.id,
-                  session: true,
-                  mode: 'agent',
-                  turn,
-                })
-              }
-              disabled={!connected}
-            />
+            <div className="chat-split" data-console-visible={consoleVisible && !mobile}>
+              <div className="chat-split-conversation" hidden={mobile && consoleVisible}>
+                <AgentChat
+                  key={session.id}
+                  session={session}
+                  project={project}
+                  machine={machine}
+                  machines={ws.data.servers}
+                  initialCustomizeServiceId={chatCustomizationId}
+                  noticeTarget={noticeTarget?.id === session.id ? noticeTarget : null}
+                  onReadingLatest={setReadingLatest}
+                  hub={hub}
+                  onNewProject={() => setNewProject(true)}
+                  onNewSession={() => startSession()}
+                  onAccounts={openAccounts}
+                  onOpenService={(serviceId) => navigate('services', { serviceId })}
+                  onOpenChanges={(turn) =>
+                    setBrowser({
+                      id: session.id,
+                      session: true,
+                      mode: 'agent',
+                      turn,
+                    })
+                  }
+                  disabled={!connected}
+                />
+              </div>
+              {consoleMounted && machine && (
+                <section
+                  className="chat-console"
+                  id="chat-console"
+                  aria-labelledby="chat-console-title"
+                  hidden={!consoleVisible}
+                >
+                  <div className="chat-console-heading">
+                    <Terminal size={17} aria-hidden="true" />
+                    <div>
+                      <h2 id="chat-console-title">Консоль</h2>
+                      <p title={contextPath}>
+                        {machine.name} · {contextPath || 'Домашняя папка'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="Завершить сеанс консоли"
+                      title="Завершить сеанс консоли"
+                      onClick={() => {
+                        closeConsole();
+                        consoleToggle.current?.focus();
+                      }}
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                  <ConsoleSession
+                    key={`${session.id}:${machine.id}:${contextPath || ''}`}
+                    serverId={machine.id}
+                    ws={ws}
+                    sessionId={session.id}
+                  />
+                </section>
+              )}
+            </div>
           ) : (
             <div className="hub-page chat-home" key={scope + String(archive)}>
               <div className="page-heading">
@@ -1288,7 +1380,7 @@ export default function WorkspaceMain() {
           )}
           {info &&
             inConversation &&
-            (mobile ? (
+            (mobile || consoleVisible ? (
               <Modal title="Контекст чата" onClose={() => setInfo(false)}>
                 <div className="project-inspector inspector-dialog">
                   {inspectorBody}

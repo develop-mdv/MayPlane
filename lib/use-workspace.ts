@@ -183,8 +183,10 @@ export function useWorkspace() {
     return (await request<{ logs: string[] }>(`/projects/${id}/logs`)).logs;
   }
   const terminalTicket = useCallback(
-    (id: string) =>
-      request<{ ticket: string }>(`/servers/${id}/terminal-ticket`, 'POST', {}),
+    (id: string, sessionId?: string) =>
+      request<{ ticket: string }>(`/servers/${id}/terminal-ticket`, 'POST', {
+        sessionId,
+      }),
     [request],
   );
   return {

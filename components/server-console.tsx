@@ -52,25 +52,47 @@ export function ServerConsole({
     >
       <DialogContent className="server-console-dialog">
         {server && (
-          <ConsoleBody
-            key={server.id}
-            server={server}
-            ws={ws}
-            initialCommand={initialCommand}
-          />
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                <Terminal size={20} /> Консоль · {server.name}
+              </DialogTitle>
+              <DialogDescription>
+                {server.transport === 'local'
+                  ? `Локальный сеанс · ${server.username}`
+                  : `${server.username}@${server.host}:${server.port} · интерактивный SSH-сеанс`}
+              </DialogDescription>
+            </DialogHeader>
+            <ConsoleSession
+              key={server.id}
+              serverId={server.id}
+              ws={ws}
+              initialCommand={initialCommand}
+            />
+            <p className="console-note">
+              Ctrl+C копирует выделение, без выделения — прерывает команду. Ctrl+V
+              вставляет текст. Прокрутка вверх показывает историю.
+              <br />
+              Команды выполняются с правами {server.username}. Закрытие окна завершает
+              сеанс. Панель не записывает ввод и вывод; история команд может
+              сохраняться оболочкой сервера.
+            </p>
+          </>
         )}
       </DialogContent>
     </Dialog>
   );
 }
-function ConsoleBody({
-  server,
+export function ConsoleSession({
+  serverId,
   ws,
   initialCommand,
+  sessionId,
 }: {
-  server: Server;
+  serverId: string;
   ws: Workspace;
   initialCommand?: string;
+  sessionId?: string;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const socket = useRef<WebSocket | null>(null);
@@ -79,6 +101,11 @@ function ConsoleBody({
   const [state, setState] = useState('connecting');
   const [error, setError] = useState('');
   const { connection, terminalTicket } = ws;
+  function sendKey(data: string) {
+    if (socket.current?.readyState !== WebSocket.OPEN) return;
+    socket.current.send(JSON.stringify({ type: 'input', data }));
+    terminal.current?.focus();
+  }
   async function copySelection() {
     const text = terminal.current?.getSelection();
     if (!text) return;
@@ -157,11 +184,11 @@ function ConsoleBody({
           }),
         );
         fit.fit();
-        const ticket = await terminalTicket(server.id);
+        const ticket = await terminalTicket(serverId, sessionId);
         if (cancelled) return;
         const url = new URL(
           (connection.url || window.location.origin) +
-            `/api/servers/${server.id}/terminal`,
+            `/api/servers/${serverId}/terminal`,
         );
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
         client = new WebSocket(url, ['mayplane-terminal', ticket.ticket]);
@@ -175,9 +202,10 @@ function ConsoleBody({
           setState('error');
           client?.close();
         }, 25000);
-        const resize = () => {
+        const resize = (initial = false) => {
           if (cancelled) return;
-          fit.fit();
+          if (host.current?.offsetWidth && host.current.offsetHeight) fit.fit();
+          else if (!initial) return;
           if (client?.readyState === WebSocket.OPEN)
             client.send(
               JSON.stringify({
@@ -187,7 +215,7 @@ function ConsoleBody({
               }),
             );
         };
-        observer = new ResizeObserver(resize);
+        observer = new ResizeObserver(() => resize());
         observer.observe(host.current);
         term.onData((data) => {
           if (ready && client?.readyState === WebSocket.OPEN) {
@@ -213,12 +241,13 @@ function ConsoleBody({
             return;
           }
           const message = JSON.parse(event.data);
-          if (message.type === 'connected') resize();
+          if (message.type === 'connected') resize(true);
           if (message.type === 'ready') {
             ready = true;
             clearTimeout(connectTimeout);
             setState('ready');
-            term?.focus();
+            if (host.current?.offsetWidth && (!sessionId || !matchMedia('(pointer: coarse)').matches))
+              term?.focus();
             if (initialCommand)
               client?.send(
                 JSON.stringify({ type: 'input', data: initialCommand + '\r' }),
@@ -282,19 +311,9 @@ function ConsoleBody({
       terminal.current = null;
       socket.current = null;
     };
-  }, [server.id, connection, terminalTicket, attempt, initialCommand]);
+  }, [serverId, connection, terminalTicket, attempt, initialCommand, sessionId]);
   return (
     <>
-      <DialogHeader>
-        <DialogTitle>
-          <Terminal size={20} /> Консоль · {server.name}
-        </DialogTitle>
-        <DialogDescription>
-          {server.transport === 'local'
-            ? `Локальный сеанс · ${server.username}`
-            : `${server.username}@${server.host}:${server.port} · интерактивный SSH-сеанс`}
-        </DialogDescription>
-      </DialogHeader>
       <div className="console-toolbar">
         <output className={state === 'ready' ? 'console-online' : ''}>
           {
@@ -330,13 +349,10 @@ function ConsoleBody({
           <Button
             variant="outline"
             disabled={state !== 'ready'}
-            onClick={() =>
-              socket.current?.send(
-                JSON.stringify({ type: 'input', data: '\u0003' }),
-              )
-            }
+            aria-label="Прервать команду (Ctrl+C)"
+            onClick={() => sendKey('\u0003')}
           >
-            Прервать · Ctrl+C
+            {sessionId ? 'Ctrl+C' : 'Прервать · Ctrl+C'}
           </Button>
           <Button
             variant="outline"
@@ -349,13 +365,15 @@ function ConsoleBody({
             <Button
               variant="outline"
               disabled={state === 'connecting'}
+              aria-label="Отключить консоль"
+              title="Отключить консоль"
               onClick={() => {
                 socket.current?.close();
                 setState('closed');
               }}
             >
               <Unplug size={15} />
-              Отключить
+              {!sessionId && 'Отключить'}
             </Button>
           ) : (
             <Button
@@ -380,14 +398,27 @@ function ConsoleBody({
       <div className="ssh-terminal">
         <div className="ssh-terminal-host" ref={host} />
       </div>
-      <p className="console-note">
-        Ctrl+C копирует выделение, без выделения — прерывает команду. Ctrl+V
-        вставляет текст. Прокрутка вверх показывает историю.
-        <br />
-        Команды выполняются с правами {server.username}. Закрытие окна завершает
-        сеанс. Панель не записывает ввод и вывод; история команд может
-        сохраняться оболочкой сервера.
-      </p>
+      {sessionId && (
+        <fieldset className="chat-console-keys">
+          <legend className="sr-only">Клавиши консоли</legend>
+          {[
+            ['Tab', '\t', 'Tab · автодополнение'],
+            ['↑', '\u001b[A', 'Предыдущая команда'],
+            ['↓', '\u001b[B', 'Следующая команда'],
+            ['Esc', '\u001b', 'Escape'],
+          ].map(([label, data, description]) => (
+            <Button
+              key={label}
+              variant="outline"
+              aria-label={description}
+              disabled={state !== 'ready'}
+              onClick={() => sendKey(data)}
+            >
+              {label}
+            </Button>
+          ))}
+        </fieldset>
+      )}
     </>
   );
 }

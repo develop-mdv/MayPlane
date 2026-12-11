@@ -1698,6 +1698,14 @@ export function createHub(
       if (plan.kind === 'machine') deletingMachines.delete(plan.id);
     }
   }
+  function workspaceLocation(id, kind) {
+    const work = load(id, kind);
+    const target = machine(work.machineId);
+    assert(!deletingSessions.has(id) && !deletingProjects.has(id), 'Рабочая папка удаляется из панели', 409);
+    const cwd = work.path || work.cwd ||
+      (work.projectId ? load(work.projectId, 'workspace').path : undefined);
+    return { target, cwd };
+  }
   async function handle(path, method, body, send, ownerId, attachments = []) {
     if (!path.startsWith('/api/hub')) return false;
     if (path === '/api/hub/notifications/push') {
@@ -1721,12 +1729,8 @@ export function createHub(
     const files = path.match(/^\/api\/hub\/(projects|sessions)\/([a-f0-9-]+)\/files\/(tree|file|git|patch)$/);
     if (files && method === 'POST') {
       const [, kind, id, operation] = files;
-      const work = load(id, kind === 'projects' ? 'workspace' : 'session');
-      const m = machine(work.machineId);
-      assert(!deletingSessions.has(id) && !deletingProjects.has(id), 'Рабочая папка удаляется из панели', 409);
-      const root = work.path || work.cwd || (work.projectId
-        ? load(work.projectId, 'workspace').path : await resolveHome(m));
-      send(await inspect(m, operation, { ...body, root }));
+      const { target, cwd } = workspaceLocation(id, kind === 'projects' ? 'workspace' : 'session');
+      send(await inspect(target, operation, { ...body, root: cwd || await resolveHome(target) }));
       return true;
     }
     const history = path.match(/^\/api\/hub\/sessions\/([a-f0-9-]+)\/changes(?:\/([a-f0-9-]+))?$/);
@@ -3100,6 +3104,7 @@ export function createHub(
   sampler.unref();
   return {
     handle,
+    sessionLocation: (id) => workspaceLocation(id, 'session'),
     connectors,
     close() {
       nativeSessions.close();

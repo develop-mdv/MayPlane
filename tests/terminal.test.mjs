@@ -9,6 +9,7 @@ import { WebSocket } from 'ws';
 import { openStore } from '../runner/store.mjs';
 import { createApp } from '../runner/server.mjs';
 import { fingerprint } from '../runner/ssh.mjs';
+import { q } from '../runner/security.mjs';
 const waitFor = async (fn) => {
   const deadline = Date.now() + 5000;
   while (!fn()) {
@@ -23,6 +24,7 @@ test('terminal: real SSH PTY, input, resize, ticket binding and disconnect clean
   const clients = new Set();
   let pty,
     windowSize,
+    command,
     received = '';
   const ssh = new ssh2.Server({ hostKeys: [rsa] }, (client) => {
     clients.add(client);
@@ -52,6 +54,10 @@ test('terminal: real SSH PTY, input, resize, ticket binding and disconnect clean
             channel.write(data);
           });
         });
+        session.on('exec', (accept, _reject, info) => {
+          command = info.command;
+          accept().write('chat-shell\r\n');
+        });
       }),
     );
   });
@@ -71,6 +77,16 @@ test('terminal: real SSH PTY, input, resize, ticket binding and disconnect clean
   };
   config.fingerprint = await fingerprint(config);
   store.save('servers', config);
+  const projectId = randomUUID();
+  const projectPath = "/work/Project's folder";
+  store.save('settings', { id: projectId, recordType: 'workspace', machineId: id, path: projectPath }, {});
+  const chatId = randomUUID();
+  const cwd = '/work/chat folder';
+  store.save('settings', { id: chatId, recordType: 'session', machineId: id, projectId, cwd }, {});
+  const legacyChatId = randomUUID();
+  store.save('settings', { id: legacyChatId, recordType: 'session', machineId: id, projectId }, {});
+  const otherMachineId = randomUUID();
+  store.save('servers', { ...config, id: otherMachineId, transport: 'local' });
   const { server, terminals } = createApp({
     store,
     token: 'owner-token',
@@ -92,14 +108,16 @@ test('terminal: real SSH PTY, input, resize, ticket binding and disconnect clean
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  async function ticket(extra = {}) {
-    return fetch(base + `/api/servers/${id}/terminal-ticket`, {
+  async function ticket(extra = {}, body, machineId = id) {
+    return fetch(base + `/api/servers/${machineId}/terminal-ticket`, {
       method: 'POST',
       headers: {
         Authorization: 'Bearer owner-token',
         Origin: origin,
+        ...(body && { 'Content-Type': 'application/json' }),
         ...extra,
       },
+      ...(body && { body: JSON.stringify(body) }),
     });
   }
   const open = (key, site = origin, target = id) => {
@@ -148,6 +166,25 @@ test('terminal: real SSH PTY, input, resize, ticket binding and disconnect clean
   );
   assert.equal(windowSize.rows, 40);
   assert.match(await rejected(open(key)), /403/);
+  assert.equal((await ticket({}, { sessionId: randomUUID() })).status, 404);
+  assert.equal((await ticket({}, { sessionId: chatId }, otherMachineId)).status, 409);
+  for (const [sessionId, path] of [[chatId, cwd], [legacyChatId, projectPath]]) {
+    const response = await ticket({}, { sessionId, cwd: '/ignored' });
+    assert.equal(response.status, 201);
+    const chat = open((await response.json()).ticket);
+    const ready = [];
+    chat.on('message', (data, binary) => {
+      if (binary) return;
+      const { type } = JSON.parse(data);
+      ready.push(type);
+      if (type === 'connected')
+        chat.send(JSON.stringify({ type: 'resize', cols: 80, rows: 24 }));
+    });
+    await waitFor(() => ready.includes('ready'));
+    assert.equal(command, 'sh -c ' + q('cd ' + q(path) + ' && exec "${SHELL:-/bin/sh}" -i'));
+    chat.close();
+    await waitFor(() => chat.readyState === WebSocket.CLOSED);
+  }
   const expired = (await (await ticket()).json()).ticket;
   now += 31000;
   assert.match(await rejected(open(expired)), /403/);
