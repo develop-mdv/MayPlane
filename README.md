@@ -48,6 +48,7 @@ Choose local-only access, HTTPS by public IP, or HTTPS by hostname. See the [sel
 ## Project links
 
 - [Installation demo and screenshot gallery](docs/demo.md)
+- [Service cards and custom dashboards](docs/services.md)
 - [Agent integrations](docs/agents.md)
 - [Architecture and workspace model](docs/architecture.md) (Russian)
 - [Report a bug or suggest a feature](https://github.com/develop-mdv/MayPlane/issues/new/choose)

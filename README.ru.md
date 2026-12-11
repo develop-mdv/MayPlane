@@ -49,6 +49,7 @@ sudo bash scripts/install.sh
 
 - [Видео установки и галерея скриншотов](docs/demo.md)
 - [Подробное руководство по проектам, чатам и агентам](docs/workspace-guide.ru.md)
+- [Кастомные карточки сервисов и готовый пример](docs/services.ru.md)
 - [Подключение домашних компьютеров](docs/hosted-workspace.md)
 - [Сообщить об ошибке или предложить идею](https://github.com/develop-mdv/MayPlane/issues/new/choose)
 - [Сообщить об уязвимости приватно](SECURITY.md)
