@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { Fragment, type AriaAttributes } from 'react';
 import {
   Select,
@@ -39,9 +41,11 @@ export function WorkspaceSelect({
   onValueChange,
   disabled,
   required,
-  placeholder = 'Выберите значение',
+  placeholder: customPlaceholder,
   ...label
 }: Props) {
+  const { t } = useLanguage();
+  const placeholder = customPlaceholder ?? t('Select a value');
   const selected = options.find((option) => option.value === value);
   const groups = [...new Set(options.map((option) => option.group || ''))];
 
@@ -99,7 +103,7 @@ export function WorkspaceSelect({
           );
         })}
         {!options.length && (
-          <p className="workspace-options-empty">Нет вариантов</p>
+          <p className="workspace-options-empty">{t('No options')}</p>
         )}
       </SelectContent>
     </Select>

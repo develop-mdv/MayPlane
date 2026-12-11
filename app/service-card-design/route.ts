@@ -17,11 +17,11 @@ const policy = [
   'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox',
 ].join('; ');
 
-const document = `<!doctype html>
-<html lang="ru">
+const document = (russian: boolean) => `<!doctype html>
+<html lang="${russian ? 'ru' : 'en'}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Оформление сервиса</title>
+<title>${russian ? 'Оформление сервиса' : 'Service card design'}</title>
 <style>
   *, *::before, *::after { box-sizing: border-box; }
   html { color-scheme: dark; }
@@ -35,8 +35,9 @@ const document = `<!doctype html>
 <script>${serviceDesignScript}</script>
 </html>`;
 
-export function GET() {
-  return new Response(document, {
+export function GET(request: Request) {
+  const russian = new URL(request.url).searchParams.get('lang') === 'ru';
+  return new Response(document(russian), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy': policy,

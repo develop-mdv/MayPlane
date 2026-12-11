@@ -1,4 +1,6 @@
 'use client';
+
+import { LanguageSelect, useLanguage } from '@/components/language';
 import { WorkspaceSelect } from './workspace-select';
 import { OwnerSettings } from './panel-auth';
 import { useEffect, useRef, useState } from 'react';
@@ -7,6 +9,7 @@ import {
   Bell,
   Fingerprint,
   KeyRound,
+  Languages,
   LockKeyhole,
   Plus,
   ShieldCheck,
@@ -37,6 +40,7 @@ export function NewProject({
   onSaved: (p: HubProject) => void;
   onAddMachine: () => void;
 }) {
+  const { t } = useLanguage();
   const [name, setName] = useState(''),
     [machineId, setMachineId] = useState(machines[0]?.id || ''),
     [path, setPath] = useState(''),
@@ -47,8 +51,8 @@ export function NewProject({
   const machine = machines.find((m) => m.id === machineId);
   return (
     <Modal
-      title="Добавить проект"
-      description="Проект — это рабочая папка на одной из ваших машин. Все диалоги сохраняют её контекст."
+      title={t('Add project')}
+      description={t('A project is a work folder on one of your machines, and all the dialogues keep the context of that folder.')}
       onClose={onClose}
       initialFocus={nameInput}
     >
@@ -73,19 +77,19 @@ export function NewProject({
           }
         }}
       >
-        <Field label="Название проекта">
+        <Field label={t('Project name')}>
           <input
             required
             ref={nameInput}
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Мой проект"
+            placeholder={t('My project')}
             maxLength={80}
           />
         </Field>
-        <Field label="Машина">
+        <Field label={t('Machine')}>
           <WorkspaceSelect
-            aria-label="Машина"
+            aria-label={t('Machine')}
             required
             value={machineId}
             onValueChange={(choice) => {
@@ -93,34 +97,32 @@ export function NewProject({
               setPath('');
             }}
             options={[
-              { value: '', label: 'Выберите машину', disabled: true },
+              { value: '', label: t('Select a machine'), disabled: true },
               ...machines.map((m) => ({
                 value: m.id,
-                label: `${m.name} · ${m.transport === 'local' ? 'Хост панели' : m.region || m.host}`,
+                label: `${m.name} · ${m.transport === 'local' ? t('Panel host') : m.region || m.host}`,
               })),
             ]}
           />
         </Field>
         {!machines.length && (
           <button type="button" className="hub-button" onClick={onAddMachine}>
-            <Plus size={15} />
-            Сначала подключить машину
-          </button>
+            <Plus size={15} />{t('Connect a machine first')}</button>
         )}
         <PathField
           api={hub.api}
           machineId={machine?.id}
           machineName={machine?.name}
           platform={machine?.platform}
-          label="Рабочая папка"
-          hint="Выберите существующую папку на машине или введите её полный путь."
+          label={t('Working directory')}
+          hint={t('Select an existing folder on the machine or enter its full path.')}
           value={path}
           onChange={setPath}
           required
         />
         <Field
-          label="Git-репозиторий · необязательно"
-          hint="Ссылка для быстрого перехода. Git использует доступы, настроенные на машине проекта."
+          label={t('Git repository · not necessarily')}
+          hint={t('Link for quick transition. Git uses accesses configured on the project machine.')}
         >
           <input
             type="url"
@@ -131,29 +133,28 @@ export function NewProject({
         </Field>
         <ErrorText error={error} />
         <div className="form-actions">
-          <button type="button" className="hub-button" onClick={onClose}>
-            Отмена
-          </button>
-          <Submit busy={busy}>Добавить проект</Submit>
+          <button type="button" className="hub-button" onClick={onClose}>{t('Cancel')}</button>
+          <Submit busy={busy}>{t('Add project')}</Submit>
         </div>
       </form>
     </Modal>
   );
 }
-export type SettingsSection = 'accounts' | 'access' | 'security' | 'notifications';
+export type SettingsSection = 'accounts' | 'access' | 'security' | 'notifications' | 'language';
 const settingsSections = [
   {
     id: 'accounts',
-    label: 'Аккаунты агентов',
-    short: 'Аккаунты',
+    label: 'Agent accounts',
+    short: 'Accounts',
     icon: UsersRound,
   },
-  { id: 'notifications', label: 'Уведомления', short: 'Уведомления', icon: Bell },
-  { id: 'access', label: 'Доступ к панели', short: 'Доступ', icon: KeyRound },
+  { id: 'notifications', label: 'Notifications', short: 'Notifications', icon: Bell },
+  { id: 'language', label: 'Language', short: 'Language', icon: Languages },
+  { id: 'access', label: 'Panel access', short: 'Access', icon: KeyRound },
   {
     id: 'security',
-    label: 'Безопасность',
-    short: 'Безопасность',
+    label: 'Security',
+    short: 'Security',
     icon: ShieldCheck,
   },
 ] as const;
@@ -161,23 +162,23 @@ const settingsSections = [
 const securityNotes = [
   {
     icon: LockKeyhole,
-    title: 'Шифрование данных',
-    text: 'Панель хранит SSH-пароли, ключи, токены аккаунтов и историю диалогов с шифрованием AES-256-GCM. Ключ шифрования хранится отдельно от базы.',
+    title: 'Data encryption',
+    text: 'MayPlane encrypts SSH passwords, keys, account tokens, and chat history with AES-256-GCM. It stores the encryption key separately from the database.',
   },
   {
     icon: UsersRound,
-    title: 'Аккаунты агентов',
-    text: 'Codex получает доступ к аккаунту на время работы процесса. OpenCode использует отдельные профили. Для OAuth в OpenCode доступен один активный чат на аккаунт, а API-ключ поддерживает параллельные чаты.',
+    title: 'Agent accounts',
+    text: 'Codex accesses the account while its process runs. OpenCode uses separate profiles. Each OpenCode OAuth account supports one active chat. API keys support concurrent chats.',
   },
   {
     icon: ShieldCheck,
-    title: 'Разрешения в чате',
-    text: 'Codex работает в песочнице проекта и запрашивает дополнительные права. OpenCode запрашивает доступ к инструментам и выполняет действия с правами пользователя машины.',
+    title: 'Chat permissions',
+    text: 'Codex uses a project sandbox and requests additional permissions. OpenCode asks for tool access and runs with the machine user’s permissions.',
   },
   {
     icon: Fingerprint,
-    title: 'Вход владельца',
-    text: 'Вход в личную панель защищён логином и паролем. При установке для доступа через интернет настраиваются HTTPS и продление сертификата. Сервер разработки слушает 127.0.0.1.',
+    title: 'Owner sign-in',
+    text: 'The owner signs in with a username and password. The installer configures HTTPS and certificate renewal when you choose Internet access. The development server listens on 127.0.0.1.',
   },
 ];
 
@@ -196,6 +197,7 @@ export function SettingsPanel({
   onSection: (value: SettingsSection) => void;
   onMachine: (id: string) => void;
 }) {
+  const { t } = useLanguage();
   const [hostSshUser, setHostSshUser] = useState<'root' | 'mayplane' | null>(null);
   const [savingHost, setSavingHost] = useState(false);
   const [hostError, setHostError] = useState('');
@@ -212,7 +214,7 @@ export function SettingsPanel({
     if (!switchingUser) return;
     const timer = setTimeout(() => {
       setRequestedUser(null);
-      setHostError('Подтверждение запуска не получено. Проверьте journalctl -u mayplane-service-user-change на сервере.');
+      setHostError('MayPlane could not confirm the restart. Check journalctl -u mayplane-service-user-change on the server.');
     }, 90000);
     return () => clearTimeout(timer);
   }, [switchingUser]);
@@ -225,15 +227,15 @@ export function SettingsPanel({
           className="settings-tabs"
         >
           <header className="settings-heading">
-            <h1>Настройки</h1>
+            <h1>{t('Settings')}</h1>
             <TabsList
               className="settings-tab-list"
-              aria-label="Раздел настроек"
+              aria-label={t('Settings section')}
             >
               {settingsSections.map(({ id, label, short, icon: Icon }) => (
-                <TabsTrigger key={id} value={id} aria-label={label}>
+                <TabsTrigger key={id} value={id} aria-label={t(label)}>
                   <Icon size={16} aria-hidden="true" />
-                  {short}
+                  {t(short)}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -247,21 +249,32 @@ export function SettingsPanel({
           <TabsContent value="notifications">
             <ReplySettings notifications={notifications} />
           </TabsContent>
+          <TabsContent value="language">
+            <section className="settings-section">
+              <header className="settings-section-heading">
+                <h2>{t('Language')}</h2>
+                <p>{t('Choose the language for this browser.')}</p>
+              </header>
+              <div className="settings-surface language-settings">
+                <LanguageSelect />
+              </div>
+            </section>
+          </TabsContent>
           <TabsContent value="security">
             {hub.data.host?.platform === 'linux' && (
               <section className="settings-section">
                 <header className="settings-section-heading">
-                  <h2>Доступ к хосту панели</h2>
+                  <h2>{t('Access to the panel host')}</h2>
                 </header>
                 <div className="settings-surface">
                   {serviceUser && (
                     <div className="settings-info-row">
                       <span className="settings-row-icon"><ShieldCheck size={19} /></span>
                       <div>
-                        <h3>Служба MayPlane работает от {serviceUser}</h3>
+                        <h3>{t('MayPlane runs as') + ' '}{serviceUser}</h3>
                         <p>{serviceUser === 'root'
-                          ? 'У панели и локальных агентов есть права администратора хоста.'
-                          : 'Для переключения службы на root подключите root по SSH ниже.'}</p>
+                          ? t('The panel and local agents have host administrator rights.')
+                          : t('To switch the service to root, connect root to SSH below.')}</p>
                         <div className="form-actions">
                           <button
                             type="button"
@@ -272,7 +285,7 @@ export function SettingsPanel({
                               setServiceUserDialog(nextServiceUser);
                             }}
                           >
-                            {switchingUser ? 'Перезапускаем MayPlane…' : `Запустить службу от ${nextServiceUser}`}
+                            {switchingUser ? t('Relaunching MayPlane…') : t('Run service as {0}', nextServiceUser)}
                           </button>
                         </div>
                         {!serviceUserDialog && <ErrorText error={hostError} />}
@@ -285,13 +298,11 @@ export function SettingsPanel({
                       <div className="settings-info-row" key={username}>
                         <span className="settings-row-icon"><KeyRound size={19} /></span>
                         <div>
-                          <h3>{machine?.name || `SSH под ${username}`}</h3>
-                          <p>{username === 'root' ? 'Для чатов и команд с правами администратора.' : 'Для чатов и команд с правами пользователя mayplane.'}</p>
+                          <h3>{machine?.name || t('SSH as {0}', username)}</h3>
+                          <p>{username === 'root' ? t('For chat rooms and teams with administrator rights.') : t('For chat rooms and commands with mayplane user rights.')}</p>
                           <div className="form-actions">
                             {machine && (
-                              <button type="button" className="hub-button" onClick={() => onMachine(machine.id)}>
-                                Открыть подключение
-                              </button>
+                              <button type="button" className="hub-button" onClick={() => onMachine(machine.id)}>{t('Open the connection')}</button>
                             )}
                             <button
                               type="button"
@@ -299,7 +310,7 @@ export function SettingsPanel({
                               disabled={!ws.connection}
                               onClick={() => setHostSshUser(username)}
                             >
-                              {machine ? 'Настроить SSH' : `Подключить ${username}`}
+                              {machine ? t('Set up SSH') : t('Connect {0}', username)}
                             </button>
                           </div>
                         </div>
@@ -311,7 +322,7 @@ export function SettingsPanel({
             )}
             <section className="settings-section">
               <header className="settings-section-heading">
-                <h2>Защита рабочего пространства</h2>
+                <h2>{t('Workspace protection')}</h2>
               </header>
               <div className="settings-surface">
                 {securityNotes.map(({ icon: Icon, title, text }) => (
@@ -320,8 +331,8 @@ export function SettingsPanel({
                       <Icon size={19} />
                     </span>
                     <div>
-                      <h3>{title}</h3>
-                      <p>{text}</p>
+                      <h3>{t(title)}</h3>
+                      <p>{t(text)}</p>
                     </div>
                   </div>
                 ))}
@@ -337,8 +348,7 @@ export function SettingsPanel({
             href="https://github.com/develop-mdv/MayPlane"
             target="_blank"
             rel="noreferrer"
-          >
-            Репозиторий проекта <ArrowUpRight size={14} />
+          >{t('Project repository') + ' '}<ArrowUpRight size={14} />
           </a>
         </div>
       </div>
@@ -356,16 +366,16 @@ export function SettingsPanel({
       )}
       {serviceUserDialog && (
         <Modal
-          title={`Запустить MayPlane от ${serviceUserDialog}?`}
+          title={t('Run MayPlane as {0}?', serviceUserDialog)}
           description={serviceUserDialog === 'root'
-            ? 'Сама панель и агенты на «Хосте панели» получат права администратора. Служба перезапустится и будет использовать профиль root.'
-            : 'MayPlane перезапустится и вернёт локальным агентам профиль пользователя mayplane.'}
+            ? t('The panel and local agents will gain administrator permissions on the host. MayPlane will restart and use the root profile.')
+            : t('MayPlane will restart and return the mayplane user profile to local agents.')}
           onClose={() => { if (!savingHost) setServiceUserDialog(null); }}
         >
           <div className="hub-form">
             <ErrorText error={hostError} />
             <div className="form-actions">
-              <button type="button" className="hub-button" disabled={savingHost} onClick={() => setServiceUserDialog(null)}>Отмена</button>
+              <button type="button" className="hub-button" disabled={savingHost} onClick={() => setServiceUserDialog(null)}>{t('Cancel')}</button>
               <button type="button" className="hub-button primary" disabled={savingHost} onClick={async () => {
                 setSavingHost(true);
                 setHostError('');
@@ -382,7 +392,7 @@ export function SettingsPanel({
                 } finally {
                   setSavingHost(false);
                 }
-              }}>Подтвердить</button>
+              }}>{t('Confirm')}</button>
             </div>
           </div>
         </Modal>

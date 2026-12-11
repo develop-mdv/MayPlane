@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
@@ -29,6 +31,7 @@ export function ReplyBanner({
   onOpen: (session?: AgentSession, request?: number) => void;
   onDismiss: () => void;
 }) {
+  const { t } = useLanguage();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const arrivals = notices
@@ -48,10 +51,10 @@ export function ReplyBanner({
       ? chats[0]
       : undefined;
   const title = request
-    ? requestTitle(request.kind)
+    ? t(requestTitle(request.kind))
     : single
-      ? providerNames[single.provider] + ' ответил'
-      : 'Новые ответы агентов';
+      ? providerNames[single.provider] + (' ' + t('replied'))
+      : t('New agent replies');
   const detail = single ? single.title : chats.map((s) => s.title).join(' · ');
   const preview = (
     request ||
@@ -76,8 +79,8 @@ export function ReplyBanner({
         {...pauseDismissal}
         aria-label={
           single
-            ? `Открыть чат «${single.title}»`
-            : 'Открыть чаты с новыми ответами'
+            ? t('Open chat "{0}"', single.title)
+            : t('Open chats with new answers')
         }
         onClick={() => {
           onDismiss();
@@ -103,7 +106,7 @@ export function ReplyBanner({
       <button
         type="button"
         className="icon-button"
-        aria-label="Скрыть уведомление"
+        aria-label={t('Hide the notice')}
         onClick={onDismiss}
         {...pauseDismissal}
       >
@@ -118,6 +121,7 @@ export function ReplySettings({
 }: {
   notifications: ReplyNotifications;
 }) {
+  const { t } = useLanguage();
   const {
     settings,
     permission,
@@ -132,49 +136,46 @@ export function ReplySettings({
   const [busy, setBusy] = useState(false);
   const desktopHint =
     permission === 'denied'
-      ? 'Уведомления заблокированы в настройках этого сайта.'
+      ? t('Notifications are blocked in the settings of this site.')
       : permission === 'unavailable'
-        ? 'В этом браузере системные уведомления недоступны.'
+        ? t('In this browser, system notifications are not available.')
         : pushSupported && !pushFailed
           ? settings.desktop && !pushReady
-            ? 'Подключаем доставку при закрытой вкладке.'
-            : 'Приходят, даже если окно свёрнуто или вкладка закрыта.'
-          : 'Приходят, пока вкладка MayPlane открыта в фоне.';
+            ? t('Connect delivery with a closed tab.')
+            : t('They come even if the window is closed or the tab is closed.')
+          : t('Come while the MayPlane tab is open in the background.');
   const rows = [
     {
       key: 'sound',
       icon: Volume2,
-      title: 'Звуковой сигнал',
-      hint: 'Две тихие ноты в панели. Для пушей используется звук системы.',
+      title: t('Notification sound'),
+      hint: t('Play two soft notes in the panel. Push notifications use the system sound.'),
     },
     {
       key: 'banner',
       icon: Bell,
-      title: 'Карточка в панели',
-      hint: 'Переход к ответу или запросу в другом чате.',
+      title: t('Card in the panel'),
+      hint: t('Jump to a reply or request in another chat.'),
     },
     {
       key: 'desktop',
       icon: Monitor,
-      title: 'Системные уведомления',
+      title: t('System notifications'),
       hint: desktopHint,
     },
     {
       key: 'previews',
       icon: MessageSquareCheck,
-      title: 'Текст в пушах',
-      hint: 'Название чата, начало ответа или суть запроса.',
+      title: t('Push notification previews'),
+      hint: t('The name of the chat, the beginning of the response or the essence of the request.'),
     },
   ] as const;
   return (
     <section className="settings-section">
       <header className="settings-section-heading">
         <div>
-          <h2>Ответы и запросы агентов</h2>
-          <p>
-            Пока вы читаете последние сообщения, сигналом отмечаются только
-            запросы агента.
-          </p>
+          <h2>{t('Responses and requests from agents')}</h2>
+          <p>{t('While you’re reading the latest messages, only the agent’s requests are flagged.')}</p>
         </div>
       </header>
       <div className="settings-surface">
@@ -196,21 +197,18 @@ export function ReplySettings({
                       setFeedback(
                         (await play(true))
                           ? ''
-                          : 'Не удалось воспроизвести звук. Попробуйте ещё раз.',
+                          : t('I couldn\'t make the sound. Try it again.'),
                       )
                     }
                   >
-                    <Play size={12} /> Послушать
-                  </button>
+                    <Play size={12} />{' ' + t('Listen')}</button>
                 )}
                 {key === 'desktop' && pushFailed && (
                   <button
                     className="reply-preview"
                     type="button"
                     onClick={retryPush}
-                  >
-                    Подключить доставку при закрытой вкладке
-                  </button>
+                  >{t('Connect delivery with a closed tab')}</button>
                 )}
               </div>
               <Switch
@@ -235,11 +233,11 @@ export function ReplySettings({
                       Notification.permission === 'default'
                     )
                       setFeedback(
-                        'Чтобы включить уведомления, разрешите их в браузере.',
+                        t('To enable notifications, allow them in the browser.'),
                       );
                   } catch {
                     setFeedback(
-                      'Не удалось изменить настройки системных уведомлений. Попробуйте ещё раз.',
+                      t('Couldn\'t change the system notification settings. Try again.'),
                     );
                   } finally {
                     if (key === 'desktop') setBusy(false);

@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { useState } from 'react';
 import { ArrowUpRight, Check, LoaderCircle, Settings2 } from 'lucide-react';
 import type {
@@ -23,6 +25,7 @@ import { CopyButton, ErrorText } from './hub-ui';
 import { ServiceDesign, type ServiceDesignSubject } from './service-design';
 
 function ServiceFieldValue({ field }: { field: ServiceCardField }) {
+  const { t } = useLanguage();
   const link = serviceFieldLink(field);
   if (link) {
     return (
@@ -48,7 +51,7 @@ function ServiceFieldValue({ field }: { field: ServiceCardField }) {
         <code>{field.value}</code>
         <CopyButton
           value={field.value}
-          label={'Скопировать · ' + field.label}
+          label={(t('Copy ·') + ' ') + field.label}
         />
       </span>
     );
@@ -71,15 +74,16 @@ function ServiceMetricValue({
   source: string;
   preview: boolean;
 }) {
+  const { t } = useLanguage();
   const { path, unit, warningAt, criticalAt, alertWhen } = metric;
   const direction = alertWhen === 'below' ? '≤' : '≥';
   const thresholds = [
     warningAt === undefined
       ? ''
-      : 'Внимание ' + direction + ' ' + metricText(warningAt, unit),
+      : (t('Attention') + ' ') + direction + ' ' + metricText(warningAt, unit),
     criticalAt === undefined
       ? ''
-      : 'Критично ' + direction + ' ' + metricText(criticalAt, unit),
+      : (t('Critically') + ' ') + direction + ' ' + metricText(criticalAt, unit),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -89,20 +93,20 @@ function ServiceMetricValue({
         <code>{path}</code>
         {unit && ' · ' + unit}
         <small>
-          {metric.source === 'runtime' ? 'Метрика среды выполнения' : source}
+          {metric.source === 'runtime' ? t('Performance environment metric') : source}
         </small>
         {thresholds && <small>{thresholds}</small>}
       </>
     );
   }
-  if (value === undefined || !Number.isFinite(value)) return 'Нет данных';
+  if (value === undefined || !Number.isFinite(value)) return t('No data');
   const tone = serviceMetricTone(metric, value);
   return (
     <span className="service-widget-measure" title={thresholds || undefined}>
       {metricText(value, unit)}
       {(tone === 'danger' || tone === 'warning') && (
         <span className="service-widget-badge" data-tone={tone}>
-          {tone === 'danger' ? 'Критично' : 'Внимание'}
+          {tone === 'danger' ? t('Critically') : t('Attention')}
         </span>
       )}
     </span>
@@ -183,6 +187,7 @@ export function ServiceDashboard({
   values?: Record<string, number>;
   preview?: boolean;
 }) {
+  const { t } = useLanguage();
   const standard = (
     <StandardDashboard
       configuration={configuration}
@@ -202,7 +207,7 @@ export function ServiceDashboard({
         allServiceMetrics(configuration).length > 0 ||
         !!configuration.sections?.length) && (
         <details className="service-design-data">
-          <summary>Поля и метрики</summary>
+          <summary>{t('Fields and metrics')}</summary>
           {standard}
         </details>
       )}
@@ -211,12 +216,12 @@ export function ServiceDashboard({
 }
 
 const cardDetailLabels: Record<keyof ServiceCardDetails, string> = {
-  name: 'Название',
-  description: 'Описание',
-  environment: 'Окружение',
-  notes: 'Заметки',
-  url: 'Адрес приложения',
-  repo: 'Репозиторий',
+  name: 'Name',
+  description: 'Description',
+  environment: 'Environment',
+  notes: 'Notes',
+  url: 'Application URL',
+  repo: 'Repository',
 };
 
 export function ServiceCustomizationCard({
@@ -234,6 +239,7 @@ export function ServiceCustomizationCard({
   onRefresh: () => Promise<void>;
   onOpen: (id: string) => void;
 }) {
+  const { t } = useLanguage();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const configuration = draft.configuration;
@@ -265,17 +271,17 @@ export function ServiceCustomizationCard({
   return (
     <section
       className="chat-service-batch"
-      aria-label="Предпросмотр оформления карточки"
+      aria-label={t('Preview of registration of the card')}
     >
       <div className="chat-service-batch-heading">
         <Settings2 size={17} />{' '}
-        <strong>{draft.serviceName} · оформление</strong>
+        <strong>{draft.serviceName}{' ' + t('· design')}</strong>
       </div>
       {draft.warning && <p className="hub-note">{draft.warning}</p>}
       {draft.replaced && (
-        <p className="hub-note">В чате есть более новое предложение.</p>
+        <p className="hub-note">{t('There’s a newer suggestion in this chat.')}</p>
       )}
-      {!service && <p className="hub-note">Сервис больше недоступен.</p>}
+      {!service && <p className="hub-note">{t('The service is no longer available.')}</p>}
       {configuration && (
         <>
           {draft.card && (
@@ -286,12 +292,12 @@ export function ServiceCustomizationCard({
                 const label = cardDetailLabels[key];
                 return (
                   <div key={key}>
-                    <dt>{label}</dt>
+                    <dt>{t(label)}</dt>
                     <dd>
                       <ServiceFieldValue
                         field={{
                           label,
-                          value: value || 'Будет очищено',
+                          value: value || t('It\'ll be cleaned'),
                           type: 'note',
                         }}
                       />
@@ -302,9 +308,7 @@ export function ServiceCustomizationCard({
             </dl>
           )}
           {draft.removedDesign && (
-            <p className="hub-note">
-              Будет восстановлено стандартное оформление.
-            </p>
+            <p className="hub-note">{t('The standard design will be restored.')}</p>
           )}
           {!draft.card &&
             !draft.removedDesign &&
@@ -312,9 +316,7 @@ export function ServiceCustomizationCard({
             !configuration.fields.length &&
             !configuration.metrics.length &&
             !configuration.sections?.length && (
-              <p className="hub-note">
-                Дополнительных полей и метрик в этой версии нет.
-              </p>
+              <p className="hub-note">{t('There are no additional fields or metrics in this version.')}</p>
             )}
           <ServiceDashboard
             configuration={configuration}
@@ -322,7 +324,7 @@ export function ServiceCustomizationCard({
             preview
           />
           {!!removed.length && (
-            <p className="hub-note">Будут убраны · {removed.join(', ')}</p>
+            <p className="hub-note">{t('Will be removed') + ' '}{removed.join(', ')}</p>
           )}
         </>
       )}
@@ -332,15 +334,13 @@ export function ServiceCustomizationCard({
           {draft.appliedAt ? (
             <>
               <span className="hub-note">
-                <Check size={14} /> Применено
-              </span>
+                <Check size={14} />{' ' + t('Applied')}</span>
               {service && (
                 <button
                   type="button"
                   className="hub-button"
                   onClick={() => onOpen(draft.serviceId)}
-                >
-                  Открыть карточку <ArrowUpRight size={14} />
+                >{t('Open the card') + ' '}<ArrowUpRight size={14} />
                 </button>
               )}
             </>
@@ -355,9 +355,7 @@ export function ServiceCustomizationCard({
                 <LoaderCircle size={14} className="spin" />
               ) : (
                 <Check size={14} />
-              )}
-              Применить к карточке
-            </button>
+              )}{t('Apply to the card')}</button>
           )}
         </div>
       )}

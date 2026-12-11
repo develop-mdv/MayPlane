@@ -1,213 +1,75 @@
-# Self-hosted MayPlane
+# Self-host MayPlane
 
-Панель для одного владельца. Доступ к панели позволяет управлять подключёнными машинами и разрешениями агентов, поэтому устанавливайте её на доверенный хост с постоянным диском.
+English · [Русский](self-hosting.ru.md)
 
-## Быстрая установка
+MayPlane runs as a single-owner panel. The system installer targets Ubuntu and Debian with systemd on amd64 and arm64. For a local checkout with Node.js 24 LTS, follow the [README](../README.md#run-on-your-computer).
 
-Поддерживаются Ubuntu/Debian с systemd, amd64/arm64. Нужен доступ sudo. Node.js 24 и Caddy установщик скачивает из официальных релизов с проверкой контрольных сумм: SHA-256 для Node и SHA-512 для Caddy. Системный Node и существующий веб-сервер не заменяются. По умолчанию служба работает от `mayplane`. Caddy работает от `mayplane-proxy`, а сборка выполняется от отдельного непривилегированного пользователя.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o /tmp/mayplane-install.sh && sudo bash /tmp/mayplane-install.sh
-```
-
-Альтернатива — клонировать опубликованный репозиторий и выполнить `sudo bash scripts/install.sh`. Из клона устанавливается его текущий коммит `HEAD`; незакоммиченные файлы не копируются. Ветка обновлений — `main`.
-
-Режим можно передать сразу:
+## Install a release
 
 ```sh
-# Без открытия сети
-sudo bash scripts/install.sh --mode local
-
-# Доверенный HTTPS по публичному IP
-sudo bash scripts/install.sh --mode ip --address YOUR_PUBLIC_IP
-
-# HTTPS по домену с уже настроенными A/AAAA
-sudo bash scripts/install.sh --mode domain --address panel.example.com --email admin@example.com
+git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
+cd MayPlane
+bash scripts/install.sh --help
+bash scripts/install.sh --mode local --plan
+sudo bash scripts/install.sh
 ```
 
-В интерактивном режиме выберите **2 · Публичный IP + HTTPS**. Если установщик определит публичный адрес через ipify, он покажет его в квадратных скобках. Нажмите **Enter**, чтобы использовать этот IP, или введите другой. Команда `--mode ip` без `--address` в запуске без терминала использует определённый адрес автоматически. Если определить адрес не удалось, передайте его явно через `--address`.
+The installer builds the committed revision you checked out. It installs a Node.js 24 runtime and creates the `mayplane.service` systemd service. Save the owner username and generated password printed on first install. Change them under **Settings → Panel access**. The installer also registers a loopback SSH connection for the panel host.
 
-`--username owner` задаёт начальный логин. Пароль генерируется криптографически случайно и показывается один раз в терминале, в том числе при ошибке после создания пользователя. Сохраните его в менеджере паролей. Повторная установка сохраняет существующие credentials и ключ базы. Пароли не передаются аргументами команды и не записываются в конфигурацию открытым текстом.
-
-План без sudo и записи на диск можно посмотреть командой `bash scripts/install.sh --mode domain --address panel.example.com --plan`. `--print-caddy` показывает только будущий Caddyfile. Передайте IP явно, чтобы посмотреть план без сетевого запроса. Полная проверка DNS и доступности адреса выполняется при установке.
-
-## Три режима доступа и сертификаты
-
-| Режим | Адрес | Что открывается |
+| Mode | Browser URL | Requirements |
 | --- | --- | --- |
-| local | `http://127.0.0.1:8788` | Только loopback. Без выпуска сертификата и входящих сетевых портов |
-| ip | `https://YOUR_PUBLIC_IP` | Caddy на TCP 80/443, доверенный сертификат Let's Encrypt для IP |
-| domain | `https://panel.example.com` | Caddy на TCP 80/443, автоматический сертификат домена |
+| Local | `http://127.0.0.1:8788` | On a remote VPS, open the panel through an SSH tunnel. |
+| Public IP | `https://<public-ip>` | A globally reachable IPv4 or IPv6 address and free, externally reachable TCP ports 80 and 443. |
+| Domain | `https://panel.example.com` | Public A and/or AAAA records pointing to the server and free, externally reachable TCP ports 80 and 443. |
 
-Для IP нужен глобально маршрутизируемый IPv4/IPv6, не частный адрес LAN/CGNAT. За NAT перенаправьте TCP 80/443 на этот хост. Для домена все A/AAAA должны указывать на доступный хост панели; ошибочная AAAA может сорвать выпуск даже при рабочей A. Откройте 80/443 также в firewall провайдера/security group. Если UFW уже активен, установщик добавляет эти TCP-порты; он не включает firewall и не меняет правила SSH. Не публикуйте 8788/8789: приложение всегда слушает loopback.
+The network modes install Caddy as `mayplane-proxy.service`. It obtains and renews a publicly trusted certificate. The panel and frontend processes remain on loopback. If you already have a web server on ports 80 and 443, use local mode with your existing proxy.
 
-Установщик проверяет занятость портов и не останавливает чужие веб-серверы. Если 80/443 уже заняты, используйте local и свой HTTPS-прокси либо выделите отдельный хост. Публичный HTTP-вход без TLS не поддерживается.
-
-Caddy автоматически получает и продлевает сертификаты, сохраняет ACME-аккаунт и ключи в `/var/lib/mayplane-proxy`. Для IP используется профиль Let's Encrypt `shortlived` (сертификат примерно на 160 часов) и Caddy 2.11.8; служба постоянно следит за обновлением. Отдельный cron или ручной certbot не требуется. Порт 80 и исходящий HTTPS должны оставаться доступными после установки. Не удаляйте хранилище Caddy при обновлениях и резервном копировании.
-
-Установка ждёт успешного `/healthz` через HTTPS с обычной проверкой цепочки и имени сертификата. При ошибке DNS, недоступности ACME или занятых портах сообщает об ошибке и сохраняет данные; HTTP-обход и `--insecure` не включаются. При неудачном обновлении ранее работающей установки скрипт пытается вернуть старую версию и конфигурацию. База автоматически назад не откатывается.
-
-В **Настройки → Доступ к панели** видны состояние сертификата, издатель, дата окончания и управление продлением. Состояние проверяется каждую минуту при открытых настройках; недоступность или близкое окончание показываются явно. Это проверка текущего сертификата, а не обещание будущего успешного ACME-запроса: контролируйте доступность машины и журнал Caddy.
-
-## Постоянные маршруты сервисов
-
-В режимах `ip` и `domain` Caddy подключает `/etc/mayplane/routes.d/*.caddy` перед обработчиком панели. Каталог может быть пустым. Для каждого сервиса используйте отдельный файл с обработчиком `handle` или `handle_path` и его префиксом. Задайте точный путь и вложенные пути, если нужны оба.
-
-Например, в `/etc/mayplane/routes.d/status.caddy` разместите маршрут к сервису, который отвечает на `127.0.0.1:9001` и ожидает URL без префикса `/status-service`.
-
-```caddyfile
-handle_path /status-service/* {
-    reverse_proxy 127.0.0.1:9001
-}
-```
-
-Файл должен быть доступен для чтения пользователю `mayplane-proxy`. Для применения маршрутов без обновления панели выполните:
+For local mode on a VPS, forward the port from your workstation using its SSH client. Replace the example hostname and username:
 
 ```sh
-sudo bash /opt/mayplane/panel/current/scripts/install.sh --apply-proxy
+ssh -N -L 8788:127.0.0.1:8788 admin@panel.example.com
 ```
 
-Установщик проверяет общую конфигурацию с импортами от имени `mayplane-proxy`. Если проверка не проходит, он выводит диагностику Caddy и имя проблемного файла, когда ошибка относится к отдельному файлу. Действующий прокси продолжает работать, включая перезапуск с последней проверенной конфигурацией `/etc/mayplane/caddy.json`. При успешном применении Caddy перезапускается только при изменении его конфигурации или службы. Редактируйте файлы в `routes.d`. Установщик генерирует `Caddyfile` и проверенный снимок автоматически.
+## Connect another machine
 
-При переносе прежнего маршрута Local AI установщик копирует его в `routes.d/local-ai.caddy`, проверяет доступность `/local-ai/admin` и ответ `401` на `/local-ai/v1/models` без ключа. После проверки старый механизм запуска удаляется. Правила путей, ограничение тела запроса и авторизация провайдера сохраняются.
+- In **Servers**, add a Linux server over SSH. Use an account with the access needed for the projects you manage.
+- For a computer behind NAT, open **Servers → Connect a computer**. Select Windows, macOS, or Linux and run its pairing command on that computer. The one-time pairing code expires after five minutes. HTTPS panels accept outbound WSS connections. For a local panel and a computer on the same LAN, use the generated TLS pairing endpoint on port 8790.
+- Create a **Project** from an existing working directory. Use **Services** to link an existing container, Docker Compose service, or systemd unit. See the [agent guide](agents.md) for running agents in a project.
 
-## Вход и восстановление
+## Updates and diagnostics
 
-В настройках можно поменять логин и пароль, подтвердив текущий пароль. Новый пароль — минимум 15 символов. Другие входы и открытые SSH-консоли завершаются; история и аккаунты агентов сохраняются. Выход отзывает только текущую сессию. Активные ходы агентов продолжают работу.
-
-Сессия действует 12 часов; cookie HttpOnly/SameSite=Strict, на HTTPS также Secure. Попытки входа ограничены. Регистрации, ролей и общих командных пространств пока нет. Аккаунты агентов в настройках — отдельная сущность от логина владельца панели.
-
-Восстановление на установленном сервере:
-
-```sh
-cd /opt/mayplane/panel/current
-sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/panel/node/bin/node runner/setup.mjs --reset
-```
-
-Команда покажет новый случайный пароль. Все прежние сессии станут недействительны; перезапуск не нужен. Локально: `npm run auth:reset`. Для явно заданного пароля используйте `runner/setup.mjs --reset --password-stdin`, подавая секрет из защищённого источника, без его записи в shell history.
-
-## Данные, проекты и резервные копии
-
-| Путь | Содержимое |
-| --- | --- |
-| `/opt/mayplane/panel/current` | Ссылка на текущий release, файлы принадлежат root |
-| `/opt/mayplane/panel/node` | Частный Node.js 24 для панели |
-| `/etc/mayplane/mayplane.env` | Ключ шифрования, origin и режим; root:mayplane, 0640 |
-| `/var/lib/mayplane/mayplane.sqlite` | Машины, зашифрованные аккаунты и история, хеш владельца и сессии. После смены пользователя службы база хранится в `/var/lib/mayplane-state/mayplane.sqlite` |
-| `/var/lib/mayplane/.mayplane` | Профили агентов хоста панели |
-| `/var/lib/mayplane/projects` | Рабочие папки на хосте панели |
-| `/var/lib/mayplane/backups` | Согласованные SQLite-копии перед обновлением |
-| `/var/lib/mayplane-proxy` | Хранилище сертификатов и ACME Caddy |
-| `/etc/mayplane/routes.d` | Постоянные маршруты сервисов |
-| `/etc/mayplane/caddy.json` | Последняя проверенная конфигурация, с которой запускается прокси |
-| `/var/backups/mayplane-proxy` | Закрытые копии маршрутов и конфигурации до применения обновления |
-| `/etc/mayplane/host-ssh` | Настройки и ключи локального SSH-подключения панели |
-
-**Храните базу вместе с прежним ключом шифрования. Потеря ключа необратима; смена пароля не восстанавливает его.** Перед обновлением установщик делает SQLite backup API-копию без несогласованного копирования живого WAL. Ключ к этой автоматической копии остаётся в существующей конфигурации; отдельно сохраните её вне сервера.
-
-Полная офлайн-копия с минимальным простоем (root, каталог копии приватный):
-
-```sh
-sudo bash -c 'set -eu; umask 077; out=/root/mayplane-backup-$(date -u +%Y%m%dT%H%M%S).tar.gz; systemctl stop mayplane mayplane-proxy; trap "systemctl start mayplane; systemctl start mayplane-proxy || true" EXIT; paths=(/etc/mayplane /var/lib/mayplane /var/lib/mayplane-proxy); for path in /var/lib/mayplane-state /etc/systemd/system/mayplane.service.d /etc/systemd/system/mayplane-proxy.service.d; do [[ ! -d "$path" ]] || paths+=("$path"); done; tar -czf "$out" "${paths[@]}"; printf "%s\n" "$out"'
-```
-
-В local нет службы/каталога прокси: остановите только `mayplane`, копируйте `/etc/mayplane` и `/var/lib/mayplane`, затем запустите `mayplane`. Архив содержит секреты — храните зашифрованно и с доступом только владельцу. Проверяйте восстановление на отдельной машине. Для восстановления остановите службы, верните каталоги с прежними владельцами и правами, затем запустите ту же или совместимую версию. Не смешивайте старую базу с новым ключом.
-
-Для переноса локальной `.runner-data` остановите старую панель, сохраните базу/WAL и `.env.runner`, перенесите прежний ключ в `/etc/mayplane/mayplane.env` и данные в `/var/lib/mayplane`, назначьте владельца mayplane. Профили, рабочие папки и их абсолютные пути переносятся отдельно. Сделайте это **до** запуска установщика, чтобы он не создавал новую пустую базу. Не объединяйте две разные базы.
-
-Хост панели видит собственные рабочие каталоги пользователя `mayplane`, а не домашние файлы root. systemd ограничивает запись каталогом данных и cache, скрывает пользовательские home. Для других рабочих каталогов настройте права и drop-in `ReadWritePaths=` через `systemctl edit mayplane`, затем перезапустите службу. Не давайте всей панели root-права ради доступа к одной папке. Домашние компьютеры подключаются исходящим коннектором WSS, публичный SSH для них не требуется.
-
-На карточке **Хост панели** кнопка **Консоль хоста** открывает локальную оболочку в браузере от текущего пользователя службы. В режиме `mayplane` действуют ограничения службы systemd. После запуска службы от `root` локальная консоль также работает от `root`.
-
-Установщик настраивает SSH-подключение **Хост панели - mayplane** и добавляет его в **Серверы** и **Настройки → Безопасность → Доступ к хосту панели**. Служба `mayplane-host-ssh` слушает только `127.0.0.1:8791` и принимает вход по отдельному ключу пользователя `mayplane`. Установщик сохраняет ключ в зашифрованном виде в базе и сверяет отпечаток с локальным ключом SSH-службы. Уже настроенное в панели подключение `mayplane` сохраняется при обновлении. Для диагностики используйте `sudo journalctl -u mayplane-host-ssh`.
-
-В этом разделе можно подключить и `root` через обычную SSH-службу хоста. Укажите разрешённый для `root` ключ или пароль и сверьте отпечаток ключа хоста.
-
-В этом же разделе можно нажать **Запустить службу от root**. MayPlane подтверждает, что root SSH-подключение ведёт на текущий хост, и планирует перезапуск. Служба и локальные агенты получают права root. Для работы с обычными правами выбирайте отдельную SSH-машину `mayplane`. Кнопка **Запустить службу от mayplane** возвращает исходного пользователя службы.
-
-Смена пользователя сохраняет базу панели, логин и сообщения. Если Codex под `root` не находит историю старого локального чата, MayPlane восстанавливает её из профиля `mayplane` и продолжает тот же чат под `root`. CLI и авторизация берутся из текущего профиля. Если OpenCode был установлен только для `mayplane`, установите его для `root` через карточку **Хост панели → OpenCode → Установить**. Нативные сессии OpenCode и Claude хранятся отдельно для каждого пользователя ОС. Обновление через `--update` сохраняет выбранного пользователя службы.
-
-Смена из консоли администратора работает через `sudo bash /opt/mayplane/panel/current/scripts/set-service-user.sh root` или `sudo bash /opt/mayplane/panel/current/scripts/set-service-user.sh mayplane`. Журнал переключения из панели доступен через `journalctl -u mayplane-service-user-change.service`.
-
-## Обновления и диагностика
+Read the [release notes](https://github.com/develop-mdv/MayPlane/releases) before updating. The system installer's update command tracks the current upstream `main` branch. It snapshots the database, retains the encryption key and account, and restarts the running services. Schedule the update around active chats and terminals.
 
 ```sh
 sudo bash /opt/mayplane/panel/current/scripts/install.sh --update
-sudo systemctl status mayplane mayplane-proxy
-sudo journalctl -u mayplane -u mayplane-proxy -n 100
-sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/panel/node/bin/node /opt/mayplane/panel/current/runner/doctor.mjs
+systemctl status mayplane
+sudo journalctl -u mayplane -u mayplane-proxy -n 80
 ```
 
-Обновление сохраняет login/password, ключ базы и хранилище TLS, собирает отдельный release и переключает ссылку после сборки. Перед обновлением завершите активные ходы и консоли: перезапуск прерывает процессы агентов, самоповтора запросов нет. Коннекторы обновляйте из той же версии отдельно. Изменить режим можно повторным запуском с `--mode ... --address ...`; хранилище данных остаётся прежним.
+For a source installation, stop the panel, back up your data and configuration, check out the desired tag, then run `npm ci --include=dev`, `npm run build`, and `npm start` again. In the upstream repository, the `Check MayPlane` workflow runs on pushes and pull requests. The upstream production deployment runs after successful checks on `main`.
 
-Локальная установка на Windows/macOS/Linux: `npm ci`, `npm run runner:setup`, `npm run build`, `npm start`. Веб-панель слушает loopback. Чтобы добавить компьютер из общей локальной сети, откройте **Серверы → Подключить компьютер** и выберите IP хоста. При создании первой команды MayPlane открывает отдельный TLS-порт 8790 на этом адресе для установки и WSS-коннекторов. Настройка сохраняется после перезапуска панели. Отключить локальный доступ можно в том же окне. Режим разработки — отдельные `npm run runner` и `npm run dev -- --port 3000`; публикуйте production-сборку.
+## Data, backup, and recovery
 
-## CI/CD через GitHub Actions
+System installs normally keep the database in `/var/lib/mayplane` and the encryption key and runtime configuration in `/etc/mayplane/mayplane.env`. For a source install the defaults are `.runner-data/` and `.env.runner`. Use the directory listed by `MAYPLANE_DATA_DIR` if yours was customized.
 
-`Check MayPlane` запускает тесты, проверку типов, сборку и production smoke test на PR и при push. После merge или прямого push в `main` проверки выполняются для нового коммита этой ветки, затем `Deploy MayPlane` обновляет уже установленную панель по SSH. При красном CI деплой пропускается. Если в очереди появился более новый коммит `main`, старый job пропустит обновление. Если ветка сдвинется после этой проверки и сервер скачает другой SHA, установщик прервёт обновление до переключения версии.
+Back up the active SQLite database using SQLite's backup API, or stop MayPlane and copy the database together with any WAL and SHM files. Back up the configuration separately with restrictive permissions. Restoring encrypted data requires the original encryption key. Back up project files on their own machines separately.
 
-### Настройки GitHub
-
-1. Когда job `check` хотя бы раз успешно выполнится в GitHub, откройте **Settings → Rules → Rulesets**, создайте активное правило для ветки `main` и включите **Require status checks to pass**. Добавьте `check` с источником **GitHub Actions**. Включите **Require branches to be up to date before merging**, чтобы PR проверялся с актуальным `main`. [Правила защиты ветки](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)
-2. Если нужны прямые push, оставьте **Require a pull request before merging** выключенным и список **Bypass** пустым. Для прямого push сначала опубликуйте тот же коммит во временной или рабочей ветке, дождитесь зелёного `check`, затем отправьте SHA в `main` fast-forward. После этого проверки в `main` выполнятся снова. Если хотите проводить все изменения через PR, включите **Require a pull request before merging**. [Правила для pull request](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging)
-3. В **Settings → Environments** создайте `production`. В **Deployment branches and tags** разрешите только ветку `main`. Для автоматического запуска оставьте **Required reviewers** выключенным. Добавьте переменные и секреты в самом окружении. [Настройка окружения GitHub Actions](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
-
-| Где | Имя | Значение |
-| --- | --- | --- |
-| Variable | `DEPLOY_HOST` | DNS-имя или IP SSH-сервера, без схемы и порта |
-| Variable | `DEPLOY_USER` | Отдельный пользователь на VPS, например `mayplane-deploy` |
-| Variable | `DEPLOY_PORT` | SSH-порт, по умолчанию `22` |
-| Secret | `DEPLOY_SSH_KEY` | Приватный ключ деплоя целиком, вместе с BEGIN/END |
-| Secret | `DEPLOY_KNOWN_HOSTS` | Строка `known_hosts` с проверенным публичным ключом SSH-сервера |
-
-CI использует встроенный `GITHUB_TOKEN`. Логин панели, ключ базы и настройки TLS остаются на VPS. Если на сервере отсутствует база или учётная запись владельца, автообновление остановится. Первый вход и восстановление доступа настраиваются с консоли VPS.
-
-### Однократная настройка VPS
-
-Для существующей установки один раз выполните `sudo bash /opt/mayplane/panel/current/scripts/install.sh --update` после появления этой версии в `main`, чтобы сервер получил поддержку обновления по SHA. Для новой установки сразу используйте актуальную инструкцию выше. SSH-сервер должен быть доступен GitHub-hosted runner.
-
-На своей машине создайте отдельную пару ключей. GitHub Actions использует ключ без парольной фразы.
+For a source install, `npm run auth:reset` generates new owner credentials and invalidates browser sessions. On a system install, run setup as the service user with the active configuration. This example uses the standard `mayplane` user:
 
 ```sh
-ssh-keygen -t ed25519 -N '' -f ~/.ssh/mayplane-actions -C mayplane-actions
+cd /opt/mayplane/panel/current
+sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env \
+  /opt/mayplane/panel/node/bin/node runner/setup.mjs --reset
 ```
 
-Файл `~/.ssh/mayplane-actions` добавьте в `DEPLOY_SSH_KEY`. На VPS выполните следующие команды и откройте `authorized_keys` в редакторе.
+## Use your own reverse proxy
 
-```sh
-sudo adduser --disabled-password --gecos '' mayplane-deploy
-sudo install -d -o mayplane-deploy -g mayplane-deploy -m 0700 /home/mayplane-deploy/.ssh
-sudo install -o root -g root -m 0755 /opt/mayplane/panel/current/scripts/deploy-from-ci.sh /usr/local/sbin/mayplane-deploy
-sudoedit /home/mayplane-deploy/.ssh/authorized_keys
-sudo chown mayplane-deploy:mayplane-deploy /home/mayplane-deploy/.ssh/authorized_keys
-sudo chmod 0600 /home/mayplane-deploy/.ssh/authorized_keys
-sudo visudo -f /etc/sudoers.d/mayplane-deploy
+Install in local mode. Configure the loopback proxy to forward requests and WebSockets to `127.0.0.1:8788` and set a trusted `X-Forwarded-Proto: https` and client address. Set these values in `/etc/mayplane/mayplane.env` and restart the panel:
+
+```dotenv
+MAYPLANE_PUBLIC_URL=https://panel.example.com
+MAYPLANE_TRUST_PROXY=true
+MAYPLANE_TLS_MANAGED=false
 ```
 
-В `authorized_keys` добавьте строку, подставив весь публичный ключ из `~/.ssh/mayplane-actions.pub` после опций.
-
-```text
-restrict,command="/usr/bin/sudo -n /usr/local/sbin/mayplane-deploy" ssh-ed25519 AAAA... mayplane-actions
-```
-
-В `sudoers` добавьте одну строку. Кавычки в конце разрешают вызов скрипта только без аргументов.
-
-```sudoers
-mayplane-deploy ALL=(root) NOPASSWD: /usr/local/sbin/mayplane-deploy ""
-```
-
-Для `DEPLOY_KNOWN_HOSTS` возьмите публичный ключ SSH-сервера из доверенной консоли VPS, например из `/etc/ssh/ssh_host_ed25519_key.pub`. Используйте имя или IP из `DEPLOY_HOST`, затем тип и сам ключ из файла. Для нестандартного порта первый столбец должен иметь вид `[panel.example.com]:2222`.
-
-```text
-panel.example.com ssh-ed25519 AAAA...
-```
-
-Первый запуск после настройки можно сделать через **Actions → Check MayPlane → последний push в main → Re-run failed jobs**, если ранее упал деплой. Результат проверки `/healthz` виден в логе `Deploy MayPlane`. Обновление перезапускает панель и прерывает активные ходы агентов и консоли.
-
-## Собственный reverse proxy
-
-В local-установке задайте в `/etc/mayplane/mayplane.env` `MAYPLANE_PUBLIC_URL=https://panel.example.com`, `MAYPLANE_TRUST_PROXY=true`, `MAYPLANE_TLS_MANAGED=false` и перезапустите mayplane. Собственный прокси должен работать на том же хосте и проксировать на `127.0.0.1:8788`, принудительно устанавливая `X-Forwarded-Proto: https` и достоверный клиентский адрес. Origin — ровно указанный URL. Установите доверенный сертификат с автопродлением средствами своего прокси.
-
-Пропускайте WebSocket и Authorization для `/api/connector`. Коннектор также должен скачивать пакет по `GET /api/connector/install.ps1` или `GET /api/connector/install.sh`. Эти маршруты должны работать без браузерной SSO-формы. Установочные URL не содержат код сопряжения. SSH-консоли используют браузерную cookie и одноразовый билет. Если прокси находится на другом хосте, используйте защищённый локальный туннель; менять bind на `0.0.0.0` приложение не позволяет.
-
-Источники: [автоматический HTTPS Caddy](https://caddyserver.com/docs/automatic-https), [IP и короткоживущие сертификаты Let's Encrypt](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability).
+The URL must match the browser origin. Preserve authorization and WebSocket upgrade handling for `/api/connector`, and allow the connector to download `/api/connector/install.sh` or `/api/connector/install.ps1`. Serve HTTPS with a trusted certificate and arrange renewal in your proxy. The [full operations guide in Russian](self-hosting.ru.md) covers certificate checks, Caddy route snippets, backup paths, and upstream deployment.

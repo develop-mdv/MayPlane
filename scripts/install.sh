@@ -19,25 +19,25 @@ MODE='' ADDRESS='' EMAIL='' LOGIN=admin PLAN=0 PRINT_CADDY=0 UPDATE=0 REVISION='
 fail() { printf 'MayPlane: %s\n' "$*" >&2; exit 1; }
 while (($#)); do
   case "$1" in
-    --mode|--address|--email|--username) (($# >= 2)) || fail "Нет значения $1"; case "$1" in --mode) MODE=$2;; --address) ADDRESS=$2;; --email) EMAIL=$2;; --username) LOGIN=$2;; esac; shift 2;;
+    --mode|--address|--email|--username) (($# >= 2)) || fail "Missing value for $1"; case "$1" in --mode) MODE=$2;; --address) ADDRESS=$2;; --email) EMAIL=$2;; --username) LOGIN=$2;; esac; shift 2;;
     --plan) PLAN=1; shift;;
     --print-caddy) PRINT_CADDY=1; shift;;
     --apply-proxy) PROXY_ONLY=1; shift;;
     --update) UPDATE=1; shift;;
-    --revision) (($# >= 2)) && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || fail 'Для --revision нужен полный SHA коммита'; REVISION=$2; shift 2;;
-    --help) printf 'sudo bash scripts/install.sh [--mode local|ip|domain] [--address ADDRESS] [--email EMAIL] [--username LOGIN] [--update [--revision SHA]]\n--plan / --print-caddy: только показать конфигурацию, без установки\n--apply-proxy: проверить и применить маршруты установленного HTTPS-прокси\n'; exit 0;;
-    *) fail "Неизвестный параметр: $1";;
+    --revision) (($# >= 2)) && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || fail '--revision requires a full commit SHA'; REVISION=$2; shift 2;;
+    --help) printf 'sudo bash scripts/install.sh [--mode local|ip|domain] [--address ADDRESS] [--email EMAIL] [--username LOGIN] [--update [--revision SHA]]\n--plan / --print-caddy: show the configuration without installing\n--apply-proxy: validate and apply routes for the installed HTTPS proxy\n'; exit 0;;
+    *) fail "Unknown option: $1";;
   esac
 done
 if ((PROXY_ONLY)); then
-  [[ -z "$MODE$ADDRESS$EMAIL$REVISION" && $LOGIN = admin && $UPDATE = 0 && $PLAN = 0 && $PRINT_CADDY = 0 ]] || fail 'Используйте --apply-proxy отдельно'
-  [[ -s "$CONFIG/mayplane.env" ]] || fail 'Для --apply-proxy нужна существующая HTTPS-установка'
+  [[ -z "$MODE$ADDRESS$EMAIL$REVISION" && $LOGIN = admin && $UPDATE = 0 && $PLAN = 0 && $PRINT_CADDY = 0 ]] || fail 'Use --apply-proxy on its own'
+  [[ -s "$CONFIG/mayplane.env" ]] || fail '--apply-proxy requires an existing HTTPS installation'
   UPDATE=1
 fi
-[[ -z "$REVISION" || $UPDATE = 1 ]] || fail 'Параметр --revision требует --update'
-[[ -z "$REVISION" || -s "$CONFIG/mayplane.env" ]] || fail 'Для обновления из CI нужна существующая установка MayPlane'
+[[ -z "$REVISION" || $UPDATE = 1 ]] || fail '--revision requires --update'
+[[ -z "$REVISION" || -s "$CONFIG/mayplane.env" ]] || fail 'CI updates require an existing MayPlane installation'
 has_terminal() { (: </dev/tty) 2>/dev/null; }
-prompt() { has_terminal || fail 'Укажите --mode и --address для установки без терминала'; read -r -p "$1" "$2" </dev/tty; }
+prompt() { has_terminal || fail 'Supply --mode and, where required, --address for unattended installation'; read -r -p "$1" "$2" </dev/tty; }
 if [[ -z "$MODE" && $UPDATE = 1 && -r "$CONFIG/mayplane.env" ]]; then
   MODE=$(sed -n 's/^MAYPLANE_ACCESS_MODE=//p' "$CONFIG/mayplane.env")
   prior_url=$(sed -n 's/^MAYPLANE_PUBLIC_URL=//p' "$CONFIG/mayplane.env")
@@ -45,16 +45,16 @@ if [[ -z "$MODE" && $UPDATE = 1 && -r "$CONFIG/mayplane.env" ]]; then
   EMAIL=$(sed -n 's/^MAYPLANE_ACME_EMAIL=//p' "$CONFIG/mayplane.env")
 fi
 if [[ -z "$MODE" ]]; then
-  (( ! PROXY_ONLY )) || fail 'В установленной панели не указан режим HTTPS'
+  (( ! PROXY_ONLY )) || fail 'The installed panel has no HTTPS mode configured'
   if ((PLAN || PRINT_CADDY)); then MODE=local; else
-    printf 'MayPlane: выберите доступ\n1) Только локально (сеть не открывается)\n2) Публичный IP + HTTPS\n3) Домен + HTTPS\n'
-    prompt 'Режим [1]: ' choice
-    case "${choice:-1}" in 1) MODE=local;; 2) MODE=ip;; 3) MODE=domain;; *) fail 'Выберите 1, 2 или 3';; esac
+    printf 'MayPlane: choose how to access the panel\n1) Local only (loopback)\n2) Public IP with HTTPS\n3) Domain with HTTPS\n'
+    prompt 'Mode [1]: ' choice
+    case "${choice:-1}" in 1) MODE=local;; 2) MODE=ip;; 3) MODE=domain;; *) fail 'Choose 1, 2, or 3';; esac
   fi
 fi
-[[ "$MODE" =~ ^(local|ip|domain)$ ]] || fail 'Режим должен быть local, ip или domain'
-if ((PROXY_ONLY)) && [[ "$MODE" = local || -z "$ADDRESS" ]]; then fail 'Для --apply-proxy нужна существующая HTTPS-установка'; fi
-[[ "$LOGIN" =~ ^[a-zA-Z0-9_.@-]{3,64}$ ]] || fail 'Некорректный логин'
+[[ "$MODE" =~ ^(local|ip|domain)$ ]] || fail 'Mode must be local, ip, or domain'
+if ((PROXY_ONLY)) && [[ "$MODE" = local || -z "$ADDRESS" ]]; then fail '--apply-proxy requires an existing HTTPS installation'; fi
+[[ "$LOGIN" =~ ^[a-zA-Z0-9_.@-]{3,64}$ ]] || fail 'Invalid username'
 if [[ "$MODE" = ip && -z "$ADDRESS" ]]; then
   default_ip=''
   if command -v curl >/dev/null; then
@@ -63,23 +63,23 @@ if [[ "$MODE" = ip && -z "$ADDRESS" ]]; then
   fi
   if [[ -n "$default_ip" ]]; then
     if has_terminal; then
-      prompt "Публичный IP [$default_ip]. Нажмите Enter, чтобы использовать этот адрес: " ADDRESS
+      prompt "Public IP [$default_ip]. Press Enter to use it: " ADDRESS
     fi
     ADDRESS=${ADDRESS:-$default_ip}
   elif has_terminal; then
-    prompt 'Введите публичный IP сервера без https:// и порта: ' ADDRESS
+    prompt 'Enter the public IP address without https:// or a port: ' ADDRESS
   else
-    fail 'Не удалось определить публичный IP. Укажите --address.'
+    fail 'Could not determine the public IP. Set --address.'
   fi
 elif [[ "$MODE" = domain && -z "$ADDRESS" ]]; then
-  prompt 'Введите домен без https:// и порта: ' ADDRESS
+  prompt 'Enter the domain without https:// or a port: ' ADDRESS
 fi
 if [[ "$MODE" = domain ]]; then
-  [[ "$ADDRESS" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ && "$ADDRESS" == *.* && "$ADDRESS" != *..* && ${#ADDRESS} -le 253 ]] || fail 'Некорректный домен'
+  [[ "$ADDRESS" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ && "$ADDRESS" == *.* && "$ADDRESS" != *..* && ${#ADDRESS} -le 253 ]] || fail 'Invalid domain'
 elif [[ "$MODE" = ip ]]; then
-  [[ "$ADDRESS" =~ ^[a-fA-F0-9:.]+$ && "$ADDRESS" == *[.:]* && ${#ADDRESS} -le 45 ]] || fail 'Некорректный IP'
+  [[ "$ADDRESS" =~ ^[a-fA-F0-9:.]+$ && "$ADDRESS" == *[.:]* && ${#ADDRESS} -le 45 ]] || fail 'Invalid IP address'
 fi
-[[ -z "$EMAIL" || "$EMAIL" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}$ ]] || fail 'Некорректный email ACME'
+[[ -z "$EMAIL" || "$EMAIL" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}$ ]] || fail 'Invalid ACME email'
 PUBLIC_URL=http://127.0.0.1:8788
 SITE=$ADDRESS
 if [[ "$MODE" != local ]]; then
@@ -105,7 +105,7 @@ install_host_ssh() (
   local unit_file="/etc/systemd/system/$unit.service"
   local shell fingerprint new_unit=0
   if [[ -e "$unit_file" ]]; then
-    grep -qx '# Managed by MayPlane installer' "$unit_file" || fail "Служба $unit уже существует и не принадлежит установщику"
+    grep -qx '# Managed by MayPlane installer' "$unit_file" || fail "Service $unit already exists and is not managed by the MayPlane installer"
   else
     new_unit=1
   fi
@@ -217,9 +217,9 @@ adapt_proxy() {
 }
 
 prepare_proxy() {
-  [[ -x "$CADDY" ]] || fail "Не найден Caddy: $CADDY"
+  [[ -x "$CADDY" ]] || fail "Caddy not found: $CADDY"
   if ! id mayplane-proxy >/dev/null 2>&1; then useradd --system --user-group --home-dir "$PROXY_HOME" --shell /usr/sbin/nologin mayplane-proxy; fi
-  [[ "$(getent passwd mayplane-proxy | cut -d: -f6)" = "$PROXY_HOME" && $(id -u mayplane-proxy) != 0 ]] || fail 'Пользователь mayplane-proxy уже существует с несовместимой конфигурацией'
+  [[ "$(getent passwd mayplane-proxy | cut -d: -f6)" = "$PROXY_HOME" && $(id -u mayplane-proxy) != 0 ]] || fail 'The existing mayplane-proxy user has an incompatible configuration'
   install -d -o mayplane-proxy -g mayplane-proxy -m 0700 "$PROXY_HOME"
   [[ -d "$ROUTES" ]] || install -d -o root -g root -m 0755 "$ROUTES"
   PROXY_STAGE=$(mktemp -d "$CONFIG/.proxy-next.XXXXXXXX")
@@ -228,7 +228,7 @@ prepare_proxy() {
 
   if [[ -f "$LEGACY_ROUTE_HOOK" ]]; then
     [[ $(cat "$LEGACY_ROUTE_HOOK") = $'[Service]\nReadWritePaths=/etc/mayplane\nExecStartPre=+/usr/bin/python3 /etc/mayplane/ensure-local-ai-route.py' ]] ||
-      fail "Не удалось безопасно заменить изменённый drop-in $LEGACY_ROUTE_HOOK"
+      fail "Could not safely replace the modified drop-in $LEGACY_ROUTE_HOOK"
     legacy_route=1
   fi
   if [[ -f "$CONFIG/Caddyfile" ]] && grep -qx '  # Local model provider route' "$CONFIG/Caddyfile"; then
@@ -240,12 +240,12 @@ prepare_proxy() {
         route { sub(/^  /, ""); print }
         END { if (!complete) exit 1 }
       ' "$CONFIG/Caddyfile" > "$WORK/local-ai.caddy" ||
-        fail "Не удалось выделить маршрут Local AI из $CONFIG/Caddyfile"
+        fail "Could not extract the Local AI route from $CONFIG/Caddyfile"
       install -o root -g mayplane-proxy -m 0640 "$WORK/local-ai.caddy" "$ROUTES/local-ai.caddy"
     fi
   fi
   if ((legacy_route)); then
-    [[ -s "$ROUTES/local-ai.caddy" ]] || fail "Не найден маршрут Local AI для переноса в $ROUTES/local-ai.caddy"
+    [[ -s "$ROUTES/local-ai.caddy" ]] || fail "Could not find the Local AI route to move into $ROUTES/local-ai.caddy"
   fi
 
   caddyfile > "$PROXY_STAGE/Caddyfile"
@@ -259,7 +259,7 @@ prepare_proxy() {
       [[ -f "$file" ]] || continue
       files+=("$file")
       if grep -Fq -- "$file" "$WORK/caddy-check.log"; then
-        fail "Конфигурация Caddy не применена. Проверьте $file"
+        fail "Caddy configuration was not applied. Check $file"
       fi
     done
     if ((${#files[@]})); then
@@ -268,14 +268,14 @@ prepare_proxy() {
         for file in "${files[@]}"; do
           caddyfile "$file" > "$PROXY_STAGE/Caddyfile"
           if ! adapt_proxy "$PROXY_STAGE/Caddyfile" >/dev/null 2>&1; then
-            fail "Конфигурация Caddy не применена. Проверьте $file"
+            fail "Caddy configuration was not applied. Check $file"
           fi
         done
-        printf 'Конфликт подключённых маршрутов:\n' >&2
+        printf 'Conflicting routes:\n' >&2
         printf '  %s\n' "${files[@]}" >&2
       fi
     fi
-    fail 'Конфигурация Caddy не применена'
+    fail 'Caddy configuration was not applied'
   fi
   chgrp mayplane-proxy "$PROXY_STAGE/caddy.json"
   chmod 0640 "$PROXY_STAGE/caddy.json"
@@ -321,7 +321,7 @@ apply_proxy() (
   archive=$(mktemp "$PROXY_BACKUPS/before-proxy-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX.tar.gz")
   if ! tar -czf "$archive" "${archive_paths[@]}"; then
     rm -f -- "$archive"
-    fail 'Не удалось создать резервную копию маршрутов Caddy'
+    fail 'Could not back up the Caddy routes'
   fi
   if systemctl is-active --quiet mayplane-proxy; then was_running=1; fi
 
@@ -342,9 +342,9 @@ apply_proxy() (
       systemctl daemon-reload || restore_failed=1
       if ((restarted && was_running)); then systemctl restart mayplane-proxy || restore_failed=1; fi
       if ((restore_failed)); then
-        printf 'Не удалось полностью восстановить прокси. Резервная копия: %s\n' "$archive" >&2
+        printf 'Could not fully restore the proxy. Backup: %s\n' "$archive" >&2
       else
-        printf 'Восстановлена предыдущая конфигурация прокси. Маршруты сохранены в %s.\n' "$ROUTES" >&2
+        printf 'Restored the previous proxy configuration. Routes are saved in %s.\n' "$ROUTES" >&2
       fi
     fi
     exit "$result"
@@ -381,12 +381,12 @@ apply_proxy() (
     systemctl restart mayplane-proxy.service
   fi
   wait_for_panel "$PUBLIC_URL" --connect-to ::127.0.0.1:443 ||
-    fail 'Не удалось подтвердить готовность HTTPS. Проверьте доступность 80/443 и записи A/AAAA'
+    fail 'Could not verify HTTPS readiness. Check ports 80 and 443 and the A/AAAA records'
   if ((legacy_route)); then
     local admin models
     admin=$(curl --disable --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 5 --connect-to ::127.0.0.1:443 "$PUBLIC_URL/local-ai/admin")
     models=$(curl --disable --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 5 --connect-to ::127.0.0.1:443 "$PUBLIC_URL/local-ai/v1/models")
-    [[ "$admin" = 200 && "$models" = 401 ]] || fail "Проверка Local AI не прошла (admin: $admin, models без ключа: $models)"
+    [[ "$admin" = 200 && "$models" = 401 ]] || fail "Local AI check failed (admin: $admin, models without a key: $models)"
     if [[ -f "$previous/local-ai-route.conf" ]]; then rm -f -- "$LEGACY_ROUTE_SCRIPT"; fi
   fi
   if ! cmp -s "$PROXY_STAGE/Caddyfile" "$CONFIG/Caddyfile"; then
@@ -396,17 +396,17 @@ apply_proxy() (
 )
 if ((PRINT_CADDY)); then caddyfile; exit 0; fi
 if ((PLAN)); then printf '{"mode":"%s","address":"%s","url":"%s","bind":"127.0.0.1","port":8788,"frontendPort":8789,"automaticTls":%s,"service":"mayplane.service","data":"%s"}\n' "$MODE" "$ADDRESS" "$PUBLIC_URL" "$([[ "$MODE" = local ]] && echo false || echo true)" "$DATA"; exit 0; fi
-[[ $(uname -s) = Linux && -d /run/systemd/system ]] || fail 'Установщик рассчитан на Linux с systemd. Для локального запуска используйте npm ci && npm run runner:setup && npm run build && npm start.'
-[[ $EUID = 0 ]] || fail 'Запустите установщик через sudo'
+[[ $(uname -s) = Linux && -d /run/systemd/system ]] || fail 'The installer requires Linux with systemd. For a local checkout, run npm ci && npm run runner:setup && npm run build && npm start.'
+[[ $EUID = 0 ]] || fail 'Run the installer with sudo'
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 source /etc/os-release
-[[ "${ID:-}" =~ ^(ubuntu|debian)$ || " ${ID_LIKE:-} " == *' debian '* ]] || fail 'Поддерживаются Ubuntu и Debian'
+[[ "${ID:-}" =~ ^(ubuntu|debian)$ || " ${ID_LIKE:-} " == *' debian '* ]] || fail 'The installer supports Ubuntu and Debian'
 for unit in mayplane mayplane-proxy; do
-  if [[ -f "/etc/systemd/system/$unit.service" ]]; then grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$unit.service" || fail "Служба $unit уже существует и не принадлежит установщику"; fi
+  if [[ -f "/etc/systemd/system/$unit.service" ]]; then grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$unit.service" || fail "Service $unit already exists and is not managed by the MayPlane installer"; fi
 done
 install -d -o root -g root -m 0700 /run/mayplane-maintenance
 exec 9>/run/mayplane-maintenance/lock
-flock -n 9 || fail 'MayPlane уже обновляется или переключает пользователя'
+flock -n 9 || fail 'MayPlane is already updating or changing its service user'
 WORK=$(mktemp -d /tmp/mayplane-install.XXXXXXXX)
 CREDENTIALS='' PROXY_STAGE=''
 old_current=''; old_node=''; was_active=0; config_changed=0
@@ -421,10 +421,10 @@ finish() {
     [[ ! -f "$WORK/mayplane.service" ]] || install -m 0644 "$WORK/mayplane.service" /etc/systemd/system/mayplane.service
     systemctl daemon-reload
     systemctl restart mayplane || true
-    printf 'Возвращена предыдущая версия панели. База не откатывалась; резервная копия сохранена.\n' >&2
+    printf 'Restored the previous panel version. The database was not rolled back. Its backup is available.\n' >&2
   fi
   if [[ -z "$REVISION" && -n "$CREDENTIALS" ]]; then printf '%s\n' "$CREDENTIALS"; fi
-  if ((result && ! PROXY_ONLY)); then printf 'Установка не завершена. Диагностика: journalctl -u mayplane -u mayplane-proxy -n 80. Ключ базы не сбрасывался.\n' >&2; fi
+  if ((result && ! PROXY_ONLY)); then printf 'Installation did not finish. Check journalctl -u mayplane -u mayplane-proxy -n 80. The database key was preserved.\n' >&2; fi
   case "$PROXY_STAGE" in "$CONFIG"/.proxy-next.*) rm -rf -- "$PROXY_STAGE";; esac
   case "$WORK" in /tmp/mayplane-install.*) rm -rf -- "$WORK";; esac
   exit "$result"
@@ -432,10 +432,10 @@ finish() {
 trap finish EXIT
 
 if ((PROXY_ONLY)); then
-  [[ -f "$PROXY_UNIT" ]] || fail 'Служба mayplane-proxy не установлена'
+  [[ -f "$PROXY_UNIT" ]] || fail 'The mayplane-proxy service is not installed'
   prepare_proxy
   apply_proxy
-  printf 'Маршруты Caddy применены. Резервные копии: %s\n' "$PROXY_BACKUPS"
+  printf 'Caddy routes applied. Backups: %s\n' "$PROXY_BACKUPS"
   exit 0
 fi
 
@@ -443,27 +443,27 @@ STATE=$DATA STATE_USER=mayplane STATE_HOME=$DATA CONFIG_MODE=0640
 BACKUPS=$DATA/backups
 if [[ -f "$CONFIG/mayplane.env" ]] && grep -qx 'MAYPLANE_DATA_DIR=/var/lib/mayplane-state' "$CONFIG/mayplane.env"; then
   STATE=/var/lib/mayplane-state
-  [[ -f "$STATE/mayplane.sqlite" && ! -L "$STATE" ]] || fail "Не найдена база MayPlane в $STATE"
+  [[ -f "$STATE/mayplane.sqlite" && ! -L "$STATE" ]] || fail "Could not find the MayPlane database in $STATE"
   STATE_USER=$(systemctl show -p User --value mayplane.service)
-  [[ "$STATE_USER" =~ ^(root|mayplane)$ ]] || fail 'Неизвестный пользователь службы'
+  [[ "$STATE_USER" =~ ^(root|mayplane)$ ]] || fail 'Unknown service user'
   if [[ "$STATE_USER" == root ]]; then
     STATE_HOME=/root CONFIG_MODE=0600 BACKUPS=/var/backups/mayplane-root
   fi
 fi
-[[ -z "$REVISION" || -f "$STATE/mayplane.sqlite" ]] || fail 'Для обновления из CI нужна существующая база MayPlane'
+[[ -z "$REVISION" || -f "$STATE/mayplane.sqlite" ]] || fail 'CI updates require an existing MayPlane database'
 check_port() {
   if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$1") ]]; then
-    systemctl is-active --quiet "$2" && [[ -f "/etc/systemd/system/$2.service" ]] && grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$2.service" || fail "Порт $1 уже занят. Другие службы не остановлены. Освободите порт или используйте локальный режим со своим HTTPS-прокси."
+    systemctl is-active --quiet "$2" && [[ -f "/etc/systemd/system/$2.service" ]] && grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$2.service" || fail "Port $1 is already in use. Free the port or choose local mode with your existing HTTPS proxy."
   fi
 }
 check_port 8788 mayplane; check_port 8789 mayplane
 if [[ "$MODE" != local ]]; then check_port 80 mayplane-proxy; check_port 443 mayplane-proxy; fi
-printf 'Подготовка MayPlane (%s). Посторонние сайты и настройки SSH не изменяются.\n' "$MODE"
+printf 'Preparing MayPlane (%s).\n' "$MODE"
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl git xz-utils tar iproute2
 check_port 8788 mayplane; check_port 8789 mayplane
 if [[ "$MODE" != local ]]; then check_port 80 mayplane-proxy; check_port 443 mayplane-proxy; fi
-case "$(uname -m)" in x86_64) NODE_ARCH=x64; CADDY_ARCH=amd64;; aarch64|arm64) NODE_ARCH=arm64; CADDY_ARCH=arm64;; *) fail 'Поддерживаются amd64 и arm64';; esac
+case "$(uname -m)" in x86_64) NODE_ARCH=x64; CADDY_ARCH=amd64;; aarch64|arm64) NODE_ARCH=arm64; CADDY_ARCH=arm64;; *) fail 'The installer supports amd64 and arm64';; esac
 install_root=${PREFIX%/*}
 if [[ ! -e "$install_root" ]]; then
   # Some implementations of install -d apply umask 077 to implicit parents.
@@ -481,11 +481,11 @@ systemctl is-active --quiet mayplane && was_active=1 || true
 fetch() { curl --proto '=https' --tlsv1.2 --fail --location --retry 3 --connect-timeout 15 "$1" -o "$2"; }
 fetch https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt "$WORK/node-checksums"
 NODE_FILE=$(awk -v arch="$NODE_ARCH" '$2 ~ ("^node-v24\\.[0-9]+\\.[0-9]+-linux-" arch "\\.tar\\.xz$") {print $2;exit}' "$WORK/node-checksums")
-[[ "$NODE_FILE" =~ ^node-v24\.[0-9]+\.[0-9]+-linux-(x64|arm64)\.tar\.xz$ ]] || fail 'Не удалось определить официальный Node.js 24'
+[[ "$NODE_FILE" =~ ^node-v24\.[0-9]+\.[0-9]+-linux-(x64|arm64)\.tar\.xz$ ]] || fail 'Could not select an official Node.js 24 build'
 NODE_DIR="$PREFIX/runtime/${NODE_FILE%.tar.xz}"
 if [[ ! -x "$NODE_DIR/bin/node" ]]; then
   fetch "https://nodejs.org/dist/latest-v24.x/$NODE_FILE" "$WORK/$NODE_FILE"
-  (cd "$WORK"; grep -F " $NODE_FILE" node-checksums | sha256sum --check --status) || fail 'Контрольная сумма Node.js не совпала'
+  (cd "$WORK"; grep -F " $NODE_FILE" node-checksums | sha256sum --check --status) || fail 'Node.js checksum mismatch'
   install -d -m 0755 "$NODE_DIR"
   tar -xJf "$WORK/$NODE_FILE" --strip-components=1 --no-same-owner -C "$NODE_DIR"
 fi
@@ -496,13 +496,13 @@ if [[ "$MODE" != local ]]; then
     import {isIP} from "node:net"; import {lookup} from "node:dns/promises";
     const [mode,address]=process.argv.slice(1);
     const publicIp = ip => {if(isIP(ip)===4) {const [a,b,c]=ip.split(".").map(Number);return a>0&&a<224&&a!==10&&a!==127&&!(a===169&&b===254)&&!(a===172&&b>=16&&b<=31)&&!(a===192&&(b===168||b===0))&&!(a===192&&b===0&&c===2)&&!(a===203&&b===0&&c===113)&&!(a===100&&b>=64&&b<=127)&&!(a===198&&(b===18||b===19||b===51&&c===100));}return isIP(ip)===6&&/^[23]/.test(ip)&&!/^2001:db8:/i.test(ip);};
-    if(mode==="ip"&&!publicIp(address)) throw new Error("Для публичного IP нужен глобально доступный IPv4/IPv6. Для локальных адресов выберите local.");
-    if(mode==="domain") {if(address.split(".").some(l=>!l||l.length>63||l.startsWith("-")||l.endsWith("-"))) throw new Error("Некорректные метки домена");const records=await lookup(address,{all:true});if(!records.length||records.some(r=>!publicIp(r.address)))throw new Error("Настройте публичные A/AAAA записи домена перед установкой.");}
+    if(mode==="ip"&&!publicIp(address)) throw new Error("Public IP mode requires a globally reachable IPv4 or IPv6 address. Use local mode for local addresses.");
+    if(mode==="domain") {if(address.split(".").some(l=>!l||l.length>63||l.startsWith("-")||l.endsWith("-"))) throw new Error("Invalid domain labels");const records=await lookup(address,{all:true});if(!records.length||records.some(r=>!publicIp(r.address)))throw new Error("Configure public A/AAAA records before installing.");}
   ' "$MODE" "$ADDRESS"
 fi
 if ! id mayplane >/dev/null 2>&1; then useradd --system --user-group --home-dir "$DATA" --shell /usr/sbin/nologin mayplane; fi
-[[ "$(getent passwd mayplane | cut -d: -f6)" = "$DATA" ]] || fail 'Пользователь mayplane уже существует с другим домашним каталогом'
-[[ $(id -u mayplane) != 0 ]] || fail 'Пользователь mayplane не должен иметь UID root'
+[[ "$(getent passwd mayplane | cut -d: -f6)" = "$DATA" ]] || fail 'The existing mayplane user has a different home directory'
+[[ $(id -u mayplane) != 0 ]] || fail 'The mayplane user must not have UID 0'
 install -d -o mayplane -g mayplane -m 0700 "$DATA" "$DATA/projects" "$DATA/backups" /var/cache/mayplane
 install -d -o "$STATE_USER" -g "$STATE_USER" -m 0700 "$STATE" "$BACKUPS"
 BUILD_USER=mayplane BUILD_HOME=$DATA BUILD_CACHE=/var/cache/mayplane
@@ -511,7 +511,7 @@ if [[ "$STATE_USER" == root ]]; then
   if ! id "$BUILD_USER" >/dev/null 2>&1; then
     useradd --system --user-group --home-dir "$BUILD_HOME" --shell /usr/sbin/nologin "$BUILD_USER"
   fi
-  [[ $(id -u "$BUILD_USER") != 0 && $(getent passwd "$BUILD_USER" | cut -d: -f6) == "$BUILD_HOME" ]] || fail 'Пользователь сборки имеет несовместимую конфигурацию'
+  [[ $(id -u "$BUILD_USER") != 0 && $(getent passwd "$BUILD_USER" | cut -d: -f6) == "$BUILD_HOME" ]] || fail 'The build user has an incompatible configuration'
   install -d -o "$BUILD_USER" -g "$BUILD_USER" -m 0700 "$BUILD_HOME" "$BUILD_CACHE"
 fi
 release="$PREFIX/releases/$(date -u +%Y%m%dT%H%M%S)-$RANDOM"
@@ -525,11 +525,11 @@ else
   "${release_git[@]}" clone --depth 1 --branch main -- "$REPO" "$release"
   if [[ -n "$REVISION" ]]; then
     main_sha=$("${release_git[@]}" -C "$release" rev-parse HEAD)
-    [[ "$main_sha" == "$REVISION" ]] || fail "main уже указывает на $main_sha вместо проверенного $REVISION"
-    printf 'Обновление MayPlane до %s\n' "$REVISION"
+    [[ "$main_sha" == "$REVISION" ]] || fail "main now points to $main_sha instead of the tested commit $REVISION"
+    printf 'Updating MayPlane to %s\n' "$REVISION"
   fi
 fi
-[[ -f "$release/runner/owner-auth.mjs" && -f "$release/runner/start.mjs" ]] || fail 'В выбранной версии нет self-hosted установки. Сначала опубликуйте изменения в репозитории.'
+[[ -f "$release/runner/owner-auth.mjs" && -f "$release/runner/start.mjs" ]] || fail 'This revision does not support self-hosted installation'
 runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" XDG_CACHE_HOME="$BUILD_CACHE" npm --prefix "$release" ci --include=dev --no-audit --no-fund
 (cd "$release"; runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" XDG_CACHE_HOME="$BUILD_CACHE" npm run build)
 chown -hR root:root "$release"
@@ -540,7 +540,7 @@ if [[ "$MODE" != local ]]; then
     caddy_file="caddy_${CADDY_VERSION}_linux_${CADDY_ARCH}.tar.gz"
     fetch "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_checksums.txt" "$WORK/caddy-checksums"
     fetch "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/$caddy_file" "$WORK/$caddy_file"
-    (cd "$WORK"; grep -F " $caddy_file" caddy-checksums | sha512sum --check --status) || fail 'Контрольная сумма SHA-512 Caddy не совпала'
+    (cd "$WORK"; grep -F " $caddy_file" caddy-checksums | sha512sum --check --status) || fail 'Caddy SHA-512 checksum mismatch'
     install -d -m 0755 "${CADDY%/*}"
     tar -xzf "$WORK/$caddy_file" --no-same-owner -C "${CADDY%/*}" caddy
     chmod 0755 "$CADDY"
@@ -574,9 +574,9 @@ EOF
 fi
 key=''
 if [[ -f "$CONFIG/mayplane.env" ]]; then key=$(sed -n 's/^MAYPLANE_ENCRYPTION_KEY=//p' "$CONFIG/mayplane.env"); fi
-if [[ -z "$key" && -e "$STATE/mayplane.sqlite" ]]; then fail 'Есть база без сохранённого ключа. Восстановите конфигурацию; новый ключ не создан.'; fi
+if [[ -z "$key" && -e "$STATE/mayplane.sqlite" ]]; then fail 'An existing database has no saved encryption key. Restore the configuration to continue.'; fi
 [[ -n "$key" ]] || key=$("$NODE" -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
-[[ "$key" =~ ^[a-fA-F0-9]{64}$ ]] || fail 'Некорректный существующий ключ шифрования'
+[[ "$key" =~ ^[a-fA-F0-9]{64}$ ]] || fail 'The existing encryption key is invalid'
 if [[ -e "$STATE/mayplane.sqlite" ]]; then
   runuser -u "$STATE_USER" -- "$NODE" --input-type=module -e 'import {DatabaseSync,backup} from "node:sqlite";import {chmodSync} from "node:fs";const db=new DatabaseSync(process.argv[1],{readOnly:true});const out=process.argv[2];await backup(db,out);db.close();chmodSync(out,0o600);' "$STATE/mayplane.sqlite" "$BACKUPS/before-install-$(date -u +%Y%m%dT%H%M%S).sqlite"
 fi
@@ -600,7 +600,7 @@ install -o root -g "$STATE_USER" -m "$CONFIG_MODE" "$WORK/mayplane.env" "$CONFIG
 setup_args=(--username "$LOGIN")
 [[ -z "$REVISION" ]] || setup_args+=(--require-existing-owner)
 CREDENTIALS=$(cd "$release"; runuser -u "$STATE_USER" -- env -i HOME="$STATE_HOME" USER="$STATE_USER" PATH="$PATH" MAYPLANE_ENV_FILE="$CONFIG/mayplane.env" "$NODE" runner/setup.mjs "${setup_args[@]}")
-[[ ! -e "$PREFIX/current" || -L "$PREFIX/current" ]] || fail 'Путь current уже занят обычным каталогом'
+[[ ! -e "$PREFIX/current" || -L "$PREFIX/current" ]] || fail 'The current path is occupied by a directory'
 ln -sfn "$release" "$PREFIX/current"
 ln -sfn "$NODE_DIR" "$PREFIX/node"
 cat > /etc/systemd/system/mayplane.service <<EOF
@@ -641,21 +641,21 @@ EOF
 systemctl daemon-reload
 systemctl enable mayplane.service
 systemctl restart mayplane.service
-printf 'Ожидаем готовность панели…\n'
-wait_for_panel http://127.0.0.1:8788 || fail 'Не удалось подтвердить готовность панели на порту 8788'
+printf 'Waiting for the panel…\n'
+wait_for_panel http://127.0.0.1:8788 || fail 'Could not verify that the panel is ready on port 8788'
 install_host_ssh
 if [[ "$MODE" != local ]]; then
   if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then ufw allow 80/tcp comment 'MayPlane ACME'; ufw allow 443/tcp comment 'MayPlane HTTPS'; fi
-  printf 'Ожидаем готовность HTTPS…\n'
+  printf 'Waiting for HTTPS…\n'
   apply_proxy
 elif [[ -f "$PROXY_UNIT" ]]; then
   proxy_was_running=0
   if systemctl is-active --quiet mayplane-proxy; then proxy_was_running=1; fi
   if ! systemctl disable --now mayplane-proxy.service; then
     if ((proxy_was_running)); then systemctl enable --now mayplane-proxy.service || true; fi
-    fail 'Не удалось отключить HTTPS-прокси при переходе в локальный режим'
+    fail 'Could not stop the HTTPS proxy when switching to local mode'
   fi
 fi
-printf '\nMayPlane готов: %s\n' "$PUBLIC_URL"
-[[ "$MODE" = local ]] || printf 'Caddy автоматически получает и продлевает сертификаты. Хранилище: /var/lib/mayplane-proxy.\n'
-printf 'Обновление: sudo bash %s/current/scripts/install.sh --update\nДиагностика: sudo -u %s env MAYPLANE_ENV_FILE=%s/mayplane.env %s/node/bin/node %s/current/runner/doctor.mjs\n' "$PREFIX" "$STATE_USER" "$CONFIG" "$PREFIX" "$PREFIX"
+printf '\nMayPlane is ready: %s\n' "$PUBLIC_URL"
+[[ "$MODE" = local ]] || printf 'Caddy automatically obtains and renews certificates. Storage: /var/lib/mayplane-proxy.\n'
+printf 'Update: sudo bash %s/current/scripts/install.sh --update\nDiagnostics: sudo -u %s env MAYPLANE_ENV_FILE=%s/mayplane.env %s/node/bin/node %s/current/runner/doctor.mjs\n' "$PREFIX" "$STATE_USER" "$CONFIG" "$PREFIX" "$PREFIX"

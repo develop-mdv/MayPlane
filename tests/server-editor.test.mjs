@@ -216,7 +216,7 @@ test('server editing validates SSH before committing and preserves linked projec
       }),
     });
     const responses = await Promise.all([addMayPlane(), addMayPlane()]);
-    assert.deepEqual(responses.map((response) => response.status).sort(), [201, 409]);
+    assert.deepEqual(responses.map((response) => response.status).sort((a, b) => a - b), [201, 409]);
     const profiles = store.list('servers').filter((server) => server.port === initial.port);
     assert.deepEqual(profiles.map((server) => server.username).sort(), ['mayplane', 'root']);
     assert.equal((await request({ username: 'mayplane' })).status, 409);

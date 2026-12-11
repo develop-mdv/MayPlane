@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { WorkspaceSelect } from './workspace-select';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
@@ -143,6 +145,7 @@ export function NewSession({
   onClose: () => void;
   onAccounts: () => void;
 }) {
+  const { t } = useLanguage();
   const targetMachine = service
     ? machines.find((m) => m.id === service.machineId)
     : initialMachine;
@@ -198,7 +201,7 @@ export function NewSession({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   return (
-    <Modal title="Новый чат" onClose={onClose}>
+    <Modal title={t('New chat')} onClose={onClose}>
       <form
         className="hub-form"
         onSubmit={async (e) => {
@@ -247,9 +250,9 @@ export function NewSession({
         }}
       >
         {allowHost && (
-          <Field label="Где запустить агента">
+          <Field label={t('Where to launch an agent')}>
             <WorkspaceSelect
-              aria-label="Где запустить агента"
+              aria-label={t('Where to launch an agent')}
               value={viaSsh ? 'host' : 'machine'}
               onValueChange={(choice) => {
                 setRunOnHost(choice === 'host');
@@ -260,18 +263,18 @@ export function NewSession({
               options={[
                 {
                   value: 'machine',
-                  label: `На машине · ${machines.find((m) => m.id === serviceLocation?.machineId)?.name || targetMachine?.name || 'Машина'}`,
+                  label: t('On machine · {0}', machines.find((m) => m.id === serviceLocation?.machineId)?.name || targetMachine?.name || t('Machine')),
                 },
                 {
                   value: 'host',
-                  label: 'На хосте панели с целью в чате по SSH',
+                  label: t('On the panel host for the purpose of chat on SSH'),
                 },
               ]}
             />
             {viaSsh && (
               <small>
-                {service ? 'Управление источниками сервиса требует подтверждения. Для shell-команд выберите сервер через @.'
-                  : 'Перед запуском команды по SSH панель покажет сервер и команду для подтверждения.'}
+                {service ? t('Service source management requires confirmation. For shell commands, select the server via @.')
+                  : t('Before running an SSH command, the panel will show the server and command for confirmation.')}
               </small>
             )}
           </Field>
@@ -287,14 +290,14 @@ export function NewSession({
             </span>
             <code>
               {viaSsh
-                ? 'Домашний каталог на хосте'
-                : serviceLocation?.cwd || 'Домашний каталог'}
+                ? t('Home catalogue on the host')
+                : serviceLocation?.cwd || t('Home catalogue')}
             </code>
           </div>
         ) : (
-          <Field label="Проект">
+          <Field label={t('Project')}>
             <WorkspaceSelect
-              aria-label="Проект"
+              aria-label={t('Project')}
               value={projectId}
               onValueChange={(choice) => {
                 setProjectId(choice);
@@ -306,10 +309,10 @@ export function NewSession({
                 setMode(choice ? 'workspace-write' : 'read-only');
               }}
               options={[
-                { value: '', label: 'Без проекта' },
+                { value: '', label: t('No project') },
                 ...projects.map((p) => ({
                   value: p.id,
-                  label: `${p.name} · ${machines.find((m) => m.id === p.machineId)?.name || 'Машина'}`,
+                  label: `${p.name} · ${machines.find((m) => m.id === p.machineId)?.name || t('Machine')}`,
                 })),
               ]}
             />
@@ -317,9 +320,9 @@ export function NewSession({
         )}
         {!service && !initialMachine && !projectId && (
           <>
-            <Field label="Машина">
+            <Field label={t('Machine')}>
               <WorkspaceSelect
-                aria-label="Машина"
+                aria-label={t('Machine')}
                 required
                 value={machineId}
                 onValueChange={(choice) => {
@@ -331,18 +334,17 @@ export function NewSession({
                   setReasoning('');
                 }}
                 options={[
-                  { value: '', label: 'Выберите машину', disabled: true },
+                  { value: '', label: t('Select a machine'), disabled: true },
                   ...machines.map((m) => ({ value: m.id, label: m.name })),
                   ...(hub.data.capabilities?.hostSsh &&
                   (!hub.data.localMachineId || machineId === '__local')
-                    ? [{ value: '__local', label: 'Хост панели' }]
+                    ? [{ value: '__local', label: t('Panel host') }]
                     : []),
                 ]}
               />
             </Field>
             <details className="session-options session-folder">
-              <summary>
-                Рабочая папка <span title={cwd}>{cwd || 'Домашняя'}</span>
+              <summary>{t('Working directory') + ' '}<span title={cwd}>{cwd || t('Homemade')}</span>
                 <ChevronDown size={16} />
               </summary>
               <PathField
@@ -350,8 +352,8 @@ export function NewSession({
                 machineId={selectedMachine?.id}
                 machineName={selectedMachine?.name}
                 platform={selectedMachine?.platform}
-                label="Путь к папке"
-                hint="Оставьте поле пустым, чтобы начать в домашней папке."
+                label={t('Folder path')}
+                hint={t('Leave the field empty to start in the home folder.')}
                 value={cwd}
                 onChange={(path) => {
                   setCwd(path);
@@ -363,8 +365,8 @@ export function NewSession({
           </>
         )}
         <div className="hub-field">
-          <span>Агент</span>
-          <fieldset className="provider-options" aria-label="Агент">
+          <span>{t('Agent')}</span>
+          <fieldset className="provider-options" aria-label={t('Agent')}>
             {agentProviders.map((p) => (
               <button
                 className={provider === p ? 'selected' : ''}
@@ -386,33 +388,30 @@ export function NewSession({
           </fieldset>
         </div>
         {provider === 'codex' ? (
-          <Field label="Доступ к рабочей папке">
+          <Field label={t('Workspace access')}>
             <WorkspaceSelect
-              aria-label="Доступ к рабочей папке"
+              aria-label={t('Workspace access')}
               value={mode}
               onValueChange={setMode}
               options={[
                 {
                   value: 'workspace-write',
                   label:
-                    'Изменения в рабочей папке · дополнительные права по запросу',
+                    t('Workspace write · Additional permissions on request'),
                 },
                 {
                   value: 'read-only',
-                  label: 'Только чтение · для анализа и ревью',
+                  label: t('Read-only · For analysis and review'),
                 },
               ]}
             />
           </Field>
         ) : (
           <p className="hub-note">
-            <ShieldCheck size={16} /> {providerNames[provider]} запрашивает
-            разрешение на инструменты. Разрешить можно одно действие за раз.
-          </p>
+            <ShieldCheck size={16} /> {providerNames[provider]}{' ' + t('asks for permission when a tool needs approval. You can grant it for a single action.')}</p>
         )}
         <details className="session-options">
-          <summary>
-            Аккаунт и модель <ChevronDown size={16} />
+          <summary>{t('Account and model') + ' '}<ChevronDown size={16} />
           </summary>
           <div className="hub-form">
             <AccountSelect
@@ -426,9 +425,7 @@ export function NewSession({
                 setReasoning('');
               }}
             />
-            <button className="text-button" type="button" onClick={onAccounts}>
-              Добавить или настроить аккаунты
-            </button>
+            <button className="text-button" type="button" onClick={onAccounts}>{t('Add or set up accounts')}</button>
             <AgentModelSelector
               key={
                 provider +
@@ -474,10 +471,8 @@ export function NewSession({
         </details>
         <ErrorText error={error} />
         <div className="form-actions">
-          <button className="hub-button" type="button" onClick={onClose}>
-            Отмена
-          </button>
-          <Submit busy={busy || (loadingModels && !!model)}>Создать чат</Submit>
+          <button className="hub-button" type="button" onClick={onClose}>{t('Cancel')}</button>
+          <Submit busy={busy || (loadingModels && !!model)}>{t('Create chat')}</Submit>
         </div>
       </form>
     </Modal>
@@ -495,6 +490,7 @@ function ApprovalCard({
   hub: Hub;
   onDone: () => Promise<void>;
 }) {
+  const { t } = useLanguage();
   const [answers, setAnswers] = useState<Record<string, string>>({}),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -502,10 +498,10 @@ function ApprovalCard({
   const authorization = a.params.authorization;
   const command = ssh?.action === 'exec' ? ssh.command : a.params.command;
   const title = ssh?.action === 'exec'
-    ? `Выполнить команду на сервере «${ssh.machine}»?`
+    ? t('Execute the command on the {0} server?', ssh.machine)
     : ssh ? `${sshActions[ssh.action]} «${ssh.service}»?`
-    : authorization ? `Вход в MCP · ${providerNames[session.provider]}`
-    : a.kind === 'input' ? 'Агенту нужен ваш ответ' : 'Запрос разрешения';
+    : authorization ? t('Sign in to MCP · {0}', providerNames[session.provider])
+    : a.kind === 'input' ? t('The agent needs a reply') : t('Permission request');
   async function answer(decision?: string) {
     setBusy(true);
     try {
@@ -526,14 +522,13 @@ function ApprovalCard({
       <div className="approval-title">
         <ShieldCheck size={19} />
         <strong>{title}</strong>
-        <span>Ожидает вас</span>
+        <span>{t('Waiting for you')}</span>
       </div>
-      {a.subagent && <p>Субагент · {a.subagent}</p>}
+      {a.subagent && <p>{t('Subagent ·') + ' '}{a.subagent}</p>}
       {ssh && <p>SSH · <code>{ssh.address}</code>{ssh.action !== 'exec' && <> · {ssh.machine} · <code>{ssh.source}</code></>}</p>}
       {a.params.reason && <p>{a.params.reason}</p>}
       {a.params.networkApprovalContext && (
-        <p>
-          Доступ к сети:{' '}
+        <p>{t('Network access:')}{' '}
           <code>
             {a.params.networkApprovalContext.protocol}://
             {a.params.networkApprovalContext.host}
@@ -561,14 +556,13 @@ function ApprovalCard({
           {authorization.reason && <p>{authorization.reason}</p>}
           <pre>{authorization.url}</pre>
           <div className="approval-actions">
-            <button type="button" className="hub-button" disabled={busy} onClick={() => void answer('cancel')}>Отмена</button>
-            <button type="button" className="hub-button" disabled={busy} onClick={() => void answer('decline')}>Отклонить</button>
+            <button type="button" className="hub-button" disabled={busy} onClick={() => void answer('cancel')}>{t('Cancel')}</button>
+            <button type="button" className="hub-button" disabled={busy} onClick={() => void answer('decline')}>{t('Decline')}</button>
             <a className="hub-button primary" href={authorization.url} target="_blank" rel="noopener noreferrer"
               onClick={(event) => {
                 if (busy) event.preventDefault();
                 else void answer('accept');
-              }}>
-              Открыть страницу входа <ArrowUpRight size={14} />
+              }}>{t('Open the entry page') + ' '}<ArrowUpRight size={14} />
             </a>
           </div>
         </>
@@ -590,7 +584,7 @@ function ApprovalCard({
                     setAnswers({ ...answers, [q.id]: choice })
                   }
                   options={[
-                    { value: '', label: 'Выберите ответ', disabled: true },
+                    { value: '', label: t('Select the answer'), disabled: true },
                     ...q.options.map((o) => ({
                       value: o.label,
                       label: o.label,
@@ -609,7 +603,7 @@ function ApprovalCard({
               )}
             </Field>
           ))}
-          <Submit busy={busy}>Ответить</Submit>
+          <Submit busy={busy}>{t('Reply')}</Submit>
         </form>
       ) : (
         <div className="approval-actions">
@@ -619,16 +613,12 @@ function ApprovalCard({
                 className="hub-button"
                 disabled={busy}
                 onClick={() => void answer('decline')}
-              >
-                Отклонить
-              </button>
+              >{t('Decline')}</button>
               <button
                 className="hub-button primary"
                 disabled={busy}
                 onClick={() => void answer('accept')}
-              >
-                Разрешить один раз
-              </button>
+              >{t('Permission once')}</button>
             </>
           ) : (
             a.params.options
@@ -684,6 +674,7 @@ export function AgentChat({
   onOpenFile: (file: WorkspaceFileReference) => void;
   disabled: boolean;
 }) {
+  const { t, locale } = useLanguage();
   const api = hub.api;
   const sessionId = session?.id;
   const [customizeServiceId, setCustomizeServiceId] = useState(() => initialCustomizeServiceId ||
@@ -729,7 +720,7 @@ export function AgentChat({
   const dictation = useBrowserDictation(completeDictation);
   const capture = dictation.capture;
   const finishingDictation = capture?.phase === 'stopping';
-  const microphoneLabel = capture ? 'Остановить диктовку' : 'Начать диктовку';
+  const microphoneLabel = capture ? t('Stop the dictation') : t('Start dictating');
   function rememberComposition(next: ChatDraft) {
     if (sessionId) {
       let drafts = chatDrafts.get(api);
@@ -910,7 +901,7 @@ export function AgentChat({
   function chooseMention(option: (typeof mentionMatches)[number]) {
     if (!query) return;
     if (mentions.length >= maxChatMentions) {
-      setError(`До ${maxChatMentions} упоминаний в сообщении`);
+      setError(t('Up to {0} mentions in the message', maxChatMentions));
       setSuggestionsDismissed(true);
       return;
     }
@@ -944,7 +935,7 @@ export function AgentChat({
     const end = query && option.name.toLowerCase().startsWith(query.prefix) ? query.end : 0;
     const next = `${option.name} ${draft.slice(end)}`;
     if (next.length > 32000) {
-      setError('Сообщение: до 32000 символов');
+      setError(t('Messages can contain up to 32,000 characters'));
       return;
     }
     setToolsOpen(false);
@@ -1029,7 +1020,7 @@ export function AgentChat({
     const separator = draft && !/\s$/u.test(draft) ? ' ' : '';
     const room = 32000 - draft.length - separator.length;
     const insert = text.slice(0, Math.max(0, room)).trimEnd();
-    if (text.length > room) setError('Сообщение: до 32000 символов');
+    if (text.length > room) setError(t('Messages can contain up to 32,000 characters'));
     if (!insert) return;
     const next = { ...composition, text: draft + separator + insert };
     rememberComposition(next);
@@ -1132,8 +1123,8 @@ export function AgentChat({
     <div className="chat-layout">
       {session && autoApproveDialog === session.id && (
         <Modal
-          title="Включить автоаппрув?"
-          description="Новые одноразовые запросы на команды, изменение файлов и расширение доступа будут одобряться автоматически. Эти действия могут затронуть данные и запущенные сервисы. На уже открытые запросы ответьте вручную."
+          title={t('Turn on auto-approve?')}
+          description={t('New one-time command requests, file changes, and access extensions will be approved automatically, which can affect data and services that are running, and manually respond to queries that are already open.')}
           onClose={() => {
             if (!changingExecution) setAutoApproveDialog(null);
           }}
@@ -1145,38 +1136,36 @@ export function AgentChat({
               type="button"
               disabled={changingExecution}
               onClick={() => setAutoApproveDialog(null)}
-            >
-              Отмена
-            </button>
+            >{t('Cancel')}</button>
             <button
               className="hub-button auto-approve-confirm"
               type="button"
               disabled={executionDisabled}
               onClick={() => void changeExecution('autoApprove', true)}
             >
-              {changingExecution ? 'Включаем…' : 'Включить для этого чата'}
+              {changingExecution ? t('Enabling…') : t('Turn on the chat for that')}
             </button>
           </div>
         </Modal>
       )}
       {session && nativeHandoff && (
         <Modal
-          title="Продолжить чат в MayPlane"
-          description="Завершите текущий ход в исходном приложении перед отправкой. Чат продолжится на той же машине и в той же папке."
+          title={t('Continue chatting on MayPlane')}
+          description={t('Complete the current move in the original application before sending. the chat will continue on the same machine and in the same folder.')}
           onClose={() => setNativeHandoff(false)}
         >
           {session.provider === 'codex' && (
-            <Field label="Доступ к рабочей папке">
+            <Field label={t('Workspace access')}>
               <WorkspaceSelect
-                aria-label="Доступ к рабочей папке"
+                aria-label={t('Workspace access')}
                 value={nativeMode}
                 onValueChange={setNativeMode}
                 options={[
                   {
                     value: 'workspace-write',
-                    label: 'Изменения в рабочей папке',
+                    label: t('Workspace changes'),
                   },
-                  { value: 'read-only', label: 'Только чтение' },
+                  { value: 'read-only', label: t('Read-only') },
                 ]}
               />
             </Field>
@@ -1186,17 +1175,13 @@ export function AgentChat({
               type="button"
               className="hub-button"
               onClick={() => setNativeHandoff(false)}
-            >
-              Отмена
-            </button>
+            >{t('Cancel')}</button>
             <button
               type="button"
               className="hub-button primary"
               disabled={chatBusy}
               onClick={() => void send(true)}
-            >
-              Продолжить и отправить
-            </button>
+            >{t('Continue and send')}</button>
           </div>
         </Modal>
       )}
@@ -1213,9 +1198,7 @@ export function AgentChat({
       )}
       {session?.nativeSource && (
         <div className="native-chat-notice">
-          <span>
-            Чат с машины · завершите ход в исходном приложении перед отправкой.
-          </span>
+          <span>{t('Machine chat · Finish the turn in the original app before sending.')}</span>
           <button
             type="button"
             className="text-button"
@@ -1235,9 +1218,7 @@ export function AgentChat({
               }
             }}
           >
-            <RefreshCw size={14} />
-            Обновить историю
-          </button>
+            <RefreshCw size={14} />{t('Update the story')}</button>
         </div>
       )}
       <div
@@ -1253,17 +1234,17 @@ export function AgentChat({
         }}
       >
         {session && !currentDetail && !detailError ? (
-          <output className="workspace-loading"><LoaderCircle className="spin" size={18} /> Загружаем сообщения…</output>
+          <output className="workspace-loading"><LoaderCircle className="spin" size={18} />{' ' + t('Loading messages…')}</output>
         ) : !messages.length && !batches.length && !customizations.length && !currentDetail?.approvals.length && !activeSession(live) && !detailError ? (
           <div className="chat-welcome">
             <div className="welcome-mark">
               <Code2 size={32} />
             </div>
-            <h2>{session?.archived ? 'В этом чате нет сообщений' : 'С чего начнём?'}</h2>
+            <h2>{session?.archived ? t('No messages in this chat') : t('Where do we start?')}</h2>
             <p>
               {session
-                ? `${providerNames[session.provider]} · ${project?.name || 'Без проекта'} · ${machine?.name || 'выбранная машина'}.`
-                : 'Выберите проект или начните диалог с агентом.'}
+                ? `${providerNames[session.provider]} · ${project?.name || t('No project')} · ${machine?.name || t('pick-up')}.`
+                : t('Choose a project or start a dialogue with an agent.')}
             </p>
             {session ? !session.archived && (
               <div className="prompt-suggestions">
@@ -1271,35 +1252,35 @@ export function AgentChat({
                   ? [
                       {
                         icon: Search,
-                        text: 'Разберись в архитектуре проекта',
-                        sub: 'Структура, стек и точки входа',
+                        text: t('Understand the architecture of the project'),
+                        sub: t('Structure, stack, and entry points'),
                       },
                       {
                         icon: Bug,
-                        text: 'Найди причину ошибок',
-                        sub: 'Проверка и план исправления',
+                        text: t('Find the cause of the errors'),
+                        sub: t('Checks and a proposed fix'),
                       },
                       {
                         icon: Sparkles,
-                        text: 'Предложи улучшения проекта',
-                        sub: 'Идеи с учётом текущего кода',
+                        text: t('Suggest improvements to the project'),
+                        sub: t('Ideas based on current code'),
                       },
                     ]
                   : [
                       {
                         icon: Sparkles,
-                        text: 'Что ты умеешь?',
-                        sub: 'Возможности агента и доступные инструменты',
+                        text: t('What do you know?'),
+                        sub: t('Agent capabilities and available tools'),
                       },
                       {
                         icon: Search,
-                        text: 'Помоги разобраться в задаче',
-                        sub: 'Обсудим идею и составим план',
+                        text: t('Help me figure it out'),
+                        sub: t('We\'ll discuss the idea and make a plan'),
                       },
                       {
                         icon: Code2,
-                        text: 'Объясни технический вопрос',
-                        sub: 'Задайте вопрос без привязки к проекту',
+                        text: t('Explain the technical question'),
+                        sub: t('Ask a question without reference to the project'),
                       },
                     ]
                 ).map(({ icon: Icon, text, sub }) => (
@@ -1324,15 +1305,12 @@ export function AgentChat({
                   disabled={disabled}
                   onClick={onNewProject}
                 >
-                  <Folder size={17} />
-                  Добавить проект
-                </button>
+                  <Folder size={17} />{t('Add project')}</button>
                 <button
                   className="hub-button"
                   disabled={disabled}
                   onClick={onNewSession}
-                >
-                  Начать диалог <ArrowUp size={16} />
+                >{t('Start a dialogue') + ' '}<ArrowUp size={16} />
                 </button>
               </div>
             )}
@@ -1347,7 +1325,7 @@ export function AgentChat({
                   OpenCode
                 </span>
                 <span><AgentIcon provider="claude" /> Claude Code</span>
-                <span className="muted">Любая ваша машина</span>
+                <span className="muted">{t('Any of your machines')}</span>
               </div>
             )}
           </div>
@@ -1371,9 +1349,7 @@ export function AgentChat({
                   {m.role === 'tool' ? (
                     <details>
                       <summary>
-                        <Terminal size={14} />
-                        Действие агента
-                        <ChevronDown size={13} />
+                        <Terminal size={14} />{t('Agent\'s action')}<ChevronDown size={13} />
                       </summary>
                       <pre>{m.content}</pre>
                     </details>
@@ -1381,12 +1357,12 @@ export function AgentChat({
                     <>
                       <div className="message-author">
                         {m.role === 'user'
-                          ? 'Вы'
+                          ? t('You')
                           : m.role === 'system'
-                            ? 'Система'
+                            ? t('System')
                             : providerNames[session!.provider]}
                         <time>
-                          {new Date(m.createdAt).toLocaleTimeString('ru', {
+                          {new Date(m.createdAt).toLocaleTimeString(locale, {
                             hour: '2-digit',
                             minute: '2-digit',
                           })}
@@ -1409,8 +1385,7 @@ export function AgentChat({
                       {!!m.attachments?.length && <SentAttachments sessionId={session!.id} files={m.attachments} />}
                       {m.role === 'user' && currentDetail?.changedTurns?.includes(m.id) && (
                         <button type="button" className="text-button chat-turn-changes" onClick={() => onOpenChanges(m.id)}>
-                          <FileDiff size={14} /> Правки по этому запросу
-                        </button>
+                          <FileDiff size={14} />{' ' + t('Changes from this request')}</button>
                       )}
                       {batches
                         .filter((batch) => batch.messageId === m.id)
@@ -1450,8 +1425,8 @@ export function AgentChat({
             {activeSession(live) && !currentDetail?.approvals.length && (
               <div className="agent-working">
                 <LoaderCircle size={15} className="spin" />
-                {live ? sessionLabels[live.status] : 'Подключение'}
-                <span>Можно остановить в любой момент</span>
+                {live ? t(sessionLabels[live.status]) : t('Connection')}
+                <span>{t('You can stop at any moment')}</span>
               </div>
             )}
           </div>
@@ -1462,16 +1437,14 @@ export function AgentChat({
         <div className="composer-area">
           <ErrorText
             error={
-              missingCustomization ? 'Карточка недоступна из этого чата.' : commandUnavailable
-                ? 'Команда /services доступна после обновления серверной части MayPlane.'
+              missingCustomization ? t('The card is not available from this chat.') : commandUnavailable
+                ? t('The /services command is available after updating the MayPlane server part.')
                 : error || detailError || live?.authError || currentDetail?.errorMessage || ''
             }
           />
           <ErrorText error={dictation.error} />
           {live?.authError && (
-            <button className="hub-button" type="button" onClick={onAccounts}>
-              Подключить аккаунт в настройках
-            </button>
+            <button className="hub-button" type="button" onClick={onAccounts}>{t('Connect the account in the settings')}</button>
           )}
           {autoApproveDialog !== session.id && <ErrorText error={executionError} />}
           <div className="composer-entry">
@@ -1503,7 +1476,7 @@ export function AgentChat({
               }}
             >
               {!!attachments.length && (
-                <ul className="chat-attachments draft" aria-label="Прикреплённые файлы">
+                <ul className="chat-attachments draft" aria-label={t('Attached files')}>
                   {attachments.map((file) => (
                     <DraftAttachmentChip
                       key={file.id}
@@ -1532,12 +1505,12 @@ export function AgentChat({
                 maxLength={32000 - draftOffset}
                 placeholder={
                   session.archived
-                    ? 'Диалог в архиве'
+                    ? t('Archived chat')
                     : customizeService
-                      ? 'Что изменить для «' + customizeService.name + '»?'
+                      ? t('What to change for "') + customizeService.name + '»?'
                     : drafting || commandAttached
-                      ? 'Что сделать с сервисом или его карточкой?'
-                      : 'Сообщение агенту…'
+                      ? t('What to do with the service or its card?')
+                      : t('Message to agent…')
                 }
                 disabled={disabled || session.archived}
                 onFocus={() => {
@@ -1614,43 +1587,38 @@ export function AgentChat({
               {capture && (
                 <div className="chat-editor composer-dictation">
                   <output className="composer-dictation-status">
-                    {finishingDictation ? 'Завершаем распознавание…'
-                      : capture.phase === 'starting' ? 'Подключаем микрофон…' : 'Диктовка…'}
+                    {finishingDictation ? t('Finishing the recognition…')
+                      : capture.phase === 'starting' ? t('Let\'s get the microphone on.') : t('Dictating…')}
                   </output>
                   {capture.text}
                 </div>
               )}
               {!session.archived && (autoApprove || harnessEnabled || drafting || customizeServiceId || sshTargets.length > 0) && (
-                <div className="composer-context" aria-label="Режимы чата">
-                  {autoApprove && <span className="risk"><ShieldAlert size={13} />Автоаппрув включён</span>}
+                <div className="composer-context" aria-label={t('Chat modes')}>
+                  {autoApprove && <span className="risk"><ShieldAlert size={13} />{t('Auto-approve on')}</span>}
                   {harnessEnabled && <span>Harness²</span>}
-                  {drafting && <span>Контекст сервисов</span>}
-                  {customizeService && <span>Карточка · {customizeService.name}</span>}
+                  {drafting && <span>{t('Context of services')}</span>}
+                  {customizeService && <span>{t('Card ·') + ' '}{customizeService.name}</span>}
                   {customizeServiceId && (
-                    <button type="button" className="text-button" onClick={() => setCustomizeServiceId('')}>
-                      Убрать карточку из контекста
-                    </button>
+                    <button type="button" className="text-button" onClick={() => setCustomizeServiceId('')}>{t('Remove the card from context')}</button>
                   )}
                   {sshTargets.map((target) => (
                     <span key={`${target.kind}:${target.id}`} className="chat-ssh-target">
-                      <Terminal size={13} />SSH · {target.name || 'Цель'}{target.unavailable && ' · выберите заново'}
+                      <Terminal size={13} />SSH · {target.name || t('Target')}{target.unavailable && (' ' + t('· Select again'))}
                     </span>
                   ))}
                   {sshTargets.length > 0 && currentDetail?.sshTargets && (
-                    <button type="button" className="text-button" disabled={chatBusy} onClick={() => void clearSshTargets()}>
-                      Сбросить цели SSH
-                    </button>
+                    <button type="button" className="text-button" disabled={chatBusy} onClick={() => void clearSshTargets()}>{t('Reset SSH targets')}</button>
                   )}
                 </div>
               )}
               {!session.archived && (
                 <div className="composer-service-mode" id={toolsId} hidden={!toolsOpen}>
                   {mentionsAvailable && (
-                    <button type="button" className="chat-service-trigger" title="Упомянуть сервер, сервис или проект"
-                      aria-label="Упомянуть сервер, сервис или проект" aria-expanded={mentionMenuOpen}
+                    <button type="button" className="chat-service-trigger" title={t('Mention a server, service or project')}
+                      aria-label={t('Mention a server, service or project')} aria-expanded={mentionMenuOpen}
                       disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={openMentions}>
-                      <AtSign size={15} /> Упомянуть
-                    </button>
+                      <AtSign size={15} />{' ' + t('Mention')}</button>
                   )}
                   <button
                     type="button"
@@ -1661,9 +1629,7 @@ export function AgentChat({
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={openCommands}
                   >
-                    <Slash size={15} />
-                    Команды
-                  </button>
+                    <Slash size={15} />{t('Commands')}</button>
                   {extensionsAvailable && (
                     <button type="button" className="chat-service-trigger" aria-haspopup="dialog"
                       onClick={() => {
@@ -1671,8 +1637,7 @@ export function AgentChat({
                         setExtensionsError('');
                         setExtensionsOpen(true);
                       }}>
-                      <Puzzle size={15} /> Расширения
-                    </button>
+                      <Puzzle size={15} />{' ' + t('Extensions')}</button>
                   )}
                   {drafting && (
                     <button
@@ -1681,12 +1646,9 @@ export function AgentChat({
                       disabled={chatBusy || !serviceChatAvailable}
                       onClick={() => void changeServiceMode(false)}
                     >
-                      {changingMode && <LoaderCircle size={14} className="spin" />}
-                      Убрать контекст сервисов
-                    </button>
+                      {changingMode && <LoaderCircle size={14} className="spin" />}{t('Remove the context of services')}</button>
                   )}
-                  {serviceLink && <button type="button" className="chat-service-trigger" onClick={() => onOpenService(serviceLink.id)}>
-                    Карточка сервиса <ArrowUpRight size={13} />
+                  {serviceLink && <button type="button" className="chat-service-trigger" onClick={() => onOpenService(serviceLink.id)}>{t('Service card') + ' '}<ArrowUpRight size={13} />
                   </button>}
                   <ChatModelSettings
                     accountOnly
@@ -1705,7 +1667,7 @@ export function AgentChat({
                     <>
                       <ChatExecutionSwitch
                         label="Harness²"
-                        hint="Агент сравнит подходы, проверит выбранный вариант и учтёт наблюдения из этого чата."
+                        hint={t('The agent will compare approaches, check the selected option and take into account observations from this chat.')}
                         checked={harnessEnabled}
                         disabled={chatBusy}
                         onClick={() =>
@@ -1713,11 +1675,11 @@ export function AgentChat({
                         }
                       />
                       <ChatExecutionSwitch
-                        label="Автоаппрув"
+                        label={t('Auto-approve')}
                         hint={
                           autoApprove
-                            ? 'Отключить автоматическое разрешение действий'
-                            : 'Разрешать действия агента автоматически'
+                            ? t('Disable automatic action resolution')
+                            : t('Automatically approve agent actions')
                         }
                         checked={autoApprove}
                         disabled={executionDisabled}
@@ -1734,9 +1696,7 @@ export function AgentChat({
                   )}
                   {(drafting || commandAttached) && (
                     <span>
-                      {providerNames[session.provider]} использует контекст
-                      этого чата. Сюда же можно прислать ссылку на репозиторий.
-                    </span>
+                      {providerNames[session.provider]}{' ' + t('it uses the context of this chat, and you can also send a link to the repository.')}</span>
                   )}
                 </div>
               )}
@@ -1759,8 +1719,8 @@ export function AgentChat({
                         type="button"
                         disabled={attachmentsDisabled}
                         onClick={() => fileInput.current?.click()}
-                        aria-label="Прикрепить файлы"
-                        title="Прикрепить файлы"
+                        aria-label={t('Attach files')}
+                        title={t('Attach files')}
                       >
                         <Paperclip size={18} />
                       </button>
@@ -1770,14 +1730,14 @@ export function AgentChat({
                     <button
                       type="button"
                       className="composer-tools-trigger"
-                      aria-label="Инструменты чата"
-                      title="Инструменты чата"
+                      aria-label={t('Chat tools')}
+                      title={t('Chat tools')}
                       aria-expanded={toolsOpen}
                       aria-controls={toolsId}
                       onClick={() => setToolsOpen(!toolsOpen)}
                     >
                       <SlidersHorizontal size={17} />
-                      <span>Инструменты</span>
+                      <span>{t('Tools')}</span>
                     </button>
                   )}
                   <AgentIcon provider={session.provider} />
@@ -1798,8 +1758,8 @@ export function AgentChat({
                     <span className="composer-mode">
                       <ShieldCheck size={13} />
                       {session.mode === 'read-only'
-                        ? (autoApprove ? 'Песочница чтения' : 'Только чтение')
-                        : (autoApprove ? 'Песочница проекта' : 'Права по запросу')}
+                        ? (autoApprove ? t('Read-only sandbox') : t('Read-only'))
+                        : (autoApprove ? t('Project sandbox') : t('Rights on request'))}
                     </span>
                   )}
                   <AgentLimitsControl
@@ -1838,7 +1798,7 @@ export function AgentChat({
                     <button
                       type="button"
                       className="send-button stop"
-                      aria-label="Остановить выполнение"
+                      aria-label={t('Stop agent')}
                       onClick={async () => {
                         try {
                           await hub.mutate(`/sessions/${session.id}/stop`);
@@ -1855,7 +1815,7 @@ export function AgentChat({
                       className="send-button"
                       type="submit"
                       disabled={finishingDictation || (!capture && !draft.trim() && !attachments.length) || chatBusy || commandUnavailable || missingCustomization}
-                      aria-label="Отправить сообщение"
+                      aria-label={t('Send message')}
                     >
                       {sending || finishingDictation ? (
                         <LoaderCircle className="spin" size={18} />
@@ -1885,12 +1845,12 @@ export function AgentChat({
           <p className="composer-footnote">
             <span>
               <Folder size={12} />
-              {session.cwd || project?.path || 'Без проекта'}
+              {session.cwd || project?.path || t('No project')}
             </span>
             <span>
               {matchCount
-                ? '↑ ↓ — выбрать · Enter или Tab — добавить · Esc — закрыть'
-                : 'Enter — отправить · Shift + Enter — новая строка'}
+                ? t('↑ ↓ Select · Enter or Tab Add · Esc Close')
+                : t('Enter - send · Shift + Enter - new line')}
             </span>
           </p>
         </div>

@@ -1,0 +1,10 @@
+name: Feature request
+description: Suggest an improvement to MayPlane
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What would you like to do?
+      description: Describe your workflow and what would make it easier.
+    validations:
+      required: true

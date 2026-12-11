@@ -291,7 +291,7 @@ ${legacyRoute}  handle {
     await checkServices();
     await writeFile(broken, 'respond /candidate 200\n');
     rejectRestart = true;
-    await assert.rejects(apply(false), /Восстановлена предыдущая конфигурация/);
+    await assert.rejects(apply(false), /Restored the previous proxy configuration/);
     assert.equal(await readFile(active, 'utf8'), previous);
     assert.equal(await readFile(broken, 'utf8'), 'respond /candidate 200\n');
     await checkServices();

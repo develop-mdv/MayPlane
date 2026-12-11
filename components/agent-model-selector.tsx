@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { WorkspaceSelect } from './workspace-select';
 import { AgentLimitsControl } from './agent-limits';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -28,15 +30,15 @@ import { ErrorText } from './hub-ui';
 import { AccountSelect } from './agent-accounts';
 
 const effortNames: Record<string, string> = {
-  none: 'Без reasoning',
-  minimal: 'Минимальный',
-  low: 'Низкий',
-  medium: 'Средний',
-  high: 'Высокий',
-  xhigh: 'Очень высокий',
-  max: 'Максимальный',
+  none: 'No reasoning',
+  minimal: 'Minimum',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'Highly',
+  xhigh: 'Very high',
+  max: 'Maximum',
   ultra: 'Ultra',
-  default: 'По умолчанию',
+  default: 'Default',
 };
 const effortName = (value: string) => effortNames[value] || value;
 
@@ -51,6 +53,7 @@ function ModelList({
   disabled: boolean;
   onChange: (value: string) => void;
 }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const selected = choices.find((c) => c.id === value);
   return (
@@ -58,27 +61,27 @@ function ModelList({
       <PopoverTrigger
         type="button"
         className="model-select-button"
-        aria-label="Модель"
+        aria-label={t('Model')}
         aria-expanded={open}
         disabled={disabled}
-        title={selected?.name || value || 'Настройки агента'}
+        title={selected?.name || value || t('Agent settings')}
       >
-        <span>{selected?.name || value || 'Настройки агента'}</span>
+        <span>{selected?.name || value || t('Agent settings')}</span>
         <ChevronDown size={14} />
       </PopoverTrigger>
       <PopoverContent align="start" className="model-list-popup">
         <Command>
           <CommandInput
-            aria-label="Поиск модели"
-            placeholder="Найти модель или провайдера…"
+            aria-label={t('Search models')}
+            placeholder={t('Search models or providers…')}
           />
-          <CommandList aria-label="Доступные модели">
-            <CommandEmpty>Моделей по этому запросу нет</CommandEmpty>
+          <CommandList aria-label={t('Available models')}>
+            <CommandEmpty>{t('There are no models for this request')}</CommandEmpty>
             {[
               {
                 id: '',
-                name: 'Настройки агента',
-                description: 'Использовать модель из конфигурации агента',
+                name: t('Agent settings'),
+                description: t('Use a model from an agent configuration'),
               },
               ...choices,
             ].map((c) => (
@@ -135,6 +138,7 @@ export function AgentModelSelector({
   disabled?: boolean;
   onLoading?: (loading: boolean) => void;
 }) {
+  const { t } = useLanguage();
   const reasoningId = useId();
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null),
     [loading, setLoading] = useState(false),
@@ -204,20 +208,20 @@ export function AgentModelSelector({
   return (
     <div className="agent-model-selector" aria-busy={loading}>
       <div className="model-field-label">
-        <span>Модель</span>
+        <span>{t('Model')}</span>
         <button
           type="button"
           className="text-button"
           disabled={!machineId || loading || disabled}
           onClick={() => void load(true)}
-          aria-label="Обновить модели"
+          aria-label={t('Update models')}
         >
           {loading ? (
             <LoaderCircle size={13} className="spin" />
           ) : (
             <RefreshCw size={13} />
           )}{' '}
-          {loading ? 'Загрузка…' : 'Обновить'}
+          {loading ? t('Loading…') : t('Refresh')}
         </button>
       </div>
       <ModelList
@@ -228,10 +232,10 @@ export function AgentModelSelector({
       />
       {!!levels.length && (
         <label htmlFor={reasoningId} className="hub-field reasoning-field">
-          <span>Уровень reasoning</span>
+          <span>{t('Level of reasoning')}</span>
           <WorkspaceSelect
             id={reasoningId}
-            aria-label="Уровень reasoning"
+            aria-label={t('Level of reasoning')}
             disabled={disabled || loading}
             value={reasoning === 'default' ? '' : reasoning}
             onValueChange={(choice) => onChange(model, choice)}
@@ -239,15 +243,15 @@ export function AgentModelSelector({
               {
                 value: '',
                 label:
-                  'По умолчанию' +
+                  t('Default') +
                   (selected?.defaultReasoning &&
                   selected.defaultReasoning !== 'default'
-                    ? ` · ${effortName(selected.defaultReasoning)}`
+                    ? ` · ${t(effortName(selected.defaultReasoning))}`
                     : ''),
               },
               ...levels.map((level) => ({
                 value: level.id,
-                label: effortNames[level.id] || level.name,
+                label: effortNames[level.id] ? t(effortNames[level.id]) : level.name,
                 description: level.description,
               })),
             ]}
@@ -255,20 +259,16 @@ export function AgentModelSelector({
         </label>
       )}
       {reasoning && !loading && !efforts.some((e) => e.id === reasoning) && (
-        <p className="hub-error" role="alert">
-          Уровень {reasoning} больше не доступен. Выберите модель заново.
-        </p>
+        <p className="hub-error" role="alert">{t('Level') + ' '}{reasoning}{' ' + t('no longer available. Choose the model again.')}</p>
       )}
       {model && catalog && !selected && !loading && (
-        <p className="hub-error" role="alert">
-          Этой модели больше нет в каталоге агента. Выберите другую.
-        </p>
+        <p className="hub-error" role="alert">{t('This model is no longer in the agent\'s catalog. Choose another one.')}</p>
       )}
       <ErrorText error={error} />
       <small className="model-catalog-note">
         {catalog
-          ? `${catalog.models.length} моделей · список с выбранной машины, обновляется автоматически`
-          : 'Модели и reasoning из конфигурации выбранного агента'}
+          ? t('{0} models · Updated automatically from the selected machine', catalog.models.length)
+          : t('Models and reasoning from the selected agent configuration')}
       </small>
     </div>
   );
@@ -287,6 +287,7 @@ export function ChatModelSettings({
   onAccounts: () => void;
   accountOnly?: boolean;
 }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false),
     [accountId, setAccountId] = useState(session.accountId || ''),
     [model, setModel] = useState(session.model),
@@ -296,8 +297,8 @@ export function ChatModelSettings({
     [error, setError] = useState('');
   const accountName = session.accountId
     ? (hub.data.accounts || []).find((a) => a.id === session.accountId)?.name ||
-      'Аккаунт недоступен'
-    : 'Аккаунт машины';
+      t('Account unavailable')
+    : t('Machine account');
   return (
     <Popover
       open={open}
@@ -315,20 +316,20 @@ export function ChatModelSettings({
       <PopoverTrigger
         type="button"
         className="chat-model-trigger"
-        aria-label={accountOnly ? 'Аккаунт чата' : 'Модель и reasoning'}
+        aria-label={accountOnly ? t('Chat account') : t('Model and reasoning')}
         disabled={disabled || busy}
         title={
           accountOnly
             ? accountName
-            : `${session.model || 'Настройки агента'}${session.reasoning ? ` · ${effortName(session.reasoning)}` : ''}`
+            : `${session.model || t('Agent settings')}${session.reasoning ? ` · ${t(effortName(session.reasoning))}` : ''}`
         }
       >
         {accountOnly && <UserRound size={12} />}
         <span>
-          {accountOnly ? accountName : session.model || 'Модель агента'}
+          {accountOnly ? accountName : session.model || t('Agent model')}
         </span>
         {!accountOnly && session.reasoning && (
-          <small>{effortName(session.reasoning)}</small>
+          <small>{t(effortName(session.reasoning))}</small>
         )}
         <ChevronDown size={12} />
       </PopoverTrigger>
@@ -353,14 +354,9 @@ export function ChatModelSettings({
             setOpen(false);
             onAccounts();
           }}
-        >
-          Управление аккаунтами
-        </button>
+        >{t('Account management')}</button>
         {accountId !== (session.accountId || '') && (
-          <small className="model-catalog-note">
-            Выбранный аккаунт получит контекст этого чата. История переписки
-            сохраняется.
-          </small>
+          <small className="model-catalog-note">{t('The selected account will receive the context of this chat, the history of the correspondence is saved.')}</small>
         )}
         {open && (
           <AgentLimitsControl
@@ -423,11 +419,9 @@ export function ChatModelSettings({
             }
           }}
         >
-          {busy ? 'Сохранение…' : 'Применить'}
+          {busy ? t('Saving…') : t('Apply')}
         </button>
-        <small className="model-catalog-note">
-          Выбор применяется к следующим сообщениям этого чата.
-        </small>
+        <small className="model-catalog-note">{t('The selection applies to the following messages of this chat.')}</small>
       </PopoverContent>
     </Popover>
   );

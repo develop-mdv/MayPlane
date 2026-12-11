@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { Boxes, FolderGit2, Server as ServerIcon } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { Server } from '@/lib/domain';
@@ -19,17 +21,17 @@ type Option = ChatReference & {
 
 const kinds = {
   machine: {
-    label: 'Сервер',
+    label: 'Server',
     icon: ServerIcon,
     keywords: ['сервер', 'машина', 'server', 'machine', 'host'],
   },
   service: {
-    label: 'Сервис',
+    label: 'Service',
     icon: Boxes,
     keywords: ['сервис', 'служба', 'service'],
   },
   project: {
-    label: 'Проект',
+    label: 'Project',
     icon: FolderGit2,
     keywords: ['проект', 'папка', 'project'],
   },
@@ -108,6 +110,7 @@ export function MentionPicker({
   active: number;
   onSelect: (option: Option) => void;
 }) {
+  const { t } = useLanguage();
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     selected.current?.scrollIntoView({ block: 'nearest' });
@@ -117,7 +120,7 @@ export function MentionPicker({
       className="composer-command-picker"
       id={id}
       role="listbox"
-      aria-label="Упомянуть объект"
+      aria-label={t('Mention the object')}
     >
       {options.map((option, index) => {
         const { label, icon: Icon } = kinds[option.kind];
@@ -138,7 +141,7 @@ export function MentionPicker({
             <span>
               <strong>{option.name}</strong>
               <small>
-                {[label, option.machineName].filter(Boolean).join(' · ')}
+                {[t(label), option.machineName].filter(Boolean).join(' · ')}
               </small>
             </span>
             {option.ssh && <small className="mention-transport">SSH</small>}
@@ -146,9 +149,7 @@ export function MentionPicker({
         );
       })}
       {!options.length && (
-        <output className="mention-empty">
-          Подходящих серверов, сервисов или проектов нет
-        </output>
+        <output className="mention-empty">{t('There are no suitable servers, services or projects')}</output>
       )}
     </div>
   );

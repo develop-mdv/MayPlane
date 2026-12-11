@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
@@ -24,6 +26,7 @@ import { ServiceDashboard } from './service-customization';
 import { serviceSourceLabel, serviceSourceNames } from './service-form';
 
 export function ServiceCommandTag({ onRemove }: { onRemove?: () => void }) {
+  const { t } = useLanguage();
   return (
     <span className="chat-command-token">
       <Boxes size={13} aria-hidden />
@@ -33,7 +36,7 @@ export function ServiceCommandTag({ onRemove }: { onRemove?: () => void }) {
         <button
           type="button"
           onClick={onRemove}
-          aria-label={'Убрать команду ' + serviceChatCommand}
+          aria-label={(t('Remove command') + ' ') + serviceChatCommand}
         >
           <X size={13} aria-hidden />
         </button>
@@ -47,8 +50,8 @@ export type ChatCommand = AgentCommand & { source: 'mayplane' | AgentProvider };
 export const chatCommands: ChatCommand[] = [
   {
     name: serviceChatCommand,
-    title: 'Оформить сервисы',
-    description: 'Черновики карточек и работа с сервисами в одном чате',
+    title: 'Set up service cards',
+    description: 'Draft service cards and discuss them in one chat.',
     source: 'mayplane',
   },
 ];
@@ -70,6 +73,7 @@ export function ChatCommandPicker({
   loading: boolean;
   error: string;
 }) {
+  const { t } = useLanguage();
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     selected.current?.scrollIntoView({ block: 'nearest' });
@@ -82,7 +86,7 @@ export function ChatCommandPicker({
       className="composer-command-picker"
       id={id}
       role="listbox"
-      aria-label="Команды чата"
+      aria-label={t('Chat commands')}
     >
       {options.map((option, index) => {
         const { name, title, description, source, hint, kind } = option;
@@ -103,7 +107,7 @@ export function ChatCommandPicker({
             {internal ? <Boxes size={17} aria-hidden /> : <AgentIcon provider={source} size={17} />}
             <span>
               <strong><code>{name}</code> {title}</strong>
-              <small>{internal && !available ? 'Требуется обновление сервера MayPlane' : description || hint}</small>
+              <small>{internal && !available ? t('MayPlane Server Requirements') : description || hint}</small>
             </span>
             <span className="composer-command-source">
               {internal ? 'MayPlane' : kind === 'skill' ? 'Skill' : providerNames[source]}
@@ -114,7 +118,7 @@ export function ChatCommandPicker({
       })}
       {(loading || error || !options.length) && (
         <div className="composer-command-status" role="status">
-          {loading ? 'Загружаем команды агента…' : error || 'Команды не найдены.'}
+          {loading ? t('Loading agent commands…') : error || t('No teams found.')}
         </div>
       )}
     </div>
@@ -141,6 +145,7 @@ export function ServiceChatBatch({
   onRefine: () => void;
   onCustomize: (id: string) => void;
 }) {
+  const { t } = useLanguage();
   const [excluded, setExcluded] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -167,18 +172,16 @@ export function ServiceChatBatch({
     }
   }
   return (
-    <section className="chat-service-batch" aria-label="Черновики сервисов">
+    <section className="chat-service-batch" aria-label={t('Service drafts')}>
       <div className="chat-service-batch-heading">
         <Boxes size={17} />
         <strong>
-          {batch.cards.length ? 'Карточки сервисов' : 'Оформление сервисов'}
+          {batch.cards.length ? t('Service cards') : t('Processing of services')}
         </strong>
         {!!batch.cards.length && <span>{batch.cards.length}</span>}
       </div>
       {batch.replaced && (
-        <p className="hub-note">
-          Агент предложил новые карточки в более позднем ответе.
-        </p>
+        <p className="hub-note">{t('The agent suggested new cards in a later response.')}</p>
       )}
       {batch.warnings.map((warning) => (
         <p className="hub-note" key={warning}>
@@ -228,8 +231,7 @@ export function ServiceChatBatch({
                       disabled={disabled}
                       onClick={() => onCustomize(result.serviceId)}
                     >
-                      <Settings2 size={13} /> Изменить оформление
-                    </button>
+                      <Settings2 size={13} />{' ' + t('Change the design')}</button>
                   )}
                   <button
                     type="button"
@@ -237,7 +239,7 @@ export function ServiceChatBatch({
                     onClick={() => onOpen(result.serviceId)}
                   >
                     <Check size={13} />{' '}
-                    {result.existing ? 'Уже в сервисах' : 'Открыть сервис'}{' '}
+                    {result.existing ? t('Already in service') : t('Open the service')}{' '}
                     <ArrowUpRight size={12} />
                   </button>
                 </div>
@@ -245,16 +247,16 @@ export function ServiceChatBatch({
             </div>
             {fields.description && <p>{fields.description}</p>}
             <div className="chat-service-card-meta">
-              <span>{project?.name || 'Без проекта'}</span>
+              <span>{project?.name || t('No project')}</span>
               {fields.environment && <span>{fields.environment}</span>}
               {fields.directory && <code>{fields.directory}</code>}
-              {!sources.length && <span>Ручная карточка</span>}
+              {!sources.length && <span>{t('Manual')}</span>}
             </div>
             {!!sources.length && (
               <ul className="chat-service-sources">
                 {sources.map((source) => (
                   <li key={JSON.stringify(source)}>
-                    <span>{serviceSourceNames[source.type]}</span>{' '}
+                    <span>{t(serviceSourceNames[source.type])}</span>{' '}
                     <code>{serviceSourceLabel(source)}</code>
                   </li>
                 ))}
@@ -262,15 +264,13 @@ export function ServiceChatBatch({
             )}
             {(fields.repo || fields.url || fields.notes) && (
               <details className="chat-service-more">
-                <summary>Заметки и ссылки</summary>
+                <summary>{t('Notes and references')}</summary>
                 {fields.repo && (
-                  <a href={fields.repo} target="_blank" rel="noreferrer">
-                    Репозиторий <ArrowUpRight size={11} />
+                  <a href={fields.repo} target="_blank" rel="noreferrer">{t('Repository') + ' '}<ArrowUpRight size={11} />
                   </a>
                 )}
                 {fields.url && (
-                  <a href={fields.url} target="_blank" rel="noreferrer">
-                    Приложение <ArrowUpRight size={11} />
+                  <a href={fields.url} target="_blank" rel="noreferrer">{t('Application') + ' '}<ArrowUpRight size={11} />
                   </a>
                 )}
                 {fields.notes && <p>{fields.notes}</p>}
@@ -295,8 +295,7 @@ export function ServiceChatBatch({
             disabled={saving || disabled}
             onClick={onRefine}
           >
-            <MessageSquare size={14} /> Уточнить в чате
-          </button>
+            <MessageSquare size={14} />{' ' + t('Discuss in chat')}</button>
           {canSave && (
             <button
               type="button"
@@ -308,9 +307,7 @@ export function ServiceChatBatch({
                 <LoaderCircle size={14} className="spin" />
               ) : (
                 <Check size={14} />
-              )}
-              Сохранить выбранное
-            </button>
+              )}{t('Save your choice')}</button>
           )}
         </div>
       )}

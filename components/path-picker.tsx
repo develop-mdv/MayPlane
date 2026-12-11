@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { useEffect, useId, useState } from 'react';
 import {
   ArrowUp,
@@ -53,6 +55,7 @@ export function PathPicker({
   onSelect,
   onClose,
 }: PickerProps) {
+  const { t } = useLanguage();
   const endpoint = `/hub/machines/${machineId}/files`;
   const [path, setPath] = useState(initialPath || undefined);
   const [selection, setSelection] = useState<string | null>();
@@ -102,15 +105,15 @@ export function PathPicker({
     <Modal
       title={
         mode === 'directory'
-          ? 'Выбрать папку'
+          ? t('Select a folder')
           : mode === 'file'
-            ? 'Выбрать файл'
-            : 'Выбрать папку или файл'
+            ? t('Select a file')
+            : t('Select a folder or file')
       }
       description={
         machineName
-          ? `Файлы на машине «${machineName}»`
-          : 'Файлы на выбранной машине'
+          ? t('Files on “{0}”', machineName)
+          : t('Files on the selected machine')
       }
       className="path-picker"
       onClose={onClose}
@@ -122,20 +125,19 @@ export function PathPicker({
             className="hub-button"
             onClick={() => navigate()}
           >
-            <House size={15} /> Домой
-          </button>
+            <House size={15} />{' ' + t('Home')}</button>
           <button
             type="button"
             className="hub-button"
             onClick={() => (windows ? setShowRoots(true) : navigate('/'))}
           >
-            <HardDrive size={15} /> {windows ? 'Диски' : 'Корень'}
+            <HardDrive size={15} /> {windows ? t('Disks') : t('Root')}
           </button>
           <button
             type="button"
             className="icon-button"
-            title="На папку выше"
-            aria-label="На папку выше"
+            title={t('Parent folder')}
+            aria-label={t('Parent folder')}
             disabled={showRoots || !directory?.parent}
             onClick={() => navigate(directory?.parent || undefined)}
           >
@@ -144,15 +146,15 @@ export function PathPicker({
           <button
             type="button"
             className="icon-button"
-            title="Обновить список"
-            aria-label="Обновить список"
+            title={t('Update the list')}
+            aria-label={t('Update the list')}
             onClick={refresh}
           >
             <RefreshCw size={15} />
           </button>
         </div>
         {directory && !showRoots && (
-          <nav className="path-picker-crumbs" aria-label="Текущий путь">
+          <nav className="path-picker-crumbs" aria-label={t('The current path')}>
             {crumbs(directory.path, directory.separator).map((crumb) => (
               <button
                 key={crumb.path}
@@ -173,8 +175,8 @@ export function PathPicker({
             <Search size={15} />
             <input
               type="search"
-              placeholder="Фильтр в этой папке"
-              aria-label="Фильтр в этой папке"
+              placeholder={t('The filter is in this folder')}
+              aria-label={t('The filter is in this folder')}
               maxLength={160}
               value={query}
               onChange={(e) => {
@@ -204,7 +206,7 @@ export function PathPicker({
                 </button>
               ))}
               {drives.data?.roots.length === 0 && (
-                <p className="files-note">Доступных дисков не найдено.</p>
+                <p className="files-note">{t('No available discs have been found.')}</p>
               )}
             </>
           ) : (
@@ -247,27 +249,24 @@ export function PathPicker({
               {directory && !directory.entries.length && (
                 <p className="files-note">
                   {search
-                    ? 'По этому фильтру ничего не найдено.'
+                    ? t('Nothing was found on this filter.')
                     : mode === 'directory'
-                      ? 'Вложенных папок нет.'
-                      : 'Папка пуста.'}
+                      ? t('No nested folders.')
+                      : t('This folder is empty.')}
                 </p>
               )}
             </>
           )}
         </div>
         {directory?.limited && (
-          <p className="files-note">
-            Папка очень большая. Если нужного пути нет в списке, укажите его в
-            форме вручную.
-          </p>
+          <p className="files-note">{t('The folder is very large. If the path is not on the list, manually enter it in the form.')}</p>
         )}
         {directory && (offset > 0 || directory.next !== null) && (
           <div className="path-picker-pages">
             <button
               type="button"
               className="icon-button"
-              aria-label="Предыдущая страница"
+              aria-label={t('Previous page')}
               disabled={!offset}
               onClick={() => setOffset(Math.max(0, offset - 150))}
             >
@@ -279,7 +278,7 @@ export function PathPicker({
             <button
               type="button"
               className="icon-button"
-              aria-label="Следующая страница"
+              aria-label={t('Next page')}
               disabled={directory.next === null}
               onClick={() => {
                 if (directory.next !== null) setOffset(directory.next);
@@ -290,11 +289,9 @@ export function PathPicker({
           </div>
         )}
         <div className="path-picker-footer">
-          <code title={chosen || undefined}>{chosen || 'Путь не выбран'}</code>
+          <code title={chosen || undefined}>{chosen || t('No folder selected')}</code>
           <div className="form-actions">
-            <button type="button" className="hub-button" onClick={onClose}>
-              Отмена
-            </button>
+            <button type="button" className="hub-button" onClick={onClose}>{t('Cancel')}</button>
             <button
               type="button"
               className="hub-button primary"
@@ -303,7 +300,7 @@ export function PathPicker({
                 if (chosen) onSelect(chosen);
               }}
             >
-              {file ? 'Выбрать файл' : 'Выбрать эту папку'}
+              {file ? t('Select a file') : t('Select this folder')}
             </button>
           </div>
         </div>
@@ -341,6 +338,7 @@ export function PathField({
   disabled?: boolean;
   required?: boolean;
 }) {
+  const { t } = useLanguage();
   const id = useId();
   const [open, setOpen] = useState(false);
   return (
@@ -355,10 +353,10 @@ export function PathField({
         >
           <FolderOpen size={15} />
           {mode === 'directory'
-            ? 'Выбрать папку'
+            ? t('Select a folder')
             : mode === 'file'
-              ? 'Выбрать файл'
-              : 'Выбрать путь'}
+              ? t('Select a file')
+              : t('Choose the path')}
         </button>
         <input
           id={id}
@@ -370,7 +368,7 @@ export function PathField({
           disabled={disabled}
           spellCheck={false}
           autoComplete="off"
-          placeholder={placeholder ?? 'Или введите полный путь'}
+          placeholder={placeholder ?? t('Or enter the full path')}
         />
       </div>
       {hint && <small id={`${id}-hint`}>{hint}</small>}

@@ -1,4 +1,7 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
+import type { Translate } from '@/lib/i18n/translate.mjs';
 import { WorkspaceSelect } from './workspace-select';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -46,18 +49,15 @@ import {
 const healthLabels: Record<ServiceHealth, string> = {
   healthy: 'Healthy',
   unhealthy: 'Unhealthy',
-  starting: 'Запускается',
+  starting: 'Starting',
 };
 const httpLabels: Record<ServiceHttpStatus, string> = {
-  ok: 'Отвечает',
-  failed: 'Ошибка проверки',
-  unknown: 'Не проверено',
+  ok: 'Responding',
+  failed: 'Check failed',
+  unknown: 'Unchecked',
 };
-const dateFormat = new Intl.DateTimeFormat('ru', {
-  dateStyle: 'short',
-  timeStyle: 'medium',
-});
-const number = new Intl.NumberFormat('ru', { maximumFractionDigits: 2 });
+const formatDate = (at: string, locale: string) =>
+  new Date(at).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'medium' });
 
 export type ServiceView = {
   machineId?: string;
@@ -67,20 +67,21 @@ export type ServiceView = {
 };
 
 function ServiceBadge({ service }: { service: HubService }) {
+  const { t } = useLanguage();
   const http = service.http?.status;
   const warning =
     service.health === 'unhealthy' ||
     http === 'failed' ||
     ['failed', 'missing', 'degraded'].includes(service.status);
-  let label = statuses[service.status];
+  let label = t(statuses[service.status]);
   if (service.status === 'unconfigured') {
-    if (http) label = 'HTTP · ' + httpLabels[http].toLowerCase();
-    else if (service.legacy) label = 'Нужна привязка';
+    if (http) label = 'HTTP · ' + t(httpLabels[http]).toLowerCase();
+    else if (service.legacy) label = t('Source needed');
   }
   if (service.status === 'running') {
-    if (service.health === 'unhealthy') label = 'Healthcheck не пройден';
-    else if (http === 'failed') label = 'HTTP недоступен';
-    else if (service.unitState === 'exited') label = 'Активен (exited)';
+    if (service.health === 'unhealthy') label = t('Health check failed');
+    else if (http === 'failed') label = t('HTTP is not available');
+    else if (service.unitState === 'exited') label = t('Active (exited)');
   }
   return (
     <span
@@ -113,14 +114,15 @@ export function ProjectServices({
   onAll: () => void;
   disabled: boolean;
 }) {
+  const { t } = useLanguage();
   return (
     <section
       className="service-related detail-card"
-      aria-label="Сервисы проекта"
+      aria-label={t('Project services')}
     >
       <div className="service-related-heading">
         <h2>
-          <Boxes size={17} /> Сервисы{' '}
+          <Boxes size={17} />{' ' + t('Services')}{' '}
           <span className="heading-count">{services.length}</span>
         </h2>
         <button
@@ -129,8 +131,7 @@ export function ProjectServices({
           disabled={disabled}
           onClick={onAdd}
         >
-          <Plus size={15} /> Добавить сервис
-        </button>
+          <Plus size={15} />{' ' + t('Add service')}</button>
       </div>
       {services.length ? (
         <div className="service-related-list">
@@ -152,21 +153,19 @@ export function ProjectServices({
             </button>
           ))}
           {services.length > 3 && (
-            <button type="button" className="text-button" onClick={onAll}>
-              Все сервисы проекта <ChevronRight size={14} />
+            <button type="button" className="text-button" onClick={onAll}>{t('All project services') + ' '}<ChevronRight size={14} />
             </button>
           )}
         </div>
       ) : (
-        <p className="hub-note">
-          Добавьте приложение, бота или службу, связанную с проектом.
-        </p>
+        <p className="hub-note">{t('Add an app, bot, or service related to the project.')}</p>
       )}
     </section>
   );
 }
 
 function ServiceLogViewer({ service, hub }: { service: HubService; hub: Hub }) {
+  const { t, locale } = useLanguage();
   const [result, setResult] = useState<ServiceLogs | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(true);
@@ -198,12 +197,12 @@ function ServiceLogViewer({ service, hub }: { service: HubService; hub: Hub }) {
       (source + ' ' + text).toLowerCase().includes(query.trim().toLowerCase()),
     ) || [];
   return (
-    <section className="detail-card service-logs" aria-label="Логи сервиса">
+    <section className="detail-card service-logs" aria-label={t('Service logs')}>
       <div className="service-log-header">
         {sources.length > 1 && (
-          <Field label="Компонент">
+          <Field label={t('Component')}>
             <WorkspaceSelect
-              aria-label="Компонент"
+              aria-label={t('Component')}
               value={String(sourceIndex)}
               onValueChange={(choice) => {
                 setBusy(true);
@@ -218,11 +217,11 @@ function ServiceLogViewer({ service, hub }: { service: HubService; hub: Hub }) {
             />
           </Field>
         )}
-        <Field label="Поиск по последним 200 строкам">
+        <Field label={t('Search the last 200 lines')}>
           <input
             type="search"
             value={query}
-            placeholder="Текст или имя источника"
+            placeholder={t('Search log text or source')}
             onChange={(event) => setQuery(event.target.value)}
           />
         </Field>
@@ -236,9 +235,7 @@ function ServiceLogViewer({ service, hub }: { service: HubService; hub: Hub }) {
             setRevision((n) => n + 1);
           }}
         >
-          <RefreshCw size={14} className={busy ? 'spin' : undefined} /> Обновить
-          логи
-        </button>
+          <RefreshCw size={14} className={busy ? 'spin' : undefined} />{' ' + t('Refresh logs')}</button>
         {!!lines.length && (
           <CopyButton
             value={lines
@@ -246,19 +243,19 @@ function ServiceLogViewer({ service, hub }: { service: HubService; hub: Hub }) {
                 [line.at, line.source, line.text].filter(Boolean).join(' '),
               )
               .join('\n')}
-            label="Скопировать показанные строки"
+            label={t('Copy the lines shown')}
           />
         )}
       </div>
       <ErrorText error={error} />
       {result?.warning && <p className="hub-note">{result.warning}</p>}
       {lines.length ? (
-        <pre className="service-log-output" aria-label="Вывод журнала">
+        <pre className="service-log-output" aria-label={t('Log output')}>
           {lines.map((line, index) => (
             <span className="service-log-line" key={index}>
               {line.at && (
                 <time dateTime={line.at}>
-                  {dateFormat.format(new Date(line.at))}
+                  {formatDate(line.at, locale)}
                 </time>
               )}
               <span className="service-log-source">{line.source}</span>
@@ -271,10 +268,10 @@ function ServiceLogViewer({ service, hub }: { service: HubService; hub: Hub }) {
         !error && (
           <p className="hub-note">
             {busy
-              ? 'Читаем журнал…'
+              ? t('Reading a magazine…')
               : query
-                ? 'Совпадений нет.'
-                : 'Журнал сервиса пуст.'}
+                ? t('No match.')
+                : t('The service log is empty.')}
           </p>
         )
       )}
@@ -282,17 +279,17 @@ function ServiceLogViewer({ service, hub }: { service: HubService; hub: Hub }) {
   );
 }
 
-function runningFor(startedAt: string, now: number) {
+function runningFor(t: Translate, startedAt: string, now: number) {
   const minutes = Math.max(
     0,
     Math.floor((now - Date.parse(startedAt)) / 60000),
   );
-  if (minutes < 1) return 'Меньше минуты';
-  if (minutes < 60) return minutes + ' мин';
+  if (minutes < 1) return t('Less than a minute');
+  if (minutes < 60) return minutes + (' ' + t('min'));
   const hours = Math.floor(minutes / 60);
   return hours < 24
-    ? hours + ' ч ' + (minutes % 60) + ' мин'
-    : Math.floor(hours / 24) + ' д ' + (hours % 24) + ' ч';
+    ? hours + (' ' + t('hr') + ' ') + (minutes % 60) + (' ' + t('min'))
+    : Math.floor(hours / 24) + (' ' + t('d') + ' ') + (hours % 24) + (' ' + t('hr'));
 }
 
 function ServiceWorkspaceLinks({ projects, chats, onProject, onChat }: {
@@ -301,10 +298,11 @@ function ServiceWorkspaceLinks({ projects, chats, onProject, onChat }: {
   onProject: (id: string) => void;
   onChat: (session: AgentSession) => void;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="service-details-grid">
       <section className="detail-card service-detail-card">
-        <h2>Проекты</h2>
+        <h2>{t('Projects')}</h2>
         {projects.length ? (
           <div className="service-related-list">
             {projects.map((project) => (
@@ -314,21 +312,21 @@ function ServiceWorkspaceLinks({ projects, chats, onProject, onChat }: {
               </button>
             ))}
           </div>
-        ) : <p className="hub-note">В каталоге сервиса пока нет проекта.</p>}
+        ) : <p className="hub-note">{t('There is no project yet in the service directory.')}</p>}
       </section>
       <section className="detail-card service-detail-card">
-        <h2>Чаты</h2>
+        <h2>{t('Chats')}</h2>
         {chats.length ? (
           <div className="service-related-list">
             {chats.map((chat) => (
               <button key={chat.id} type="button" onClick={() => onChat(chat)}>
                 <MessageSquare size={15} /> <strong>{chat.title}</strong>
-                <small>{providerNames[chat.provider]}{chat.archived ? ' · Архив' : ''}</small>
+                <small>{providerNames[chat.provider]}{chat.archived ? (' ' + t('· Archive')) : ''}</small>
                 <ArrowUpRight size={13} />
               </button>
             ))}
           </div>
-        ) : <p className="hub-note">Создайте чат для работы с этим сервисом.</p>}
+        ) : <p className="hub-note">{t('Create a chat to work with this service.')}</p>}
       </section>
     </div>
   );
@@ -339,6 +337,7 @@ function ServiceExtraDetails({ service, canCustomize, onCustomize }: {
   canCustomize: boolean;
   onCustomize: () => void;
 }) {
+  const { t } = useLanguage();
   const { customization } = service;
   const hasMetrics = allServiceMetrics(customization).length > 0;
   const hasWidgets = customization && (!!customization.design || hasMetrics ||
@@ -346,17 +345,17 @@ function ServiceExtraDetails({ service, canCustomize, onCustomize }: {
   return (
     <section className="detail-card service-detail-card service-extra-details">
       <div className="service-related-heading">
-        <h2>{customization?.design ? 'Оформление сервиса' : 'Поля и метрики'}</h2>
+        <h2>{customization?.design ? t('Service card design') : t('Fields and metrics')}</h2>
         <button type="button" className="hub-button" disabled={!canCustomize} onClick={onCustomize}>
-          <Settings2 size={15} /> {customization?.design ? 'Изменить оформление' : 'Оформить в чате'}
+          <Settings2 size={15} /> {customization?.design ? t('Change the design') : t('Put it in a chat')}
         </button>
       </div>
       {!hasWidgets && (
-        <p className="hub-note">Добавьте своё оформление, сведения и показатели приложения.</p>
+        <p className="hub-note">{t('Add your design, information and app indicators.')}</p>
       )}
       {hasWidgets && <ServiceDashboard configuration={customization} subject={service} values={service.customMetricValues} />}
       {hasMetrics && (customization?.metricsMachineId !== service.machineId ? (
-        <p className="hub-note">Обновите источник метрик после смены машины.</p>
+        <p className="hub-note">{t('Update the metrics source after switching machines.')}</p>
       ) : service.customMetricError && <p className="hub-note">{service.customMetricError}</p>)}
     </section>
   );
@@ -391,6 +390,8 @@ function ServiceDetails({
   onOpenChat: (session: AgentSession, customizeServiceId?: string) => void;
   onNewChat: (customize?: boolean) => void;
 }) {
+  const { t, locale } = useLanguage();
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
   const [tab, setTab] = useState<'overview' | 'logs' | 'workspace'>('overview');
   const [history, setHistory] = useState<ServiceEvent[]>([]);
   const [error, setError] = useState('');
@@ -434,11 +435,11 @@ function ServiceDetails({
   };
   const metrics = [
     {
-      label: 'Время работы',
-      value: service.startedAt ? runningFor(service.startedAt, now) : null,
+      label: t('Uptime'),
+      value: service.startedAt ? runningFor(t, service.startedAt, now) : null,
     },
     {
-      label: 'Перезапуски',
+      label: t('Restarts'),
       value: service.restarts != null ? number.format(service.restarts) : null,
     },
     {
@@ -449,9 +450,9 @@ function ServiceDetails({
           : null,
     },
     {
-      label: 'Память',
+      label: t('Memory'),
       value:
-        service.memoryBytes != null ? formatBytes(service.memoryBytes) : null,
+        service.memoryBytes != null ? formatBytes(service.memoryBytes, locale) : null,
     },
   ].filter((metric) => metric.value != null);
   const extraDetails = workspaceAvailable && (
@@ -465,8 +466,7 @@ function ServiceDetails({
   return (
     <>
       <button type="button" className="back-link" onClick={onBack}>
-        <ArrowLeft size={15} /> К списку сервисов
-      </button>
+        <ArrowLeft size={15} />{' ' + t('Back to services')}</button>
       <div className="page-heading service-detail-heading">
         <div>
           <div className="title-with-status">
@@ -478,8 +478,7 @@ function ServiceDetails({
         <div className="heading-actions">
           {workspaceAvailable && (
             <button type="button" className="hub-button primary" disabled={!connected} onClick={() => onNewChat()}>
-              <MessageSquare size={15} /> Новый чат
-            </button>
+              <MessageSquare size={15} />{' ' + t('New chat')}</button>
           )}
           {service.url && (
             <a
@@ -487,43 +486,35 @@ function ServiceDetails({
               href={service.url}
               target="_blank"
               rel="noreferrer"
-            >
-              Открыть приложение <ArrowUpRight size={14} />
+            >{t('Open the application') + ' '}<ArrowUpRight size={14} />
             </a>
           )}
           <DropdownMenu>
-            <DropdownMenuTrigger className="hub-button" aria-label="Действия с сервисом">
-              <MoreHorizontal size={16} /> Действия
-            </DropdownMenuTrigger>
+            <DropdownMenuTrigger className="hub-button" aria-label={t('Service actions')}>
+              <MoreHorizontal size={16} />{' ' + t('Actions')}</DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="workspace-menu">
-              <DropdownMenuItem onClick={onEdit}><Pencil />Редактировать</DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onClick={onRemove}><Trash2 />Убрать из списка</DropdownMenuItem>
+              <DropdownMenuItem onClick={onEdit}><Pencil />{t('Edit')}</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onClick={onRemove}><Trash2 />{t('Remove from the list')}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </div>
-      <fieldset className="service-tabs" aria-label="Раздел карточки">
+      <fieldset className="service-tabs" aria-label={t('Card section')}>
         <button
           type="button"
           className="hub-button"
           aria-pressed={tab === 'overview'}
           onClick={() => setTab('overview')}
-        >
-          Обзор
-        </button>
+        >{t('Overview')}</button>
         <button
           type="button"
           className="hub-button"
           aria-pressed={tab === 'logs'}
           disabled={!automatic}
           onClick={() => setTab('logs')}
-        >
-          Логи
-        </button>
+        >{t('Logs')}</button>
         {workspaceAvailable && (
-          <button type="button" className="hub-button" aria-pressed={tab === 'workspace'} onClick={() => setTab('workspace')}>
-            Чаты и проекты
-          </button>
+          <button type="button" className="hub-button" aria-pressed={tab === 'workspace'} onClick={() => setTab('workspace')}>{t('Chats and projects')}</button>
         )}
       </fieldset>
       {tab === 'workspace' && workspaceAvailable ? (
@@ -538,10 +529,10 @@ function ServiceDetails({
         <div className="service-details-grid">
           {service.customization?.design && extraDetails}
           <section className="detail-card service-detail-card">
-            <h2>Расположение</h2>
+            <h2>{t('Location')}</h2>
             <dl className="service-details">
               <div>
-                <dt>Машина</dt>
+                <dt>{t('Machine')}</dt>
                 <dd>
                   {machine ? (
                     <button
@@ -557,7 +548,7 @@ function ServiceDetails({
                 </dd>
               </div>
               <div>
-                <dt>Проект</dt>
+                <dt>{t('Project')}</dt>
                 <dd className="service-project-links">
                   {projects.length ? projects.map((project) => (
                     <button
@@ -569,25 +560,25 @@ function ServiceDetails({
                       {project.name} <ArrowUpRight size={12} />
                     </button>
                   )) : (
-                    'Без проекта'
+                    t('No project')
                   )}
                 </dd>
               </div>
               {service.environment && (
                 <div>
-                  <dt>Окружение</dt>
+                  <dt>{t('Environment')}</dt>
                   <dd>{service.environment}</dd>
                 </div>
               )}
               {!grouped && (
                 <div>
-                  <dt>Источник</dt>
+                  <dt>{t('Source')}</dt>
                   <dd>
-                    {serviceSourceNames[service.source.type]}
+                    {t(serviceSourceNames[service.source.type])}
                     {automatic && (
                       <>
                         {' '}
-                        · <code>{serviceSourceLabel(service.source)}</code>
+                        · <code>{t(serviceSourceLabel(service.source))}</code>
                       </>
                     )}
                   </dd>
@@ -595,19 +586,19 @@ function ServiceDetails({
               )}
               {service.directory && (
                 <div>
-                  <dt>Каталог</dt>
+                  <dt>{t('Catalogue')}</dt>
                   <dd>
                     <code>{service.directory}</code>{' '}
                     <CopyButton
                       value={service.directory}
-                      label="Скопировать каталог сервиса"
+                      label={t('Copy the service catalogue')}
                     />
                   </dd>
                 </div>
               )}
               {service.url && (
                 <div>
-                  <dt>Адрес</dt>
+                  <dt>{t('Address')}</dt>
                   <dd>
                     <a href={service.url} target="_blank" rel="noreferrer">
                       {service.url}
@@ -617,7 +608,7 @@ function ServiceDetails({
               )}
               {service.repo && (
                 <div>
-                  <dt>Репозиторий</dt>
+                  <dt>{t('Repository')}</dt>
                   <dd>
                     <a href={service.repo} target="_blank" rel="noreferrer">
                       {service.repo}
@@ -628,14 +619,14 @@ function ServiceDetails({
             </dl>
             {service.notes && (
               <div className="service-notes">
-                <h3>Заметки</h3>
+                <h3>{t('Notes')}</h3>
                 <p>{service.notes}</p>
               </div>
             )}
           </section>
           <section className="detail-card service-detail-card">
             <div className="service-related-heading">
-              <h2>Состояние</h2>
+              <h2>{t('Status')}</h2>
               {hasChecks && (
                 <button
                   type="button"
@@ -648,9 +639,7 @@ function ServiceDetails({
                     className={
                       refreshing ? 'motion-safe:animate-spin' : undefined
                     }
-                  />{' '}
-                  Проверить
-                </button>
+                  />{' '}{t('Check')}</button>
               )}
             </div>
             {service.error && <p className="hub-note">{service.error}</p>}
@@ -659,21 +648,20 @@ function ServiceDetails({
             )}
             <output className="hub-note">
               {refreshing
-                ? 'Проверяем состояние и метрики…'
+                ? t('Checking status and metrics…')
                 : lastFailedAttempt
-                  ? 'Последняя попытка · ' +
-                    dateFormat.format(new Date(lastFailedAttempt))
+                  ? (t('Last attempt') + ' ') +
+                    formatDate(lastFailedAttempt, locale)
                   : checkedAt
-                    ? 'Последняя успешная проверка · ' +
-                      dateFormat.format(new Date(checkedAt))
+                    ? (t('Last successful check ·') + ' ') +
+                      formatDate(checkedAt, locale)
                     : hasChecks
-                      ? 'Ожидает проверки'
-                      : 'Укажите источник в настройках карточки, чтобы видеть состояние и логи.'}
+                      ? t('Waiting for a check')
+                      : t('Specify the source in the card settings to see the status and logs.')}
             </output>
             {lastFailedAttempt && checkedAt && (
-              <p className="hub-note">
-                Последняя успешная проверка ·{' '}
-                {dateFormat.format(new Date(checkedAt))}
+              <p className="hub-note">{t('Last successful check ·')}{' '}
+                {formatDate(checkedAt, locale)}
               </p>
             )}
             {!!metrics.length && (
@@ -689,24 +677,22 @@ function ServiceDetails({
             <dl className="service-details">
               {service.instances && (
                 <div>
-                  <dt>Контейнеры</dt>
+                  <dt>{t('Containers')}</dt>
                   <dd>
-                    {service.instances.running} из {service.instances.found}{' '}
-                    найденных запущены
-                  </dd>
+                    {service.instances.running}{' ' + t('from') + ' '}{service.instances.found}{' '}{t('discovered')}</dd>
                 </div>
               )}
               {service.health && (
                 <div>
                   <dt>Docker healthcheck</dt>
-                  <dd>{healthLabels[service.health]}</dd>
+                  <dd>{t(healthLabels[service.health])}</dd>
                 </div>
               )}
               {service.healthUrl && (
                 <div>
                   <dt>HTTP</dt>
                   <dd>
-                    {httpLabels[service.http?.status || 'unknown']}
+                    {t(httpLabels[service.http?.status || 'unknown'])}
                     {service.http?.code ? ' · ' + service.http.code : ''}
                     <br />
                     <code>{service.healthUrl}</code>
@@ -716,7 +702,7 @@ function ServiceDetails({
             </dl>
             {grouped && (
               <div className="service-history service-component-status">
-                <h3>Компоненты</h3>
+                <h3>{t('Components')}</h3>
                 <ul>
                   {[service.source, ...(service.additionalSources || [])].map(
                     (source) => {
@@ -729,18 +715,18 @@ function ServiceDetails({
                           ? number.format(component.cpuCores) + ' vCPU'
                           : '',
                         component?.memoryBytes != null
-                          ? formatBytes(component.memoryBytes)
+                          ? formatBytes(component.memoryBytes, locale)
                           : '',
                       ]
                         .filter(Boolean)
                         .join(' · ');
                       return (
                         <li key={key}>
-                          <code>{serviceSourceLabel(source)}</code>
+                          <code>{t(serviceSourceLabel(source))}</code>
                           <span>
-                            {statuses[component?.status || 'unknown']}
+                            {t(statuses[component?.status || 'unknown'])}
                             {component?.health &&
-                              ' · ' + healthLabels[component.health]}
+                              ' · ' + t(healthLabels[component.health])}
                           </span>
                           {component?.error && <small>{component.error}</small>}
                           {usage && <small>{usage}</small>}
@@ -756,7 +742,7 @@ function ServiceDetails({
             )}
             {!!history.length && (
               <div className="service-history">
-                <h3>Изменения состояния</h3>
+                <h3>{t('Status changes')}</h3>
                 <ul>
                   {[...history]
                     .reverse()
@@ -764,14 +750,14 @@ function ServiceDetails({
                     .map((event) => (
                       <li key={event.at}>
                         <time dateTime={event.at}>
-                          {dateFormat.format(new Date(event.at))}
+                          {formatDate(event.at, locale)}
                         </time>
                         <span>
                           {event.status !== 'unconfigured'
-                            ? statuses[event.status]
-                            : 'Проверка HTTP'}
-                          {event.health && ' · ' + healthLabels[event.health]}
-                          {event.http && ' · ' + httpLabels[event.http]}
+                            ? t(statuses[event.status])
+                            : t('Checking HTTP')}
+                          {event.health && ' · ' + t(healthLabels[event.health])}
+                          {event.http && ' · ' + t(httpLabels[event.http])}
                         </span>
                       </li>
                     ))}
@@ -810,6 +796,7 @@ export function ServicesPanel({
   onNewChat: (service: HubService, customize?: boolean) => void;
   connected: boolean;
 }) {
+  const { t } = useLanguage();
   const { services, projects } = hub.data;
   const pageRef = useRef<HTMLDivElement>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -875,8 +862,7 @@ export function ServicesPanel({
       disabled={!connected || !machines.length}
       onClick={() => setEdit('new')}
     >
-      <Plus size={17} /> Добавить сервис
-    </button>
+      <Plus size={17} />{' ' + t('Add service')}</button>
   );
   return (
     <div className="hub-page services-page" ref={pageRef}>
@@ -903,19 +889,18 @@ export function ServicesPanel({
         <>
           <div className="page-heading">
             <div>
-              <h1>
-                Сервисы <span className="heading-count">{filtered.length}</span>
+              <h1>{t('Services') + ' '}<span className="heading-count">{filtered.length}</span>
               </h1>
             </div>
             {services.length > 0 && addServiceButton}
           </div>
           {!!services.length && (
             <div className="service-filters" data-expanded={filtersOpen}>
-              <Field label="Поиск">
+              <Field label={t('Search')}>
                 <input
                   type="search"
                   value={query}
-                  placeholder="Найти сервис"
+                  placeholder={t('Find a service')}
                   onChange={(event) => setQuery(event.target.value)}
                 />
               </Field>
@@ -926,43 +911,42 @@ export function ServicesPanel({
                 aria-controls="service-filter-options"
                 onClick={() => setFiltersOpen(!filtersOpen)}
               >
-                <SlidersHorizontal size={16} /> Фильтры
-                {filterCount > 0 && ` · ${filterCount}`}
+                <SlidersHorizontal size={16} />{' ' + t('Filters')}{filterCount > 0 && ` · ${filterCount}`}
               </button>
               <div
                 className="service-filter-options"
                 id="service-filter-options"
               >
-                <Field label="Проект">
+                <Field label={t('Project')}>
                   <WorkspaceSelect
-                    aria-label="Проект"
+                    aria-label={t('Project')}
                     value={projectFilter}
                     onValueChange={setProjectFilter}
                     options={[
-                      { value: '', label: 'Все проекты' },
-                      { value: 'none', label: 'Без проекта' },
+                      { value: '', label: t('All projects') },
+                      { value: 'none', label: t('No project') },
                       ...projects.map((p) => ({ value: p.id, label: p.name })),
                     ]}
                   />
                 </Field>
-                <Field label="Машина">
+                <Field label={t('Machine')}>
                   <WorkspaceSelect
-                    aria-label="Машина"
+                    aria-label={t('Machine')}
                     value={machineFilter}
                     onValueChange={setMachineFilter}
                     options={[
-                      { value: '', label: 'Все машины' },
+                      { value: '', label: t('All machines') },
                       ...machines.map((m) => ({ value: m.id, label: m.name })),
                     ]}
                   />
                 </Field>
-                <Field label="Состояние">
+                <Field label={t('Status')}>
                   <WorkspaceSelect
-                    aria-label="Состояние"
+                    aria-label={t('Status')}
                     value={statusFilter}
                     onValueChange={setStatusFilter}
                     options={[
-                      { value: '', label: 'Любое' },
+                      { value: '', label: t('Anybody') },
                       ...Object.entries(statuses).map(([value, label]) => ({
                         value,
                         label,
@@ -976,9 +960,7 @@ export function ServicesPanel({
                   type="button"
                   className="text-button reset-filters"
                   onClick={clearFilters}
-                >
-                  Сбросить фильтры
-                </button>
+                >{t('Reset filters')}</button>
               )}
             </div>
           )}
@@ -1005,7 +987,7 @@ export function ServicesPanel({
                     <span>
                       <Monitor size={13} />{' '}
                       {machines.find((machine) => machine.id === item.machineId)
-                        ?.name || 'Машина'}
+                        ?.name || t('Machine')}
                     </span>
                     {!!projectLinks.get(item.id)?.length && (
                       <span>
@@ -1025,22 +1007,21 @@ export function ServicesPanel({
                 <Boxes size={27} />
               </span>
               <h2>
-                {services.length ? 'Сервисы не найдены' : 'Пока нет сервисов'}
+                {services.length ? t('No services found') : t('No services yet')}
               </h2>
               <p>
                 {!machines.length
-                  ? 'Подключите машину в разделе «Серверы».'
+                  ? t('Connect the machine in the "Servers" section.')
                   : services.length
-                    ? 'Попробуйте другое название или сбросьте фильтры.'
-                    : 'Добавьте карточку вручную или найдите приложение на сервере.'}
+                    ? t('Try a different search or reset the filters.')
+                    : t('Add the card manually or find the application on the server.')}
               </p>
               {!machines.length ? (
                 <button
                   className="hub-button primary"
                   type="button"
                   onClick={onMachines}
-                >
-                  К серверам <ChevronRight size={15} />
+                >{t('Back to servers') + ' '}<ChevronRight size={15} />
                 </button>
               ) : (
                 services.length === 0 && addServiceButton

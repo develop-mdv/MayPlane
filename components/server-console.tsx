@@ -1,5 +1,7 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+
+import { useLanguage } from '@/components/language';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Terminal as XTerminal } from '@xterm/xterm';
 import {
   Terminal,
@@ -34,6 +36,7 @@ export function ServerConsole({
   onClose: () => void;
   initialCommand?: string;
 }) {
+  const { t } = useLanguage();
   return (
     <Dialog
       open={!!server}
@@ -55,12 +58,12 @@ export function ServerConsole({
           <>
             <DialogHeader>
               <DialogTitle>
-                <Terminal size={20} /> Консоль · {server.name}
+                <Terminal size={20} />{' ' + t('Console ·') + ' '}{server.name}
               </DialogTitle>
               <DialogDescription>
                 {server.transport === 'local'
-                  ? `Локальный сеанс · ${server.username}`
-                  : `${server.username}@${server.host}:${server.port} · интерактивный SSH-сеанс`}
+                  ? t('Local session · {0}', server.username)
+                  : t('{0}@{1}:{2} · Interactive SSH session', server.username, server.host, server.port)}
               </DialogDescription>
             </DialogHeader>
             <ConsoleSession
@@ -69,14 +72,7 @@ export function ServerConsole({
               ws={ws}
               initialCommand={initialCommand}
             />
-            <p className="console-note">
-              Ctrl+C копирует выделение, без выделения — прерывает команду. Ctrl+V
-              вставляет текст. Прокрутка вверх показывает историю.
-              <br />
-              Команды выполняются с правами {server.username}. Закрытие окна завершает
-              сеанс. Панель не записывает ввод и вывод; история команд может
-              сохраняться оболочкой сервера.
-            </p>
+            <p className="console-note">{t('Ctrl+C copies the selection, without highlighting, interrupts the command. Ctrl+V inserts text. Scrolling up shows the story.')}<br />{t('Commands run with the permissions of') + ' '}{server.username}{t('Closing the window ends the session. The panel does not record input and output; the command history can be stored by the server shell.')}</p>
           </>
         )}
       </DialogContent>
@@ -94,6 +90,7 @@ export function ConsoleSession({
   initialCommand?: string;
   sessionId?: string;
 }) {
+  const { t } = useLanguage();
   const host = useRef<HTMLDivElement>(null);
   const socket = useRef<WebSocket | null>(null);
   const terminal = useRef<XTerminal | null>(null);
@@ -106,18 +103,18 @@ export function ConsoleSession({
     socket.current.send(JSON.stringify({ type: 'input', data }));
     terminal.current?.focus();
   }
-  async function copySelection() {
+  const copySelection = useCallback(async () => {
     const text = terminal.current?.getSelection();
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
     } catch {
       setError(
-        'Не удалось скопировать выделение. Разрешите доступ к буферу обмена в браузере.',
+        'Failed to copy the selection. Allow access to the clipboard in the browser.',
       );
     }
-  }
-  async function pasteClipboard() {
+  }, []);
+  const pasteClipboard = useCallback(async () => {
     const target = terminal.current;
     if (!target || socket.current?.readyState !== WebSocket.OPEN) return;
     try {
@@ -131,10 +128,10 @@ export function ConsoleSession({
       target.focus();
     } catch {
       setError(
-        'Не удалось прочитать буфер обмена. Разрешите вставку в браузере или используйте его контекстное меню.',
+        'I couldn\'t read the clipboard. Allow the insertion in the browser or use its context menu.',
       );
     }
-  }
+  }, []);
   useEffect(() => {
     let cancelled = false;
     let term: XTerminal | undefined;
@@ -145,7 +142,7 @@ export function ConsoleSession({
     async function start() {
       try {
         if (!connection)
-          throw new Error('Подключите серверную часть в настройках.');
+          throw new Error('Connect the server part in the settings.');
         const [{ Terminal: Term }, { FitAddon }] = await Promise.all([
           import('@xterm/xterm'),
           import('@xterm/addon-fit'),
@@ -197,7 +194,7 @@ export function ConsoleSession({
         connectTimeout = setTimeout(() => {
           if (cancelled || ready) return;
           setError(
-            'Сервер не ответил. Проверьте подключение и повторите попытку.',
+            'The server didn\'t respond. Check the connection and try again.',
           );
           setState('error');
           client?.close();
@@ -268,7 +265,7 @@ export function ConsoleSession({
         client.onerror = () => {
           if (!cancelled) {
             setError(
-              'Соединение с консолью прервано. Проверьте доступность исполнителя.',
+              'Connection to the console is interrupted.',
             );
             setState('error');
           }
@@ -277,7 +274,7 @@ export function ConsoleSession({
           ready = false;
           clearTimeout(connectTimeout);
           if (!cancelled && event.code === 1006) {
-            setError('Связь с консолью потеряна. Нажмите «Подключиться».');
+            setError('Communication to the console is lost. Press "Connect."');
             setState('error');
             return;
           }
@@ -311,7 +308,7 @@ export function ConsoleSession({
       terminal.current = null;
       socket.current = null;
     };
-  }, [serverId, connection, terminalTicket, attempt, initialCommand, sessionId]);
+  }, [serverId, connection, terminalTicket, attempt, initialCommand, sessionId, copySelection, pasteClipboard]);
   return (
     <>
       <div className="console-toolbar">
@@ -319,10 +316,10 @@ export function ConsoleSession({
           {
             (
               {
-                connecting: 'Подключаемся…',
-                ready: 'Соединение открыто',
-                closed: 'Сеанс завершён',
-                error: 'Ошибка соединения',
+                connecting: t('Connecting…'),
+                ready: t('Connection open'),
+                closed: t('Session over'),
+                error: t('Connection error'),
               } as Record<string, string>
             )[state]
           }
@@ -331,8 +328,8 @@ export function ConsoleSession({
           <Button
             variant="outline"
             disabled={state !== 'ready'}
-            aria-label="Скопировать выделение"
-            title="Ctrl+C — копировать выделение"
+            aria-label={t('Copy selection')}
+            title={t('Ctrl+C — Copy selection')}
             onClick={() => void copySelection()}
           >
             <Copy size={15} />
@@ -340,8 +337,8 @@ export function ConsoleSession({
           <Button
             variant="outline"
             disabled={state !== 'ready'}
-            aria-label="Вставить из буфера"
-            title="Ctrl+V — вставить"
+            aria-label={t('Paste from clipboard')}
+            title={t('Ctrl+V — Paste')}
             onClick={() => void pasteClipboard()}
           >
             <ClipboardPaste size={15} />
@@ -349,14 +346,14 @@ export function ConsoleSession({
           <Button
             variant="outline"
             disabled={state !== 'ready'}
-            aria-label="Прервать команду (Ctrl+C)"
+            aria-label={t('Interrupt command (Ctrl+C)')}
             onClick={() => sendKey('\u0003')}
           >
-            {sessionId ? 'Ctrl+C' : 'Прервать · Ctrl+C'}
+            {sessionId ? 'Ctrl+C' : t('Interrupt · Ctrl+C')}
           </Button>
           <Button
             variant="outline"
-            aria-label="Очистить экран"
+            aria-label={t('Clear the screen')}
             onClick={() => terminal.current?.clear()}
           >
             <Eraser size={15} />
@@ -365,15 +362,15 @@ export function ConsoleSession({
             <Button
               variant="outline"
               disabled={state === 'connecting'}
-              aria-label="Отключить консоль"
-              title="Отключить консоль"
+              aria-label={t('Disconnect console')}
+              title={t('Disconnect console')}
               onClick={() => {
                 socket.current?.close();
                 setState('closed');
               }}
             >
               <Unplug size={15} />
-              {!sessionId && 'Отключить'}
+              {!sessionId && t('Disconnect')}
             </Button>
           ) : (
             <Button
@@ -384,15 +381,13 @@ export function ConsoleSession({
                 setAttempt((a) => a + 1);
               }}
             >
-              <RefreshCw size={15} />
-              Подключиться
-            </Button>
+              <RefreshCw size={15} />{t('Connect')}</Button>
           )}
         </div>
       </div>
       {error && (
         <p role="alert" className="form-error">
-          {error}
+          {t(error)}
         </p>
       )}
       <div className="ssh-terminal">
@@ -400,11 +395,11 @@ export function ConsoleSession({
       </div>
       {sessionId && (
         <fieldset className="chat-console-keys">
-          <legend className="sr-only">Клавиши консоли</legend>
+          <legend className="sr-only">{t('Console keys')}</legend>
           {[
-            ['Tab', '\t', 'Tab · автодополнение'],
-            ['↑', '\u001b[A', 'Предыдущая команда'],
-            ['↓', '\u001b[B', 'Следующая команда'],
+            ['Tab', '\t', t('Tab · Autocomplement')],
+            ['↑', '\u001b[A', t('Previous team')],
+            ['↓', '\u001b[B', t('Next team')],
             ['Esc', '\u001b', 'Escape'],
           ].map(([label, data, description]) => (
             <Button

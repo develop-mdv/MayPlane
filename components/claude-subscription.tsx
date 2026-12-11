@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { WorkspaceSelect } from './workspace-select';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -33,6 +35,7 @@ export function ClaudeSubscription({
   machines: Server[];
   onUse: (machineId: string) => Promise<unknown>;
 }) {
+  const { t } = useLanguage();
   const [machineId, setMachineId] = useState('');
   const machine = machines.find((m) => m.id === machineId);
   const available =
@@ -153,15 +156,15 @@ export function ClaudeSubscription({
   return (
     <div className="hub-form">
       <Field
-        label="Машина для входа"
+        label={t('Sign-in machine')}
         hint={
           machines.length
-            ? 'Выберите, где подключить ваш Claude-аккаунт. Установка и вход выполняются в этом окне.'
-            : 'Сначала добавьте машину в разделе «Серверы».'
+            ? t('Select where to connect your Claude account. Installation and login are done in this window.')
+            : t('First, add the machine in the "Servers" section.')
         }
       >
         <WorkspaceSelect
-          aria-label="Машина для подписки Claude"
+          aria-label={t('Machine for the Claude subscription')}
           required
           value={machineId}
           disabled={busy || !!taskId}
@@ -185,45 +188,38 @@ export function ClaudeSubscription({
             );
           }}
           options={[
-            { value: '', label: 'Выберите машину для входа', disabled: true },
+            { value: '', label: t('Select a machine to sign in on'), disabled: true },
             ...machines.map((m) => ({
               value: m.id,
               label:
                 m.name +
                 (m.transport === 'connector' && m.status !== 'online'
-                  ? ' · Не в сети'
+                  ? (' ' + t('· Offline'))
                   : ''),
             })),
           ]}
         />
       </Field>
-      <p className="hub-note">
-        Подписка Claude подключается без API-ключа. Сессия остаётся на выбранной
-        машине.
-      </p>
+      <p className="hub-note">{t('The Claude subscription connects without an API key, and the session stays on the selected machine.')}</p>
       {!available && !!machine && (
-        <p className="hub-note">
-          Подключите эту машину, чтобы установить Claude и войти.
-        </p>
+        <p className="hub-note">{t('Connect this machine to install Claude and enter.')}</p>
       )}
       {checking && !status && (
         <p className="hub-note">
-          <LoaderCircle className="spin" size={15} /> Проверяем Claude Code и
-          аккаунт машины…
-        </p>
+          <LoaderCircle className="spin" size={15} />{' ' + t('Checking Claude Code and the machine account…')}</p>
       )}
       {status && (
         <div className="hub-note">
           {subscription ? <Check size={16} /> : <LogIn size={16} />}{' '}
           {subscription
-            ? `Подписка подключена${status.account?.email ? ` · ${status.account.email}` : ''}${status.account?.planType ? ` · ${status.account.planType}` : ''}`
+            ? t('Subscription connected{0}{1}', status.account?.email ? ` · ${status.account.email}` : '', status.account?.planType ? ` · ${status.account.planType}` : '')
             : status.missing
-              ? 'Claude Code ещё не установлен на этой машине. Нажмите «Установить Claude Code», затем войдите с подпиской.'
+              ? t('Claude Code is not yet installed on this machine. Click "Install Claude Code", then sign in with a subscription.')
               : status.account?.type === 'api_key'
-                ? 'На машине сейчас активен API-ключ. Войдите с подпиской; если ключ задан в окружении или настройках CLI, уберите его, чтобы использовать подписку.'
+                ? t('The machine now has an API key active. Sign in with a subscription; if the key is set in the CLI environment or settings, remove it to use the subscription.')
                 : status.ready
-                  ? 'Выполните вход именно в аккаунт с подпиской Claude.'
-                  : status.error || 'Claude Code ещё не установлен.'}
+                  ? t('Sign in to your Claude account.')
+                  : status.error || t('Claude Code is not installed yet.')}
         </div>
       )}
       <div className="provider-actions">
@@ -233,8 +229,7 @@ export function ClaudeSubscription({
           disabled={busy || checking || !!taskId || !available}
           onClick={() => void check()}
         >
-          <RefreshCw size={14} /> Проверить подключение
-        </button>
+          <RefreshCw size={14} />{' ' + t('Check connection')}</button>
         {(!status?.installed || !status.adapterVersion) && (
           <button
             type="button"
@@ -242,8 +237,7 @@ export function ClaudeSubscription({
             disabled={busy || checking || !!taskId || !available}
             onClick={() => setConfirmInstall(true)}
           >
-            <Download size={14} /> Установить Claude Code
-          </button>
+            <Download size={14} />{' ' + t('Install Claude Code')}</button>
         )}
         <button
           type="button"
@@ -254,32 +248,24 @@ export function ClaudeSubscription({
           onClick={() => void operate('login')}
         >
           <LogIn size={14} />{' '}
-          {subscription ? 'Сменить аккаунт Claude' : 'Войти с подпиской Claude'}
+          {subscription ? t('Change your Claude account') : t('Sign in with a Claude subscription')}
         </button>
       </div>
       {confirmInstall && (
         <div className="device-login">
-          <p>
-            Установить Claude Code и адаптер на <b>{machine?.name}</b> от
-            пользователя <b>{machine?.username}</b>? Будут загружены пакеты и
-            при необходимости Node.js. Настройки и проекты сохранятся.
-          </p>
+          <p>{t('Install Claude Code and Adapter on') + ' '}<b>{machine?.name}</b>{' ' + t('user-only') + ' '}<b>{machine?.username}</b>{t('Packages will be downloaded and, if necessary, Node.js. settings and designs will be saved.')}</p>
           <div className="provider-actions">
             <button
               type="button"
               className="hub-button"
               onClick={() => setConfirmInstall(false)}
-            >
-              Отмена установки
-            </button>
+            >{t('Cancellation of the installation')}</button>
             <button
               type="button"
               className="hub-button primary"
               disabled={busy}
               onClick={() => void operate('install')}
-            >
-              Установить на эту машину
-            </button>
+            >{t('Install on this machine')}</button>
           </div>
         </div>
       )}
@@ -288,10 +274,10 @@ export function ClaudeSubscription({
           <div>
             <span>
               {task.status === 'running'
-                ? 'Ожидаем завершения…'
+                ? t('Looking forward to completion…')
                 : task.status === 'success'
-                  ? 'Готово'
-                  : 'Операция прервана или завершилась с ошибкой'}
+                  ? t('Ready')
+                  : t('The operation was interrupted or ended with an error')}
             </span>
             {taskId && (
               <button
@@ -304,29 +290,23 @@ export function ClaudeSubscription({
                     setError((e as Error).message);
                   }
                 }}
-              >
-                Остановить
-              </button>
+              >{t('Stop')}</button>
             )}
           </div>
-          <pre>{task.output || 'Ожидаем вывод Claude Code…'}</pre>
+          <pre>{task.output || t('Waiting for Claude Code output…')}</pre>
           {task.loginUrl && task.status === 'running' && (
             <>
-              <p>
-                Откройте страницу Claude и войдите в аккаунт с подпиской. Пароль
-                вводится только на сайте Claude.
-              </p>
+              <p>{t('Open the Claude page and sign in with a subscription account. The password is entered only on the Claude website.')}</p>
               <a
                 className="hub-button primary"
                 href={task.loginUrl}
                 target="_blank"
                 rel="noreferrer"
-              >
-                Открыть вход Claude <ExternalLink size={14} />
+              >{t('Open entrance to Claude') + ' '}<ExternalLink size={14} />
               </a>
-              <Field label="Код со страницы входа, если Claude его запросил">
+              <Field label={t('Code from the login page if requested by Claude')}>
                 <input
-                  aria-label="Код входа Claude"
+                  aria-label={t('Claude entry code')}
                   type="password"
                   autoComplete="off"
                   value={code}
@@ -345,21 +325,14 @@ export function ClaudeSubscription({
                 className="hub-button"
                 disabled={busy || !code.trim()}
                 onClick={() => void sendCode()}
-              >
-                Отправить код Claude
-              </button>
+              >{t('Send the Claude code')}</button>
             </>
           )}
         </div>
       )}
       {subscription && (
         <>
-          <p className="hub-note">
-            Новые чаты Claude на этой машине будут использовать подписку. Уже
-            созданные чаты сохранят выбранные аккаунты. Для другого подписочного
-            аккаунта используйте «Сменить аккаунт»; штатный профиль машины общий
-            для её чатов.
-          </p>
+          <p className="hub-note">{t('The new Claude chats on this machine will use a subscription. The chats already created will save the selected accounts. For another subscription account, use Change Account; the machine\'s full-time profile is shared with its chats.')}</p>
           <button
             type="button"
             className="hub-button primary"
@@ -375,9 +348,7 @@ export function ClaudeSubscription({
                 setBusy(false);
               }
             }}
-          >
-            Использовать подписку для новых чатов
-          </button>
+          >{t('Use a subscription for new chats')}</button>
         </>
       )}
       <ErrorText error={error} />

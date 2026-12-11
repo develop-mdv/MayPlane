@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Geist, Geist_Mono } from 'next/font/google';
+import { LanguageProvider } from '@/components/language';
 import './globals.css';
 import './workspace.css';
 import './workspace-files.css';
@@ -24,9 +25,9 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: 'MayPlane — рабочее пространство',
+  title: 'MayPlane — Workspace',
   description:
-    'Проекты, чаты с агентами, сервисы и серверы в одном рабочем пространстве.',
+    'A self-hosted workspace for servers, application logs, and coding agents.',
 };
 
 export default function RootLayout({
@@ -35,11 +36,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ru" className="dark">
+    <html lang="en" className="dark">
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
-        {children}
+        <LanguageProvider>{children}</LanguageProvider>
       </body>
     </html>
   );

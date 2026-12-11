@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { RefreshCw } from 'lucide-react';
 import { providerNames, type AgentExtensions, type AgentProvider } from '@/lib/hub';
 import { ErrorText, Modal } from './hub-ui';
@@ -27,23 +29,22 @@ export function ChatExtensions({
   onClose: () => void;
   onRefresh: () => void;
 }) {
+  const { t } = useLanguage();
   const sections = [
-    { title: 'Плагины', items: extensions?.plugins },
-    { title: 'Субагенты', items: extensions?.agents },
+    { title: t('Plugins'), items: extensions?.plugins },
+    { title: t('Subagents'), items: extensions?.agents },
   ];
   return (
-    <Modal title={`Расширения ${providerNames[provider]}`} onClose={onClose}>
+    <Modal title={t('Extensions {0}', providerNames[provider])} onClose={onClose}>
       <div className="chat-extensions">
-        <p className="muted">
-          Агент загружает расширения из своего профиля и настроек проекта
-          на машине чата. Файл проекта <code>{configNames[provider]}</code>.
+        <p className="muted">{t('The agent downloads extensions from his profile and project settings on the chat machine') + ' '}<code>{configNames[provider]}</code>.
         </p>
         {extensions && <>
           <section>
-            <h3>Команды и skills</h3>
+            <h3>{t('Commands and skills')}</h3>
             <p>{extensions.commands?.length
-              ? `Доступно в меню «/» — ${extensions.commands.length}`
-              : 'Агент не сообщил доступные команды.'}</p>
+              ? t('Available from the "/" menu - {0}', extensions.commands.length)
+              : t('The agent did not report available commands.')}</p>
           </section>
           {sections.map(({ title, items }) => items?.length ? (
             <section key={title}>
@@ -54,35 +55,35 @@ export function ChatExtensions({
           {extensions.mcp && (
             <section>
               <h3>MCP</h3>
-              {!extensions.mcp.length && <p>Агент не сообщил о настроенных серверах.</p>}
+              {!extensions.mcp.length && <p>{t('The agent did not report the servers configured.')}</p>}
               {extensions.mcp.map(({ name, status, tools }) => (
                 <details key={name}>
                   <summary><code>{name}</code> {status && <small>{status}</small>}</summary>
                   {tools.length ? <ul>{tools.map((tool) => <li key={tool}><code>{tool}</code></li>)}</ul>
-                    : <p>Сервер не сообщил доступные инструменты.</p>}
+                    : <p>{t('The server did not provide any available tools.')}</p>}
                 </details>
               ))}
             </section>
           )}
           {extensions.hooks && (
             <section>
-              <h3>Хуки</h3>
+              <h3>{t('huki')}</h3>
               {extensions.hooks.length ? <ul>
                 {extensions.hooks.map(({ event, source, enabled, status }, index) => (
                   <li key={`${event}:${source}:${index}`}>
-                    <code>{event}</code> <small>{enabled ? status || source : 'Выключен'}</small>
+                    <code>{event}</code> <small>{enabled ? status || source : t('Turned off')}</small>
                   </li>
                 ))}
-              </ul> : <p>Агент не сообщил о настроенных хуках.</p>}
+              </ul> : <p>{t('The agent didn\'t report a tuned hook.')}</p>}
             </section>
           )}
           {provider !== 'codex' && (
-            <p className="muted">Список зависит от данных, которые агент передаёт по ACP. События инструментов видны в истории чата.</p>
+            <p className="muted">{t('The list depends on the data that the agent transmits over ACP. Tool events are visible in the chat history.')}</p>
           )}
         </>}
         <ErrorText error={error} />
         <button type="button" className="hub-button" onClick={onRefresh} disabled={busy || loading}>
-          <RefreshCw size={15} /> {loading ? 'Загружаем…' : 'Обновить список'}
+          <RefreshCw size={15} /> {loading ? t('Loading…') : t('Update the list')}
         </button>
       </div>
     </Modal>

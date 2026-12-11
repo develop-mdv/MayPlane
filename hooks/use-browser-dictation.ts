@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { useLayoutEffect, useRef, useState } from 'react';
 
 type RecognitionResult = {
@@ -36,17 +38,17 @@ type Recording = {
 type Capture = { phase: 'starting' | 'listening' | 'stopping'; text: string };
 
 const recognitionErrors: Record<string, string> = {
-  'not-allowed': 'Разрешите доступ к микрофону в настройках браузера.',
-  'service-not-allowed': 'Браузер заблокировал сервис распознавания речи.',
-  'audio-capture': 'Браузер не смог получить звук с микрофона.',
-  'no-speech': 'Речь не распознана. Попробуйте ещё раз.',
+  'not-allowed': 'Allow access to the microphone in the browser settings.',
+  'service-not-allowed': 'The browser blocked the speech recognition service.',
+  'audio-capture': 'The browser couldn\'t get the sound from the microphone.',
+  'no-speech': 'No speech was recognized. Try again.',
   network:
-    'Сервис распознавания речи недоступен. Проверьте подключение к интернету.',
+    'Speech recognition service is unavailable. Check the Internet connection.',
   'language-not-supported':
-    'Этот браузер не поддерживает диктовку на русском языке.',
+    'This browser does not support dictation in the selected language.',
 };
 
-const recognitionFailed = 'Не удалось распознать речь. Попробуйте ещё раз.';
+const recognitionFailed = 'I couldn\'t recognize the speech. Try again.';
 
 function release(recording: Recording, abort: boolean) {
   if (recording.stopTimeout !== null)
@@ -63,6 +65,7 @@ function release(recording: Recording, abort: boolean) {
 export function useBrowserDictation(
   onComplete: (text: string, send: boolean) => void,
 ) {
+  const { t, locale } = useLanguage();
   const [capture, setCapture] = useState<Capture | null>(null);
   const [error, setError] = useState('');
   const active = useRef<Recording | null>(null);
@@ -93,7 +96,7 @@ export function useBrowserDictation(
     setError(
       failure ||
         (incomplete
-          ? 'Часть диктовки осталась без подтверждения. Проверьте текст перед отправкой.'
+          ? t('Part of the dictation remains unconfirmed. Check the text before sending.')
           : text
             ? ''
             : recognitionErrors['no-speech']),
@@ -105,7 +108,7 @@ export function useBrowserDictation(
     if (active.current) return;
     if (!window.isSecureContext) {
       setError(
-        'Для диктовки откройте MayPlane по HTTPS или на локальном адресе.',
+        t('To dictate, open MayPlane on HTTPS or at your local address.'),
       );
       return;
     }
@@ -114,7 +117,7 @@ export function useBrowserDictation(
     const Recognition = SpeechRecognition ?? webkitSpeechRecognition;
     if (!Recognition) {
       setError(
-        'Этот браузер не поддерживает диктовку. Можно воспользоваться микрофоном на клавиатуре.',
+        t('This browser doesn\'t support dictation. You can use the microphone on the keyboard.'),
       );
       return;
     }
@@ -126,7 +129,7 @@ export function useBrowserDictation(
       send: false,
       stopTimeout: null,
     };
-    recognition.lang = 'ru-RU';
+    recognition.lang = locale === 'ru' ? 'ru-RU' : 'en-US';
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.onstart = () =>
@@ -182,7 +185,7 @@ export function useBrowserDictation(
       () =>
         finish(
           recording,
-          'Браузер не завершил распознавание. Проверьте черновик или попробуйте ещё раз.',
+          t('The browser didn’t finish speech recognition. Check your draft or try again.'),
         ),
       8000,
     );
@@ -194,5 +197,5 @@ export function useBrowserDictation(
     return true;
   }
 
-  return { capture, error, start, stop, clearError: () => setError('') };
+  return { capture, error: t(error), start, stop, clearError: () => setError('') };
 }

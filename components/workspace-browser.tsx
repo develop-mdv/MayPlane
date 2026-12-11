@@ -1,4 +1,6 @@
 'use client';
+
+import { useLanguage } from '@/components/language';
 import { WorkspaceSelect } from './workspace-select';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -98,6 +100,7 @@ function TreeDirectory({
   offset = 0,
   ...props
 }: TreeProps & { offset?: number }) {
+  const { t } = useLanguage();
   const { api, endpoint, path, revision, revealed } = props;
   const prefix = path ? path + '/' : '';
   const reveal = revealed?.startsWith(prefix)
@@ -122,7 +125,7 @@ function TreeDirectory({
         />
       ))}
       {list.data?.entries.length === 0 && offset === 0 && (
-        <p className="files-note">Нет файлов и папок для просмотра.</p>
+        <p className="files-note">{t('There are no files or folders to view.')}</p>
       )}
       {more !== null ? (
         <TreeDirectory {...props} offset={more} />
@@ -132,13 +135,11 @@ function TreeDirectory({
             type="button"
             className="text-button tree-more"
             onClick={() => setMore(list.data?.next ?? null)}
-          >
-            Показать ещё
-          </button>
+          >{t('Show more')}</button>
         )
       )}
       {offset === 0 && list.data?.limited && (
-        <p className="files-note">Показана часть большого каталога.</p>
+        <p className="files-note">{t('Part of a large catalogue is shown.')}</p>
       )}
     </div>
   );
@@ -153,16 +154,14 @@ function FileText({
   added?: boolean;
   line?: number;
 }) {
+  const { t, locale } = useLanguage();
   const targetLine = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     targetLine.current?.scrollIntoView({ block: 'center', inline: 'nearest' });
   }, [value, line]);
   if (value.kind === 'binary')
     return (
-      <p className="files-note">
-        Двоичный файл · {new Intl.NumberFormat('ru').format(value.size)} байт.
-        Текстовый предпросмотр недоступен.
-      </p>
+      <p className="files-note">{t('Binary file ·') + ' '}{new Intl.NumberFormat(locale).format(value.size)}{' ' + t('bytes. Text preview unavailable.')}</p>
     );
   if (added)
     return value.text ? (
@@ -171,26 +170,26 @@ function FileText({
         truncated={value.truncated}
       />
     ) : (
-      <p className="files-note">Новый пустой файл.</p>
+      <p className="files-note">{t('New empty file.')}</p>
     );
   const lines = textLines(value.text);
   const start =
     line && line <= lines.length && line > codeLineLimit ? line - 20 : 0;
   const visible = lines.slice(start, start + codeLineLimit);
-  if (!visible.length) return <p className="files-note">Пустой файл.</p>;
+  if (!visible.length) return <p className="files-note">{t('Empty file.')}</p>;
   return (
     <>
       {(value.truncated || lines.length > codeLineLimit) && (
-        <p className="files-note">Показана часть файла.</p>
+        <p className="files-note">{t('Part of the file is shown.')}</p>
       )}
       {!!line && line > lines.length && (
-        <p className="files-note">Строка {line} недоступна в предпросмотре.</p>
+        <p className="files-note">{t('Line') + ' '}{line}{' ' + t('inaccessible in preview.')}</p>
       )}
       <div className="file-source">
         <pre aria-hidden="true" className="file-line-numbers">
           {visible.map((_, index) => start + index + 1).join('\n')}
         </pre>
-        <pre aria-label="Содержимое файла">
+        <pre aria-label={t('File contents')}>
           {line && line > start && line <= start + visible.length ? (
             <>
               {visible
@@ -223,18 +222,19 @@ function PreviewHeader({
   onBack: () => void;
   title?: string;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="file-preview-title">
       <button
         type="button"
         className="icon-button files-back"
-        aria-label="Вернуться к списку"
+        aria-label={t('Back to the list')}
         onClick={onBack}
       >
         <ArrowLeft size={16} />
       </button>
       <code title={title}>{title}</code>
-      <CopyButton value={path} label="Скопировать путь к файлу" />
+      <CopyButton value={path} label={t('Copy path to file')} />
     </div>
   );
 }
@@ -243,6 +243,7 @@ function FilesPane({
   initialFile,
   ...props
 }: PaneProps & { initialFile?: WorkspaceFileReference }) {
+  const { t } = useLanguage();
   const [selected, setSelected] = useState<WorkspaceFileReference | null>(
     initialFile ?? null,
   );
@@ -255,10 +256,9 @@ function FilesPane({
   );
   return (
     <div className="workspace-file-pane" data-preview={!!selected}>
-      <div className="files-sidebar" aria-label="Дерево файлов">
+      <div className="files-sidebar" aria-label={t('File tree')}>
         <div className="files-sidebar-title">
-          <FolderOpen size={15} /> Рабочая папка
-        </div>
+          <FolderOpen size={15} />{' ' + t('Working directory')}</div>
         <TreeDirectory
           {...props}
           path=""
@@ -290,9 +290,7 @@ function FilesPane({
             )}
           </>
         ) : (
-          <PaneEmpty icon="file">
-            Выберите файл в дереве, чтобы посмотреть его содержимое.
-          </PaneEmpty>
+          <PaneEmpty icon="file">{t('Select a file in the tree to view its contents.')}</PaneEmpty>
         )}
       </div>
     </div>
@@ -306,13 +304,14 @@ function DiffRows({
   rows: ReturnType<typeof unifiedRows>;
   truncated?: boolean;
 }) {
+  const { t } = useLanguage();
   return (
     <>
       {(truncated || rows.length > codeLineLimit) && (
-        <p className="files-note">Показана часть изменений.</p>
+        <p className="files-note">{t('Part of the change is shown.')}</p>
       )}
       {rows.length ? (
-        <div className="diff-rows" aria-label="Сравнение строк">
+        <div className="diff-rows" aria-label={t('Comparison of lines')}>
           {rows.slice(0, codeLineLimit).map((row, i) => (
             <div key={i} className={`diff-line diff-${row.kind}`}>
               <span className="diff-number" aria-hidden="true">
@@ -325,9 +324,9 @@ function DiffRows({
                 className="diff-symbol"
                 aria-label={
                   row.kind === 'add'
-                    ? 'Добавлено'
+                    ? t('Added')
                     : row.kind === 'delete'
-                      ? 'Удалено'
+                      ? t('Deleted')
                       : undefined
                 }
               >
@@ -338,7 +337,7 @@ function DiffRows({
           ))}
         </div>
       ) : (
-        <p className="files-note">Нет изменений строк.</p>
+        <p className="files-note">{t('No line changes.')}</p>
       )}
     </>
   );
@@ -381,13 +380,14 @@ function Filter({
   value: string;
   onChange: (value: string) => void;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="files-filter">
       <Search size={14} />
       <input
         type="search"
-        aria-label="Фильтр по пути"
-        placeholder="Фильтр по пути"
+        aria-label={t('Filter along the way')}
+        placeholder={t('Filter along the way')}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
@@ -408,6 +408,7 @@ function ChangeRow({
   pressed: boolean;
   onClick: () => void;
 }) {
+  const { t } = useLanguage();
   const title = old ? `${old} → ${path}` : path;
   return (
     <button
@@ -419,7 +420,7 @@ function ChangeRow({
     >
       <span className="changed-path">
         {path}
-        {old && <small>из {old}</small>}
+        {old && <small>{t('from') + ' '}{old}</small>}
       </span>
       <span className="file-status" data-status={status}>
         {status}
@@ -430,37 +431,35 @@ function ChangeRow({
 
 const gitMissing = (reason: 'no-git' | 'not-repo') =>
   reason === 'no-git'
-    ? 'На выбранной машине не установлен Git или он недоступен из PATH.'
-    : 'Эта рабочая папка не находится в репозитории Git.';
+    ? 'The selected machine does not have Git installed or is not available from PATH.'
+    : 'This work folder is not in the Git repository.';
 
 function GitDiff({ value }: { value: GitPatch }) {
+  const { t } = useLanguage();
   if ('reason' in value)
-    return <p className="files-note">{gitMissing(value.reason)}</p>;
+    return <p className="files-note">{t(gitMissing(value.reason))}</p>;
   return (
     <>
       {value.staged && (
         <section className="diff-block">
-          <h3>В индексе</h3>
+          <h3>{t('In the index')}</h3>
           <DiffText patch={value.staged} />
         </section>
       )}
       {value.working && (
         <section className="diff-block">
-          <h3>В рабочей копии</h3>
+          <h3>{t('In a working copy')}</h3>
           <DiffText patch={value.working} />
         </section>
       )}
       {value.untracked && (
         <section className="diff-block">
-          <h3>Новый файл</h3>
+          <h3>{t('New file')}</h3>
           <FileText value={value.untracked} added />
         </section>
       )}
       {!value.staged && !value.working && !value.untracked && (
-        <p className="files-note">
-          Изменения уже исчезли из рабочей копии либо доступны только как
-          метаданные Git.
-        </p>
+        <p className="files-note">{t('The changes have already disappeared from the working copy or are available only as Git metadata.')}</p>
       )}
     </>
   );
@@ -474,6 +473,7 @@ function gitCode(entry: GitFile) {
 }
 
 function GitPane({ api, endpoint, revision }: PaneProps) {
+  const { t } = useLanguage();
   const [selected, setSelected] = useState<string | null>(null),
     [query, setQuery] = useState('');
   const status = useWorkspaceRead<GitStatus>(
@@ -498,16 +498,14 @@ function GitPane({ api, endpoint, revision }: PaneProps) {
   );
   return (
     <div className="workspace-files-content">
-      <p className="files-view-note">
-        Все незакоммиченные изменения в этой папке, включая ручные правки.
-      </p>
+      <p className="files-view-note">{t('All uncommitted changes to this folder, including manual edits.')}</p>
       <div
         className="workspace-file-pane"
         data-preview={!!selected && entry?.path === selected}
       >
-        <div className="files-sidebar" aria-label="Изменённые файлы Git">
+        <div className="files-sidebar" aria-label={t('Modified Git files')}>
           <div className="files-sidebar-title">
-            <GitBranch size={15} /> Файлы Git{' '}
+            <GitBranch size={15} />{' ' + t('Git files')}{' '}
             {git ? (
               <span>
                 {git.files.length}
@@ -531,17 +529,17 @@ function GitPane({ api, endpoint, revision }: PaneProps) {
             />
           ))}
           {matches?.length === 0 && !!git?.files.length && (
-            <p className="files-note">Файлы не найдены.</p>
+            <p className="files-note">{t('No files found.')}</p>
           )}
           {git?.limited && (
-            <p className="files-note">Показана часть списка Git.</p>
+            <p className="files-note">{t('Part of the Git list is shown.')}</p>
           )}
           {status.data &&
             ('reason' in status.data || !status.data.files.length) && (
               <p className="files-note files-mobile-message">
                 {'reason' in status.data
-                  ? gitMissing(status.data.reason)
-                  : 'Незакоммиченных изменений нет.'}
+                  ? t(gitMissing(status.data.reason))
+                  : t('No uncommitted changes.')}
               </p>
             )}
         </div>
@@ -566,10 +564,10 @@ function GitPane({ api, endpoint, revision }: PaneProps) {
           ) : (
             <PaneEmpty>
               {status.data && 'reason' in status.data
-                ? gitMissing(status.data.reason)
+                ? t(gitMissing(status.data.reason))
                 : git
-                  ? 'Незакоммиченных изменений нет.'
-                  : 'Здесь появится сравнение после чтения Git.'}
+                  ? t('No uncommitted changes.')
+                  : t('Here you will see a comparison after reading Git.')}
             </PaneEmpty>
           )}
         </div>
@@ -609,7 +607,7 @@ function agentReportFiles(report?: AgentChangeReport) {
 }
 
 const noAgentChanges =
-  'Пока нет сохранённых правок. Они появятся после запроса, который изменит файлы.';
+  'There are no edits saved yet. They will appear after a request that changes the files.';
 
 function AgentPane({
   api,
@@ -617,6 +615,7 @@ function AgentPane({
   revision,
   initialTurn,
 }: PaneProps & { initialTurn?: string }) {
+  const { t, locale } = useLanguage();
   const [requestedTurn, setRequestedTurn] = useState(initialTurn);
   const [selection, setSelection] = useState<{ turn: string; edit: string }>();
   const turns = useWorkspaceRead<{ turns: ChangeTurn[] }>(
@@ -640,21 +639,17 @@ function AgentPane({
   const current = files.find((edit) => edit.id === explicit) || files[0];
   return (
     <div className="workspace-files-content">
-      <p className="files-view-note">
-        Изменения рабочей папки за время запроса, в том числе сделанные через
-        команды.
-      </p>
+      <p className="files-view-note">{t('Changes to the work folder during the request, including those made through commands.')}</p>
       {turn && (
         <div className="files-turn-picker">
-          <label>
-            Запрос{' '}
+          <label>{t('Request')}{' '}
             <WorkspaceSelect
-              aria-label="Запрос"
+              aria-label={t('Request')}
               value={turn.id}
               onValueChange={setRequestedTurn}
               options={(turns.data?.turns || []).map((item) => ({
                 value: item.id,
-                label: `${new Date(item.at).toLocaleString('ru', { dateStyle: 'short', timeStyle: 'short' })} · ${item.title || 'Запрос агента'}`,
+                label: `${new Date(item.at).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })} · ${item.title || t('Agent request')}`,
               }))}
             />
           </label>
@@ -667,10 +662,10 @@ function AgentPane({
       >
         <div
           className="files-sidebar"
-          aria-label="Файлы, изменённые за время запроса"
+          aria-label={t('Files modified during the request')}
         >
           <div className="files-sidebar-title">
-            <FileDiff size={15} /> Правки{' '}
+            <FileDiff size={15} />{' ' + t('Changes')}{' '}
             {files.length > 0 && <span>{files.length}</span>}
           </div>
           <ReadStatus
@@ -700,10 +695,10 @@ function AgentPane({
             />
           ))}
           {payload?.limited && (
-            <p className="files-note">Сохранена часть правок этого запроса.</p>
+            <p className="files-note">{t('Part of the edits to this request have been retained.')}</p>
           )}
           {turns.data?.turns.length === 0 && (
-            <p className="files-note files-mobile-message">{noAgentChanges}</p>
+            <p className="files-note files-mobile-message">{t(noAgentChanges)}</p>
           )}
         </div>
         <div className="files-preview">
@@ -719,10 +714,7 @@ function AgentPane({
                 onBack={() => setSelection(undefined)}
               />
               {current.previewUnavailable ? (
-                <p className="files-note">
-                  Панель зафиксировала изменение файла. Построчное сравнение
-                  недоступно.
-                </p>
+                <p className="files-note">{t('The panel recorded the change in the file. Strip comparison is not available.')}</p>
               ) : current.patch ? (
                 <DiffText patch={current.patch} kind={current.kind} />
               ) : (
@@ -740,8 +732,8 @@ function AgentPane({
           ) : (
             <PaneEmpty>
               {turns.data?.turns.length === 0
-                ? noAgentChanges
-                : 'Здесь появится сравнение для выбранного запроса.'}
+                ? t(noAgentChanges)
+                : t('There will be a comparison for the selected request.')}
             </PaneEmpty>
           )}
         </div>
@@ -775,6 +767,7 @@ export function WorkspaceBrowser({
   initialFile?: WorkspaceFileReference;
   onClose: () => void;
 }) {
+  const { t } = useLanguage();
   const [mode, setMode] = useState(initialMode);
   const [visited, setVisited] = useState<WorkspaceMode[]>([initialMode]);
   const [revision, setRevision] = useState(0);
@@ -786,15 +779,15 @@ export function WorkspaceBrowser({
   const endpoint = `/hub/${session ? 'sessions' : 'projects'}/${id}`;
   const props = { api, endpoint: `${endpoint}/files`, revision };
   const modes = [
-    { id: 'files', label: 'Файлы', icon: FolderOpen },
+    { id: 'files', label: t('Files'), icon: FolderOpen },
     ...(session
-      ? ([{ id: 'agent', label: 'Правки агента', icon: FileDiff }] as const)
+      ? ([{ id: 'agent', label: t('Agent changes'), icon: FileDiff }] as const)
       : []),
     { id: 'git', label: 'Git', icon: GitBranch },
   ] as const;
   return (
     <Modal
-      title="Рабочая папка"
+      title={t('Working directory')}
       description={`${title}${machineName ? ` · ${machineName}` : ''}`}
       onClose={onClose}
       className="workspace-files-modal"
@@ -802,7 +795,7 @@ export function WorkspaceBrowser({
       <div className="workspace-files-toolbar">
         <fieldset
           className="workspace-mode-buttons"
-          aria-label="Просмотр рабочей папки"
+          aria-label={t('Viewing the work folder')}
         >
           {modes.map(({ id, label, icon: Icon }) => (
             <button
@@ -823,8 +816,8 @@ export function WorkspaceBrowser({
         <button
           type="button"
           className="icon-button"
-          aria-label="Обновить содержимое"
-          title="Обновить содержимое"
+          aria-label={t('Update content')}
+          title={t('Update content')}
           onClick={() => setRevision((n) => n + 1)}
         >
           <RefreshCw size={16} />

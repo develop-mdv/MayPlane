@@ -1,5 +1,7 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+
 import { useEffect, useRef, useState } from 'react';
 import {
   getDocument,
@@ -15,6 +17,7 @@ import { ReadStatus } from './workspace-read';
 GlobalWorkerOptions.workerSrc = workerUrl;
 
 export default function WorkspacePdf({ blob }: { blob: Blob }) {
+  const { t } = useLanguage();
   const [document, setDocument] = useState<PDFDocumentProxy>();
   const [page, setPage] = useState(1);
   const [error, setError] = useState('');
@@ -38,7 +41,7 @@ export default function WorkspacePdf({ blob }: { blob: Blob }) {
         });
       })
       .catch(() => {
-        if (current) setError('Не удалось открыть PDF.');
+        if (current) setError('Couldn\'t open the PDF.');
       });
     return () => {
       current = false;
@@ -66,7 +69,7 @@ export default function WorkspacePdf({ blob }: { blob: Blob }) {
         });
       })
       .catch(() => {
-        if (current) setError('Не удалось отобразить страницу PDF.');
+        if (current) setError('It was not possible to display the PDF page.');
       });
     return () => {
       current = false;
@@ -86,9 +89,7 @@ export default function WorkspacePdf({ blob }: { blob: Blob }) {
               setError('');
               setPage(page - 1);
             }}
-          >
-            Назад
-          </button>
+          >{t('Get back')}</button>
           <output>
             {page} / {document.numPages}
           </output>
@@ -100,9 +101,7 @@ export default function WorkspacePdf({ blob }: { blob: Blob }) {
               setError('');
               setPage(page + 1);
             }}
-          >
-            Вперёд
-          </button>
+          >{t('Go ahead')}</button>
         </div>
       )}
       <ReadStatus loading={!error && rendered !== page} error={error} />
@@ -111,7 +110,7 @@ export default function WorkspacePdf({ blob }: { blob: Blob }) {
         hidden={rendered !== page || !!error}
         // eslint-disable-next-line jsx-a11y/prefer-tag-over-role -- PDF pages are rendered on a canvas.
         role="img"
-        aria-label={`Страница ${page}`}
+        aria-label={t('Page {0}', page)}
       />
     </div>
   );

@@ -1,4 +1,6 @@
 'use client';
+
+import { LanguageSelect, useLanguage } from '@/components/language';
 import {
   createContext,
   useCallback,
@@ -58,11 +60,12 @@ async function authRequest<T = OwnerSession>(
   });
   const value = (await response.json()) as OwnerSession & { error?: string };
   if (!response.ok)
-    throw new Error(value.error || 'Не удалось связаться с панелью');
+    throw new Error(value.error || 'Failed to contact the panel');
   return value as T;
 }
 
 export function PanelAuth({ children }: { children: ReactNode }) {
+  const { t } = useLanguage();
   const [session, setSession] = useState<OwnerSession | null>(null),
     [error, setError] = useState(''),
     [username, setUsername] = useState(''),
@@ -70,6 +73,9 @@ export function PanelAuth({ children }: { children: ReactNode }) {
     [showPassword, setShowPassword] = useState(false),
     [busy, setBusy] = useState(false);
   const generation = useRef(0);
+  useEffect(() => {
+    if (!session?.authenticated) document.title = t('MayPlane — Workspace');
+  }, [session?.authenticated, t]);
   const invalidate = useCallback(() => {
     ++generation.current;
   }, []);
@@ -137,21 +143,20 @@ export function PanelAuth({ children }: { children: ReactNode }) {
             </div>
             <h1>
               {session?.configured === false
-                ? 'Настройте вход владельца'
-                : 'Вход в панель'}
+                ? t('Set up the owner account')
+                : t('Sign in to MayPlane')}
             </h1>
             {session?.configured && (
-              <p>Войдите с логином и паролем владельца.</p>
+              <p>{t('Enter your owner username and password.')}</p>
             )}
             {!session && !error ? (
               <div className="owner-auth-loading">
-                <LoaderCircle size={18} className="spin" /> Проверяем
-                подключение…
-              </div>
+                <LoaderCircle size={18} className="spin" />{' ' + t('Checking connection…')}</div>
             ) : session?.configured === false ? (
               <div className="owner-setup-help">
-                На машине панели выполните <code>npm run runner:setup</code>.
-                Команда создаст логин и покажет пароль для первого входа.
+                {t('On the panel host, run')}{' '}
+                <code>npm run runner:setup</code>.{' '}
+                {t('Setup creates the owner account and prints the initial password.')}
               </div>
             ) : session ? (
               <form
@@ -172,7 +177,7 @@ export function PanelAuth({ children }: { children: ReactNode }) {
                   }
                 }}
               >
-                <Field label="Логин">
+                <Field label={t('Username')}>
                   <input
                     name="username"
                     autoComplete="username"
@@ -186,7 +191,7 @@ export function PanelAuth({ children }: { children: ReactNode }) {
                   />
                 </Field>
                 <div className="hub-field">
-                  <label htmlFor="owner-password">Пароль</label>
+                  <label htmlFor="owner-password">{t('Password')}</label>
                   <div className="password-input">
                     <input
                       id="owner-password"
@@ -202,7 +207,7 @@ export function PanelAuth({ children }: { children: ReactNode }) {
                     <button
                       type="button"
                       aria-label={
-                        showPassword ? 'Скрыть пароль' : 'Показать пароль'
+                        showPassword ? t('Hide password') : t('Show password')
                       }
                       onClick={() => setShowPassword(!showPassword)}
                     >
@@ -211,7 +216,7 @@ export function PanelAuth({ children }: { children: ReactNode }) {
                   </div>
                 </div>
                 <ErrorText error={error} />
-                <Submit busy={busy}>Войти</Submit>
+                <Submit busy={busy}>{t('Sign in')}</Submit>
               </form>
             ) : (
               <ErrorText error={error} />
@@ -224,17 +229,15 @@ export function PanelAuth({ children }: { children: ReactNode }) {
                   void refresh().catch((e: Error) => setError(e.message))
                 }
               >
-                <RefreshCw size={14} /> Проверить подключение
-              </button>
+                <RefreshCw size={14} />{' ' + t('Check connection')}</button>
             )}
+            <LanguageSelect />
             <details className="access-help">
-              <summary>
-                Как восстановить доступ? <ChevronDown size={16} />
+              <summary>{t('How do I recover access?') + ' '}<ChevronDown size={16} />
               </summary>
               <p>
-                Данные для первого входа выдаются при установке. Восстановить
-                доступ можно командой <code>npm run auth:reset</code> на машине
-                панели.
+                {t('Initial login details are printed during setup. To reset access, run')}{' '}
+                <code>npm run auth:reset</code> {t('on the panel host.')}
               </p>
             </details>
           </div>
@@ -245,6 +248,7 @@ export function PanelAuth({ children }: { children: ReactNode }) {
 }
 
 export function OwnerSettings() {
+  const { t, locale } = useLanguage();
   const auth = usePanelAuth();
   const [username, setUsername] = useState(auth.session.user?.username || ''),
     [currentPassword, setCurrent] = useState(''),
@@ -287,7 +291,7 @@ export function OwnerSettings() {
   return (
     <section className="settings-section owner-settings">
       <header className="settings-section-heading">
-        <h2>Доступ владельца</h2>
+        <h2>{t('Owner access')}</h2>
       </header>
       <div className="settings-surface">
         <div className="settings-owner-row">
@@ -298,8 +302,8 @@ export function OwnerSettings() {
             <h3>{auth.session.user?.username}</h3>
             <p>
               {auth.session.secure
-                ? 'Защищённое соединение HTTPS'
-                : 'Соединение по HTTP'}
+                ? t('Secure HTTPS connection')
+                : t('HTTP connection')}
             </p>
           </div>
           <button
@@ -310,15 +314,14 @@ export function OwnerSettings() {
               void auth.logout().catch((e: Error) => setError(e.message))
             }
           >
-            <LogOut size={14} /> Выйти
-          </button>
+            <LogOut size={14} />{' ' + t('Sign out')}</button>
         </div>
         <div className="settings-address">
-          <strong>Адрес панели</strong>
+          <strong>{t('Panel URL')}</strong>
           <div>
             <code>{address}</code>
             {address && (
-              <CopyButton value={address} label="Скопировать адрес панели" />
+              <CopyButton value={address} label={t('Copy the panel address')} />
             )}
           </div>
         </div>
@@ -329,37 +332,35 @@ export function OwnerSettings() {
           <output className="settings-certificate">
             <strong>
               {!certificate
-                ? 'Проверяем сертификат…'
+                ? t('Checking the certificate…')
                 : !certificate.enabled
-                  ? 'Публичный HTTPS-адрес не задан'
+                  ? t('No public HTTPS address is given')
                   : certificate.state === 'valid'
-                    ? 'Сертификат HTTPS действителен'
+                    ? t('HTTPS Certificate is valid')
                     : certificate.state === 'expiring'
-                      ? 'Срок сертификата скоро истекает'
-                      : 'Не удалось проверить сертификат HTTPS'}
+                      ? t('The certificate expires soon')
+                      : t('I was unable to verify the HTTPS certificate')}
             </strong>
             {certificate?.expiresAt && (
-              <span>
-                Действует до{' '}
-                {new Date(certificate.expiresAt).toLocaleString('ru-RU')}
+              <span>{t('Acts until')}{' '}
+                {new Date(certificate.expiresAt).toLocaleString(locale)}
                 {certificate.issuer ? ` · ${certificate.issuer}` : ''}
               </span>
             )}
             <small>
               {certificate?.managed
-                ? 'Caddy автоматически получает и продлевает сертификат. Панель проверяет его каждую минуту, пока открыты настройки.'
+                ? t('Caddy automatically receives and renews the certificate, and the panel checks it every minute while the settings are open.')
                 : certificate?.enabled
-                  ? 'Сертификатом управляет ваш HTTPS-прокси. Проверьте его настройку и доступность.'
+                  ? t('The certificate is managed by your HTTPS proxy. Check its setup and availability.')
                   : certificate
-                    ? 'Проверка сертификата включается при настройке публичного HTTPS-адреса панели.'
+                    ? t('Certificate verification is enabled when configuring the public HTTPS address of the panel.')
                     : ''}
             </small>
           </output>
         </div>
       </div>
       <details className="access-help settings-credentials">
-        <summary>
-          Изменить логин или пароль <ChevronDown size={16} />
+        <summary>{t('Change the username or password') + ' '}<ChevronDown size={16} />
         </summary>
         <form
           className="hub-form"
@@ -368,7 +369,7 @@ export function OwnerSettings() {
             setError('');
             setNotice('');
             if (newPassword !== confirmation) {
-              setError('Новые пароли не совпадают.');
+              setError(t('The new passwords don\'t match.'));
               return;
             }
             setBusy(true);
@@ -377,7 +378,7 @@ export function OwnerSettings() {
               setCurrent('');
               setNew('');
               setConfirmation('');
-              setNotice('Данные для входа обновлены. Другие сессии завершены.');
+              setNotice(t('Entry data updated. Other sessions completed.'));
             } catch (e) {
               setError((e as Error).message);
             } finally {
@@ -385,7 +386,7 @@ export function OwnerSettings() {
             }
           }}
         >
-          <Field label="Логин владельца">
+          <Field label={t('Owner\'s login')}>
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -396,7 +397,7 @@ export function OwnerSettings() {
               disabled={busy}
             />
           </Field>
-          <Field label="Текущий пароль">
+          <Field label={t('Current password')}>
             <input
               type="password"
               value={currentPassword}
@@ -407,8 +408,8 @@ export function OwnerSettings() {
             />
           </Field>
           <Field
-            label="Новый пароль"
-            hint="Не менее 15 символов. Оставьте пустым, чтобы изменить только логин."
+            label={t('New password')}
+            hint={t('At least 15 characters. Leave blank to change only the login.')}
           >
             <input
               type="password"
@@ -420,7 +421,7 @@ export function OwnerSettings() {
               disabled={busy}
             />
           </Field>
-          <Field label="Повторите новый пароль">
+          <Field label={t('Confirm the new password')}>
             <input
               type="password"
               value={confirmation}
@@ -430,20 +431,14 @@ export function OwnerSettings() {
               required={!!newPassword}
             />
           </Field>
-          <p className="hub-note">
-            Изменение требует текущий пароль и завершает остальные входы, а
-            также открытые SSH-консоли. Чаты и данные сохраняются. Обычная
-            сессия действует до 12 часов.
-          </p>
+          <p className="hub-note">{t('The change requires the current password and completes the remaining inputs, as well as open SSH consoles. Chats and data are saved. The normal session is valid for up to 12 hours.')}</p>
           <Submit
             busy={busy}
             disabled={
               !currentPassword ||
               (!newPassword && username === auth.session.user?.username)
             }
-          >
-            Сохранить данные для входа
-          </Submit>
+          >{t('Save login details')}</Submit>
         </form>
       </details>
       <ErrorText error={error} />

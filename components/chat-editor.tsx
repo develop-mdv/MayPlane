@@ -1,5 +1,8 @@
 'use client';
 
+import { useLanguage } from '@/components/language';
+import type { Translate } from '@/lib/i18n/translate.mjs';
+
 import {
   useEffect,
   useImperativeHandle,
@@ -26,7 +29,7 @@ export type ChatEditorHandle = {
   ) => void;
 };
 
-function mentionElement(doc: Document, mention: ChatMention) {
+function mentionElement(doc: Document, mention: ChatMention, t: Translate) {
   const element = doc.createElement('span');
   const { kind, id, name, machineName, text } = mention;
   element.dataset.chatMention = JSON.stringify({
@@ -45,7 +48,7 @@ function mentionElement(doc: Document, mention: ChatMention) {
   remove.type = 'button';
   remove.tabIndex = -1;
   remove.dataset.removeMention = '';
-  remove.setAttribute('aria-label', 'Убрать упоминание ' + name);
+  remove.setAttribute('aria-label', (t('Delete the mention') + ' ') + name);
   element.append(label, remove);
   return element;
 }
@@ -148,7 +151,7 @@ function select(
   return range;
 }
 
-function displayDraft(root: HTMLElement, draft: Draft) {
+function displayDraft(root: HTMLElement, draft: Draft, t: Translate) {
   const doc = root.ownerDocument;
   const selection = doc.activeElement === root ? readSelection(root) : null;
   const nodes = doc.createDocumentFragment();
@@ -156,7 +159,7 @@ function displayDraft(root: HTMLElement, draft: Draft) {
   for (const mention of draft.mentions) {
     nodes.append(
       draft.text.slice(at, mention.start),
-      mentionElement(doc, mention),
+      mentionElement(doc, mention, t),
     );
     at = mention.end;
   }
@@ -202,6 +205,7 @@ export function ChatEditor({
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
   onPasteFiles?: (data: DataTransfer) => boolean;
 }) {
+  const { t } = useLanguage();
   const editor = useRef<HTMLDivElement>(null);
   const lastSelection = useRef<Selection | null>(null);
   const composing = useRef(false);
@@ -222,8 +226,8 @@ export function ChatEditor({
         );
       })
     )
-      displayDraft(root, { text, mentions });
-  }, [text, mentions]);
+      displayDraft(root, { text, mentions }, t);
+  }, [text, mentions, t]);
 
   useEffect(() => {
     const root = editor.current!;
@@ -243,7 +247,7 @@ export function ChatEditor({
   function commit(root: HTMLElement) {
     const live = readDraft(root);
     if (live.text.length > maxLength) {
-      displayDraft(root, { text, mentions });
+      displayDraft(root, { text, mentions }, t);
       return;
     }
     const selection = readSelection(root, live);
@@ -272,7 +276,7 @@ export function ChatEditor({
     if (!insert && !mention && start === end) return;
     root.focus();
     const range = select(root, live, start, end);
-    const chip = mention && mentionElement(doc, mention);
+    const chip = mention && mentionElement(doc, mention, t);
     const suffix = doc.createElement('span');
     suffix.textContent = insert;
     const command = chip ? 'insertHTML' : insert ? 'insertText' : 'delete';
@@ -309,7 +313,7 @@ export function ChatEditor({
       className="chat-editor"
       hidden={hidden}
       role="textbox"
-      aria-label="Сообщение агенту"
+      aria-label={t('Message to agent')}
       aria-multiline="true"
       aria-placeholder={placeholder}
       aria-autocomplete="list"
