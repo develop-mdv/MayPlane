@@ -26,6 +26,8 @@ import {
   type GitStatus,
   type Patch,
   type WorkspaceApi,
+  type WorkspaceFilePreview,
+  type WorkspaceFileReference,
   type WorkspaceMode,
 } from '@/lib/workspace-files';
 import {
@@ -38,17 +40,21 @@ import {
 } from '@/lib/workspace-diff';
 import { CopyButton, Modal } from './hub-ui';
 import { ReadStatus, useWorkspaceRead } from './workspace-read';
+import { WorkspaceMedia } from './workspace-media';
 
 type PaneProps = { api: WorkspaceApi; endpoint: string; revision: number };
 type TreeProps = PaneProps & {
   path: string;
   selected: string | null;
+  revealed?: string;
   onSelect: (path: string) => void;
 };
 
 function TreeItem({ entry, ...props }: TreeProps & { entry: FileEntry }) {
-  const [open, setOpen] = useState(false);
-  const { path, selected, onSelect } = props;
+  const { path, selected, onSelect, revealed } = props;
+  const [open, setOpen] = useState(
+    () => revealed?.startsWith(path + '/') ?? false,
+  );
   if (entry.kind === 'file')
     return (
       <button
@@ -92,11 +98,15 @@ function TreeDirectory({
   offset = 0,
   ...props
 }: TreeProps & { offset?: number }) {
-  const { api, endpoint, path, revision } = props;
+  const { api, endpoint, path, revision, revealed } = props;
+  const prefix = path ? path + '/' : '';
+  const reveal = revealed?.startsWith(prefix)
+    ? revealed.slice(prefix.length).split('/')[0]
+    : undefined;
   const list = useWorkspaceRead<DirectoryPage>(
     api,
     `${endpoint}/tree`,
-    { path, offset },
+    { path, offset, reveal },
     revision,
   );
   const [more, setMore] = useState<number | null>(null);
@@ -137,10 +147,16 @@ function TreeDirectory({
 function FileText({
   value,
   added = false,
+  line,
 }: {
   value: FilePreview;
   added?: boolean;
+  line?: number;
 }) {
+  const targetLine = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    targetLine.current?.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }, [value, line]);
   if (value.kind === 'binary')
     return (
       <p className="files-note">
@@ -158,19 +174,40 @@ function FileText({
       <p className="files-note">Новый пустой файл.</p>
     );
   const lines = textLines(value.text);
-  const visible = lines.slice(0, codeLineLimit);
+  const start =
+    line && line <= lines.length && line > codeLineLimit ? line - 20 : 0;
+  const visible = lines.slice(start, start + codeLineLimit);
   if (!visible.length) return <p className="files-note">Пустой файл.</p>;
   return (
     <>
       {(value.truncated || lines.length > codeLineLimit) && (
-        <p className="files-note">Показана начальная часть файла.</p>
+        <p className="files-note">Показана часть файла.</p>
+      )}
+      {!!line && line > lines.length && (
+        <p className="files-note">Строка {line} недоступна в предпросмотре.</p>
       )}
       <div className="file-source">
         <pre aria-hidden="true" className="file-line-numbers">
-          {visible.map((_, index) => index + 1).join('\n')}
+          {visible.map((_, index) => start + index + 1).join('\n')}
         </pre>
         <pre aria-label="Содержимое файла">
-          {visible.map((line) => line || ' ').join('\n')}
+          {line && line > start && line <= start + visible.length ? (
+            <>
+              {visible
+                .slice(0, line - start - 1)
+                .map((text) => (text || ' ') + '\n')
+                .join('')}
+              <span className="file-line-target" ref={targetLine}>
+                {visible[line - start - 1] || ' '}
+              </span>
+              {visible
+                .slice(line - start)
+                .map((text) => '\n' + (text || ' '))
+                .join('')}
+            </>
+          ) : (
+            visible.map((text) => text || ' ').join('\n')
+          )}
         </pre>
       </div>
     </>
@@ -202,13 +239,18 @@ function PreviewHeader({
   );
 }
 
-function FilesPane(props: PaneProps) {
-  const [selected, setSelected] = useState<string | null>(null);
+function FilesPane({
+  initialFile,
+  ...props
+}: PaneProps & { initialFile?: WorkspaceFileReference }) {
+  const [selected, setSelected] = useState<WorkspaceFileReference | null>(
+    initialFile ?? null,
+  );
   const { api, endpoint, revision } = props;
-  const file = useWorkspaceRead<FilePreview>(
+  const file = useWorkspaceRead<WorkspaceFilePreview>(
     api,
     selected ? `${endpoint}/file` : null,
-    { path: selected },
+    { path: selected?.path, media: true },
     revision,
   );
   return (
@@ -220,19 +262,32 @@ function FilesPane(props: PaneProps) {
         <TreeDirectory
           {...props}
           path=""
-          selected={selected}
-          onSelect={setSelected}
+          selected={selected?.path ?? null}
+          revealed={initialFile?.path}
+          onSelect={(path) => setSelected({ path })}
         />
       </div>
       <div className="files-preview">
         {selected ? (
           <>
-            <PreviewHeader path={selected} onBack={() => setSelected(null)} />
+            <PreviewHeader
+              path={selected.path}
+              onBack={() => setSelected(null)}
+            />
             <ReadStatus
-              loading={file.loading && !file.data}
+              loading={file.loading && file.data?.kind !== 'text'}
               error={file.error}
             />
-            {file.data && <FileText value={file.data} />}
+            {!file.loading && file.data?.kind === 'media' && (
+              <WorkspaceMedia
+                key={selected.path}
+                value={file.data}
+                name={selected.path.split('/').at(-1)!}
+              />
+            )}
+            {file.data && file.data.kind !== 'media' && (
+              <FileText value={file.data} line={selected.line} />
+            )}
           </>
         ) : (
           <PaneEmpty icon="file">
@@ -705,6 +760,7 @@ export function WorkspaceBrowser({
   active,
   initialMode,
   initialTurn,
+  initialFile,
   onClose,
 }: {
   api: WorkspaceApi;
@@ -716,6 +772,7 @@ export function WorkspaceBrowser({
   active: boolean;
   initialMode: WorkspaceMode;
   initialTurn?: string;
+  initialFile?: WorkspaceFileReference;
   onClose: () => void;
 }) {
   const [mode, setMode] = useState(initialMode);
@@ -775,7 +832,7 @@ export function WorkspaceBrowser({
       </div>
       {visited.includes('files') && (
         <div className="workspace-files-view" hidden={mode !== 'files'}>
-          <FilesPane {...props} />
+          <FilesPane {...props} initialFile={initialFile} />
         </div>
       )}
       {visited.includes('agent') && (

@@ -78,7 +78,7 @@ import { CopyButton, ErrorText, Field, Modal, Submit, Toast } from './hub-ui';
 import { RemoveObject } from './remove-object';
 import { WorkspaceBrowser } from './workspace-browser';
 import { ConsoleSession } from './server-console';
-import type { WorkspaceMode } from '@/lib/workspace-files';
+import type { WorkspaceFileReference, WorkspaceMode } from '@/lib/workspace-files';
 
 type View = 'chat' | 'projects' | 'services' | 'servers' | 'settings';
 type ChatTab = 'panel' | 'machine';
@@ -181,6 +181,7 @@ export default function WorkspaceMain() {
     session: boolean;
     mode: WorkspaceMode;
     turn?: string;
+    file?: WorkspaceFileReference;
   } | null>(null);
   const [consoleView, setConsoleView] = useState<'closed' | 'chat' | 'console'>('closed');
   const consoleToggle = useRef<HTMLButtonElement>(null);
@@ -188,6 +189,10 @@ export default function WorkspaceMain() {
   const searchResults = useRef<HTMLDivElement>(null);
   const editTitleInput = useRef<HTMLInputElement>(null);
   const session = hub.data.sessions.find((s) => s.id === selectedSession);
+  const openChatFile = useCallback((file: WorkspaceFileReference) => {
+    if (selectedSession)
+      setBrowser({ id: selectedSession, session: true, mode: 'files', file });
+  }, [selectedSession]);
   const project = hub.data.projects.find(
     (p) => p.id === (session ? session.projectId : scope),
   );
@@ -1117,6 +1122,7 @@ export default function WorkspaceMain() {
                   onNewSession={() => startSession()}
                   onAccounts={openAccounts}
                   onOpenService={(serviceId) => navigate('services', { serviceId })}
+                  onOpenFile={openChatFile}
                   onOpenChanges={(turn) =>
                     setBrowser({
                       id: session.id,
@@ -1432,6 +1438,7 @@ export default function WorkspaceMain() {
           }
           initialMode={browser.mode}
           initialTurn={browser.turn}
+          initialFile={browser.file}
           onClose={() => setBrowser(null)}
         />
       )}

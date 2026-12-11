@@ -41,7 +41,6 @@ import {
   type AgentProvider,
   type ServiceConversationBatch,
   type ServiceCustomizationDraft,
-  type ChatMention,
 } from '@/lib/hub';
 import {
   chatCommandQuery,
@@ -71,9 +70,10 @@ import { PathField } from './path-picker';
 import { ChatEditor, type ChatEditorHandle, type DraftMention } from './chat-editor';
 import { DraftAttachmentChip, SentAttachments, type DraftAttachment } from './chat-attachments';
 import { chatAttachmentLimit, clipboardFiles } from '@/lib/chat-attachments.mjs';
-import { MentionPicker, MentionTag, mentionOptions } from './chat-mentions';
+import { MentionPicker, mentionOptions } from './chat-mentions';
+import { ChatMarkdown } from './chat-markdown';
+import type { WorkspaceFileReference } from '@/lib/workspace-files';
 import {
-  inlineMentionRanges,
   isSshMachine,
   maxChatMentions,
   mentionQuery,
@@ -484,76 +484,6 @@ export function NewSession({
   );
 }
 
-function splitTextRanges(text: string, separator: RegExp, offset = 0) {
-  return text.split(separator).map((part) => {
-    const start = offset;
-    offset += part.length;
-    return { part, start, end: offset };
-  });
-}
-
-function RichText({
-  text,
-  mentions = [],
-}: {
-  text: string;
-  mentions?: ChatMention[];
-}) {
-  const references = inlineMentionRanges(text, mentions);
-  const markup = references
-    .map(({ start, end }, index) => {
-      const prefix = text.slice(index ? references[index - 1].end : 0, start);
-      // A name can contain Markdown delimiters. Keep token offsets while parsing.
-      return prefix + '\uFFFC'.repeat(end - start);
-    })
-    .join('') + text.slice(references.at(-1)?.end ?? 0);
-  function renderRange(start: number, end: number) {
-    const parts = [];
-    for (const mention of references) {
-      if (mention.start < start || mention.end > end) continue;
-      parts.push(
-        text.slice(start, mention.start),
-        <MentionTag key={mention.start} mention={mention} />,
-      );
-      start = mention.end;
-    }
-    return parts.length ? [...parts, text.slice(start, end)] : text.slice(start, end);
-  }
-  return (
-    <div className="message-text">
-      {splitTextRanges(markup, /(```[\s\S]*?```)/g).map(({ part, start, end }, i) => {
-        if (part.startsWith('```')) {
-          const codeEnd = end - 3;
-          const codeStart = Math.min(
-            codeEnd,
-            start + (part.match(/^```[^\n]*\n?/)?.[0].length ?? 3),
-          );
-          return (
-            <div className="code-block" key={i}>
-              <div>
-                <span>{text.slice(start + 3, end).split('\n')[0] || 'code'}</span>
-                <CopyButton value={text.slice(codeStart, codeEnd)} />
-              </div>
-              <pre><code>{renderRange(codeStart, codeEnd)}</code></pre>
-            </div>
-          );
-        }
-        return (
-          <span key={i}>
-            {splitTextRanges(part, /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g, start)
-              .map(({ part: segment, start, end }, index) => {
-                if (segment.startsWith('`'))
-                  return <code key={index}>{renderRange(start + 1, end - 1)}</code>;
-                if (segment.startsWith('**'))
-                  return <strong key={index}>{renderRange(start + 2, end - 2)}</strong>;
-                return renderRange(start, end);
-              })}
-          </span>
-        );
-      })}
-    </div>
-  );
-}
 function ApprovalCard({
   approval: a,
   session,
@@ -735,6 +665,7 @@ export function AgentChat({
   onAccounts,
   onOpenService,
   onOpenChanges,
+  onOpenFile,
   disabled,
 }: {
   session?: AgentSession;
@@ -750,6 +681,7 @@ export function AgentChat({
   onAccounts: () => void;
   onOpenService: (id: string) => void;
   onOpenChanges: (turnId: string) => void;
+  onOpenFile: (file: WorkspaceFileReference) => void;
   disabled: boolean;
 }) {
   const api = hub.api;
@@ -1466,7 +1398,14 @@ export function AgentChat({
                             <ServiceCommandTag />
                           </div>
                         )}
-                      {text && <RichText text={text} mentions={m.mentions} />}
+                      {text && (
+                        <ChatMarkdown
+                          text={text}
+                          mentions={m.mentions}
+                          root={live?.cwd || project?.path || machine?.homePath}
+                          onOpenFile={onOpenFile}
+                        />
+                      )}
                       {!!m.attachments?.length && <SentAttachments sessionId={session!.id} files={m.attachments} />}
                       {m.role === 'user' && currentDetail?.changedTurns?.includes(m.id) && (
                         <button type="button" className="text-button chat-turn-changes" onClick={() => onOpenChanges(m.id)}>

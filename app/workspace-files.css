@@ -457,6 +457,47 @@
   font-variant-numeric: tabular-nums;
 }
 
+.file-line-target {
+  background: #394d40;
+  color: #f0fff4;
+  outline: 1px solid #6b9478;
+}
+
+.file-media {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+
+.file-media > a {
+  justify-self: start;
+  overflow-wrap: anywhere;
+}
+
+.file-media :is(img, audio, video, canvas) {
+  max-width: 100%;
+  height: auto;
+}
+
+.file-media img {
+  max-height: 70dvh;
+  object-fit: contain;
+  justify-self: center;
+}
+
+.file-pdf-pages {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.file-pdf canvas {
+  margin-inline: auto;
+}
+
 .diff-block {
   margin-bottom: 10px;
 }

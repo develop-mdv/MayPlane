@@ -17,6 +17,15 @@ export type FilePreview = { size: number } & (
   | { kind: 'text'; text: string; truncated: boolean }
   | { kind: 'binary' }
 );
+export type WorkspaceFileReference = { path: string; line?: number };
+export type FileMedia = {
+  kind: 'media';
+  size: number;
+  mime: string;
+  // Absent if the file exceeds the preview limit.
+  data?: string;
+};
+export type WorkspaceFilePreview = FilePreview | FileMedia;
 export type Patch = { text: string; truncated: boolean };
 type NoGit = { reason: 'no-git' | 'not-repo' };
 export type GitFile = { path: string; oldPath?: string; status: string };

@@ -324,6 +324,34 @@ test('machine path picker and scoped Git previews are read only and preserve sta
   assert.equal(await readFile(join(root, repoPath), 'utf8'), 'working line\n');
 });
 
+test('chat previews reveal paginated files and keep media scoped with a size limit', async (t) => {
+  const { dir, work, machineId, json } = await fixture(t);
+  const bytes = Buffer.from('%PDF-1.7\n');
+  await Promise.all([
+    ...Array.from({ length: 155 }, (_, i) => writeFile(join(work, `doc-${i}.txt`), '')),
+    writeFile(join(work, 'z-report.pdf'), bytes),
+    writeFile(join(work, 'large.mp4'), Buffer.alloc(10 * 1024 * 1024 + 1)),
+    writeFile(join(dir, 'private.pdf'), bytes),
+    writeFile(join(work, 'index.html'), '<p>text</p>'),
+  ]);
+  await symlink(join(dir, 'private.pdf'), join(work, 'private.pdf'), 'file');
+  const session = await json('/sessions', { provider: 'codex', machineId, cwd: work }, 201);
+  const endpoint = `/sessions/${session.id}/files`;
+  const tree = await json(`${endpoint}/tree`, { reveal: 'z-report.pdf' });
+  assert.equal(tree.entries[0].name, 'z-report.pdf');
+  assert.equal(tree.next, 150);
+  const rest = await json(`${endpoint}/tree`, { reveal: 'z-report.pdf', offset: tree.next });
+  assert.ok(!rest.entries.some(({ name }) => name === 'z-report.pdf'));
+  assert.deepEqual(await json(`${endpoint}/file`, { path: 'z-report.pdf', media: true }), {
+    kind: 'media', mime: 'application/pdf', size: bytes.length, data: bytes.toString('base64'),
+  });
+  assert.deepEqual(await json(`${endpoint}/file`, { path: 'large.mp4', media: true }), {
+    kind: 'media', mime: 'video/mp4', size: 10 * 1024 * 1024 + 1,
+  });
+  assert.equal((await json(`${endpoint}/file`, { path: 'index.html', media: true })).kind, 'text');
+  await json(`${endpoint}/file`, { path: 'private.pdf', media: true }, 403);
+});
+
 test('changes from Codex and ACP survive the turn and stay separate from workspace Git status', async (t) => {
   const { work, machineId, json } = await fixture(t);
   for (const provider of ['codex', 'opencode']) {
@@ -551,6 +579,11 @@ test('paired connector serves workspace previews and stages chat attachments on 
         .text,
       'on the connector\n',
     );
+    const image = Buffer.alloc(1024 * 1024, 0x7f);
+    await writeFile(join(work, 'image.png'), image);
+    const media = await json(`/projects/${project.id}/files/file`, { path: 'image.png', media: true });
+    assert.equal(media.mime, 'image/png');
+    assert.deepEqual(Buffer.from(media.data, 'base64'), image);
     const session = await json(
       '/sessions',
       { provider: 'codex', projectId: project.id },

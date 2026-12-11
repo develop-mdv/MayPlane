@@ -4,6 +4,7 @@ import { MessageSquare, Send, Square, Terminal } from 'lucide-react';
 import { Button } from './ui/button';
 import { Textarea } from './ui/textarea';
 import { WorkspaceSelect } from './workspace-select';
+import { ChatMarkdown } from './chat-markdown';
 import {
   Dialog,
   DialogContent,
@@ -140,6 +141,8 @@ export function OperationsChat({
                 </summary>
                 <pre>{m.content}</pre>
               </details>
+            ) : m.role === 'assistant' ? (
+              <ChatMarkdown text={m.content} />
             ) : (
               <p>{m.content}</p>
             )}
