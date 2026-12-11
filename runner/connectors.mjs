@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
 import { assert, equal, requestPath } from './security.mjs';
 import { projectPath } from './machine-process.mjs';
-import { workspaceOperations, workspaceTimeoutError } from './workspace-files.mjs';
+import { workspaceMediaWireSize, workspaceOperations, workspaceTimeoutError } from './workspace-files.mjs';
 
 export function attachConnectors(server, store) {
   const peers = new Map(),
@@ -14,7 +14,7 @@ export function attachConnectors(server, store) {
   let closed = false;
   const wss = new WebSocketServer({
     noServer: true,
-    maxPayload: 1024 * 1024,
+    maxPayload: workspaceMediaWireSize,
     perMessageDeflate: false,
   });
   const send = (socket, data) => {
@@ -36,6 +36,10 @@ export function attachConnectors(server, store) {
         finish(null, workspaceTimeoutError().message, 504);
       };
       signal.addEventListener('abort', abort, { once: true });
+      finish.media =
+        request.type === 'workspace' &&
+        request.operation === 'file' &&
+        request.options?.media === true;
       peer.inspections.set(requestId, finish);
       send(peer.ws, { ...request, id: requestId });
     });
@@ -111,6 +115,9 @@ export function attachConnectors(server, store) {
         peer.alive = true;
       });
       ws.on('message', (raw) => {
+        const large = raw.length > 1024 * 1024;
+        // A media response can arrive just after its request timed out.
+        if (large && ![...peer.inspections.values()].some((finish) => finish.media)) return;
         let data;
         try {
           data = JSON.parse(raw.toString());
@@ -119,6 +126,8 @@ export function attachConnectors(server, store) {
           return;
         }
         if (closed) return;
+        if (large && !(data.type === 'workspace-result' && peer.inspections.get(data.id)?.media))
+          return;
         if (
           data.type === 'metrics' &&
           data.metrics &&

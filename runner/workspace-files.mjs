@@ -9,6 +9,24 @@ import { assert } from './security.mjs';
 const pageSize = 150;
 const scanLimit = 12000;
 const fileLimit = 160 * 1024;
+const mediaLimit = 10 * 1024 * 1024;
+export const workspaceMediaWireSize = Math.ceil(mediaLimit / 3) * 4 + 65536;
+const mediaTypes = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.webp', 'image/webp'],
+  ['.avif', 'image/avif'],
+  ['.bmp', 'image/bmp'],
+  ['.pdf', 'application/pdf'],
+  ['.mp3', 'audio/mpeg'],
+  ['.wav', 'audio/wav'],
+  ['.ogg', 'audio/ogg'],
+  ['.m4a', 'audio/mp4'],
+  ['.mp4', 'video/mp4'],
+  ['.webm', 'video/webm'],
+]);
 const patchLimit = 80 * 1024;
 const statusLimit = 256 * 1024;
 export const workspaceTimeout = 20000;
@@ -95,7 +113,7 @@ const equal = (a, b, p) =>
 const order = new Intl.Collator('ru', { numeric: true });
 
 async function listing(io, target, options, p, signal) {
-  const { offset = 0, query = '', foldersOnly = false } = options;
+  const { offset = 0, query = '', foldersOnly = false, reveal } = options;
   assert(
     Number.isInteger(offset) &&
       offset >= 0 &&
@@ -103,7 +121,8 @@ async function listing(io, target, options, p, signal) {
       typeof query === 'string' &&
       query.length <= 160 &&
       !control.test(query) &&
-      typeof foldersOnly === 'boolean',
+      typeof foldersOnly === 'boolean' &&
+      (reveal === undefined || leaf(reveal, p === win32)),
     'Некорректные параметры просмотра',
   );
   const needle = query.trim().toLowerCase();
@@ -134,6 +153,11 @@ async function listing(io, target, options, p, signal) {
         ? -1
         : 1,
   );
+  if (reveal) {
+    // Keep the referenced entry visible even when the folder is paginated.
+    const index = entries.findIndex(({ name }) => equal(name, reveal, p));
+    if (index > 0) entries.unshift(...entries.splice(index, 1));
+  }
   return {
     entries: entries.slice(offset, offset + pageSize),
     next: entries.length > offset + pageSize ? offset + pageSize : null,
@@ -172,14 +196,23 @@ function preview(buffer, size, limit) {
   return { kind: 'text', text, size, truncated };
 }
 
-async function readPreview(io, target, limit) {
+async function readPreview(io, target, limit, media = false) {
+  const info = await io.lstat(target);
   assert(
-    (await io.lstat(target)).isFile(),
+    info.isFile(),
     'Предпросмотр доступен для обычных файлов.',
     400,
   );
-  const { buffer, size } = await io.read(target, limit + 1);
-  return preview(buffer, size, limit);
+  const mime = media && mediaTypes.get(io.p.extname(target).toLowerCase());
+  if (!mime) {
+    const { buffer, size } = await io.read(target, limit + 1);
+    return preview(buffer, size, limit);
+  }
+  if (info.size > mediaLimit) return { kind: 'media', size: info.size, mime };
+  const { buffer, size } = await io.read(target, mediaLimit);
+  if (size > mediaLimit) return { kind: 'media', size, mime };
+  assert(buffer.length === size, 'Файл изменился во время чтения. Обновите просмотр.', 409);
+  return { kind: 'media', size, mime, data: buffer.toString('base64') };
 }
 
 const snapshotSkip = new Set([
@@ -678,7 +711,7 @@ export async function inspectWorkspace(
       const target = await scoped(io, root, parts, p);
       return operation === 'tree'
         ? await listing(io, target, options, p, signal)
-        : await readPreview(io, target, fileLimit);
+        : await readPreview(io, target, fileLimit, options.media === true);
     }
     const git = await gitAt(io, root, signal);
     if (git.reason) return git;
