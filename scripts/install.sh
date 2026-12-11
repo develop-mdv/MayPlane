@@ -6,21 +6,34 @@ unset NODE_OPTIONS NODE_PATH
 PREFIX=/opt/mayplane/panel
 DATA=/var/lib/mayplane
 CONFIG=/etc/mayplane
+PROXY_UNIT=/etc/systemd/system/mayplane-proxy.service
+PROXY_BACKUPS=/var/backups/mayplane-proxy
+PROXY_HOME=/var/lib/mayplane-proxy
+ROUTES="$CONFIG/routes.d"
+LEGACY_ROUTE_HOOK="$PROXY_UNIT.d/local-ai-route.conf"
+LEGACY_ROUTE_SCRIPT="$CONFIG/ensure-local-ai-route.py"
 CADDY_VERSION=2.11.8
+CADDY="$PREFIX/tools/caddy-$CADDY_VERSION/caddy"
 REPO=https://github.com/develop-mdv/MayPlane.git
-MODE='' ADDRESS='' EMAIL='' LOGIN=admin PLAN=0 PRINT_CADDY=0 UPDATE=0 REVISION=''
+MODE='' ADDRESS='' EMAIL='' LOGIN=admin PLAN=0 PRINT_CADDY=0 UPDATE=0 REVISION='' PROXY_ONLY=0
 fail() { printf 'MayPlane: %s\n' "$*" >&2; exit 1; }
 while (($#)); do
   case "$1" in
     --mode|--address|--email|--username) (($# >= 2)) || fail "Нет значения $1"; case "$1" in --mode) MODE=$2;; --address) ADDRESS=$2;; --email) EMAIL=$2;; --username) LOGIN=$2;; esac; shift 2;;
     --plan) PLAN=1; shift;;
     --print-caddy) PRINT_CADDY=1; shift;;
+    --apply-proxy) PROXY_ONLY=1; shift;;
     --update) UPDATE=1; shift;;
     --revision) (($# >= 2)) && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || fail 'Для --revision нужен полный SHA коммита'; REVISION=$2; shift 2;;
-    --help) printf 'sudo bash scripts/install.sh [--mode local|ip|domain] [--address ADDRESS] [--email EMAIL] [--username LOGIN] [--update [--revision SHA]]\n--plan / --print-caddy: только показать конфигурацию, без установки\n'; exit 0;;
+    --help) printf 'sudo bash scripts/install.sh [--mode local|ip|domain] [--address ADDRESS] [--email EMAIL] [--username LOGIN] [--update [--revision SHA]]\n--plan / --print-caddy: только показать конфигурацию, без установки\n--apply-proxy: проверить и применить маршруты установленного HTTPS-прокси\n'; exit 0;;
     *) fail "Неизвестный параметр: $1";;
   esac
 done
+if ((PROXY_ONLY)); then
+  [[ -z "$MODE$ADDRESS$EMAIL$REVISION" && $LOGIN = admin && $UPDATE = 0 && $PLAN = 0 && $PRINT_CADDY = 0 ]] || fail 'Используйте --apply-proxy отдельно'
+  [[ -s "$CONFIG/mayplane.env" ]] || fail 'Для --apply-proxy нужна существующая HTTPS-установка'
+  UPDATE=1
+fi
 [[ -z "$REVISION" || $UPDATE = 1 ]] || fail 'Параметр --revision требует --update'
 [[ -z "$REVISION" || -s "$CONFIG/mayplane.env" ]] || fail 'Для обновления из CI нужна существующая установка MayPlane'
 has_terminal() { (: </dev/tty) 2>/dev/null; }
@@ -32,6 +45,7 @@ if [[ -z "$MODE" && $UPDATE = 1 && -r "$CONFIG/mayplane.env" ]]; then
   EMAIL=$(sed -n 's/^MAYPLANE_ACME_EMAIL=//p' "$CONFIG/mayplane.env")
 fi
 if [[ -z "$MODE" ]]; then
+  (( ! PROXY_ONLY )) || fail 'В установленной панели не указан режим HTTPS'
   if ((PLAN || PRINT_CADDY)); then MODE=local; else
     printf 'MayPlane: выберите доступ\n1) Только локально (сеть не открывается)\n2) Публичный IP + HTTPS\n3) Домен + HTTPS\n'
     prompt 'Режим [1]: ' choice
@@ -39,6 +53,7 @@ if [[ -z "$MODE" ]]; then
   fi
 fi
 [[ "$MODE" =~ ^(local|ip|domain)$ ]] || fail 'Режим должен быть local, ip или domain'
+if ((PROXY_ONLY)) && [[ "$MODE" = local || -z "$ADDRESS" ]]; then fail 'Для --apply-proxy нужна существующая HTTPS-установка'; fi
 [[ "$LOGIN" =~ ^[a-zA-Z0-9_.@-]{3,64}$ ]] || fail 'Некорректный логин'
 if [[ "$MODE" = ip && -z "$ADDRESS" ]]; then
   default_ip=''
@@ -163,6 +178,7 @@ EOF
 
 caddyfile() {
   [[ "$MODE" != local ]] || return 0
+  local routes=${1-"$ROUTES/*.caddy"}
   printf '{\n  admin off\n'
   [[ -z "$EMAIL" ]] || printf '  email %s\n' "$EMAIL"
   [[ "$MODE" != ip ]] || printf '  default_sni %s\n' "$ADDRESS"
@@ -170,12 +186,219 @@ caddyfile() {
   if [[ "$MODE" = ip ]]; then
     printf '  tls {\n    issuer acme {\n      dir https://acme-v02.api.letsencrypt.org/directory\n      profile shortlived\n    }\n  }\n'
   fi
-  printf '  encode zstd gzip\n  @chat_message {\n    method POST\n    path_regexp ^/api/hub/sessions/[a-f0-9-]+/message$\n  }\n  request_body @chat_message {\n    max_size 22MB\n  }\n  @other_requests not path_regexp ^/api/hub/sessions/[a-f0-9-]+/message$\n  request_body @other_requests {\n    max_size 1MB\n  }\n  reverse_proxy 127.0.0.1:8788\n}\n'
+  printf '  route {\n'
+  [[ -z "$routes" ]] || printf '    import "%s"\n' "$routes"
+  cat <<'EOF'
+    handle {
+      encode zstd gzip
+      @chat_message {
+        method POST
+        path_regexp ^/api/hub/sessions/[a-f0-9-]+/message$
+      }
+      request_body @chat_message {
+        max_size 22MB
+      }
+      @other_requests not path_regexp ^/api/hub/sessions/[a-f0-9-]+/message$
+      request_body @other_requests {
+        max_size 1MB
+      }
+      reverse_proxy 127.0.0.1:8788
+    }
+  }
 }
+EOF
+}
+
+adapt_proxy() {
+  systemd-run --quiet --pipe --wait --collect --uid=mayplane-proxy --gid=mayplane-proxy \
+    --setenv="HOME=$PROXY_HOME" -p NoNewPrivileges=true -p PrivateTmp=true \
+    -p ProtectSystem=strict -p ProtectHome=true -p "ReadWritePaths=$PROXY_HOME" -p UMask=0077 \
+    "$CADDY" adapt --validate --adapter caddyfile --config "$1"
+}
+
+prepare_proxy() {
+  [[ -x "$CADDY" ]] || fail "Не найден Caddy: $CADDY"
+  if ! id mayplane-proxy >/dev/null 2>&1; then useradd --system --user-group --home-dir "$PROXY_HOME" --shell /usr/sbin/nologin mayplane-proxy; fi
+  [[ "$(getent passwd mayplane-proxy | cut -d: -f6)" = "$PROXY_HOME" && $(id -u mayplane-proxy) != 0 ]] || fail 'Пользователь mayplane-proxy уже существует с несовместимой конфигурацией'
+  install -d -o mayplane-proxy -g mayplane-proxy -m 0700 "$PROXY_HOME"
+  [[ -d "$ROUTES" ]] || install -d -o root -g root -m 0755 "$ROUTES"
+  PROXY_STAGE=$(mktemp -d "$CONFIG/.proxy-next.XXXXXXXX")
+  chgrp mayplane-proxy "$PROXY_STAGE"
+  chmod 0750 "$PROXY_STAGE"
+
+  if [[ -f "$LEGACY_ROUTE_HOOK" ]]; then
+    [[ $(cat "$LEGACY_ROUTE_HOOK") = $'[Service]\nReadWritePaths=/etc/mayplane\nExecStartPre=+/usr/bin/python3 /etc/mayplane/ensure-local-ai-route.py' ]] ||
+      fail "Не удалось безопасно заменить изменённый drop-in $LEGACY_ROUTE_HOOK"
+    legacy_route=1
+  fi
+  if [[ -f "$CONFIG/Caddyfile" ]] && grep -qx '  # Local model provider route' "$CONFIG/Caddyfile"; then
+    legacy_route=1
+    if [[ ! -e "$ROUTES/local-ai.caddy" ]]; then
+      awk '
+        $0 == "  # Local model provider route" { route = 1 }
+        route && $0 == "  handle {" { complete = 1; exit }
+        route { sub(/^  /, ""); print }
+        END { if (!complete) exit 1 }
+      ' "$CONFIG/Caddyfile" > "$WORK/local-ai.caddy" ||
+        fail "Не удалось выделить маршрут Local AI из $CONFIG/Caddyfile"
+      install -o root -g mayplane-proxy -m 0640 "$WORK/local-ai.caddy" "$ROUTES/local-ai.caddy"
+    fi
+  fi
+  if ((legacy_route)); then
+    [[ -s "$ROUTES/local-ai.caddy" ]] || fail "Не найден маршрут Local AI для переноса в $ROUTES/local-ai.caddy"
+  fi
+
+  caddyfile > "$PROXY_STAGE/Caddyfile"
+  chmod 0644 "$PROXY_STAGE/Caddyfile"
+  if ! adapt_proxy "$PROXY_STAGE/Caddyfile" > "$PROXY_STAGE/caddy.json" 2> "$WORK/caddy-check.log"; then
+    cat "$WORK/caddy-check.log" >&2
+    # Provisioning errors in adapted JSON can omit the source filename.
+    local file
+    local -a files=()
+    for file in "$ROUTES"/*.caddy; do
+      [[ -f "$file" ]] || continue
+      files+=("$file")
+      if grep -Fq -- "$file" "$WORK/caddy-check.log"; then
+        fail "Конфигурация Caddy не применена. Проверьте $file"
+      fi
+    done
+    if ((${#files[@]})); then
+      caddyfile '' > "$PROXY_STAGE/Caddyfile"
+      if adapt_proxy "$PROXY_STAGE/Caddyfile" >/dev/null 2>&1; then
+        for file in "${files[@]}"; do
+          caddyfile "$file" > "$PROXY_STAGE/Caddyfile"
+          if ! adapt_proxy "$PROXY_STAGE/Caddyfile" >/dev/null 2>&1; then
+            fail "Конфигурация Caddy не применена. Проверьте $file"
+          fi
+        done
+        printf 'Конфликт подключённых маршрутов:\n' >&2
+        printf '  %s\n' "${files[@]}" >&2
+      fi
+    fi
+    fail 'Конфигурация Caddy не применена'
+  fi
+  chgrp mayplane-proxy "$PROXY_STAGE/caddy.json"
+  chmod 0640 "$PROXY_STAGE/caddy.json"
+}
+
+replace_file() (
+  local candidate
+  candidate=$(mktemp -- "${2%/*}/.mayplane.XXXXXXXX") || exit
+  trap 'rm -f -- "$candidate"' EXIT
+  cp -aT -- "$1" "$candidate" && mv -fT -- "$candidate" "$2"
+)
+
+wait_for_panel() {
+  local url=$1 attempt
+  shift
+  for ((attempt=0; attempt<60; attempt++)); do
+    if curl --disable --noproxy '*' -fsS --max-time 4 "$@" "$url/healthz" >/dev/null 2>&1; then return 0; fi
+    sleep 3
+  done
+  return 1
+}
+
+apply_proxy() (
+  local previous="$WORK/proxy-previous" drop_in="$PROXY_UNIT.d/10-mayplane-config.conf"
+  local file archive changed=0 restart=0 restarted=0 was_running=0 enabled_here=0
+  local start_command="$CADDY run --config $CONFIG/caddy.json"
+  local -a destinations=("$CONFIG/caddy.json" "$drop_in")
+  local -a sources=("$PROXY_STAGE/caddy.json" "$WORK/proxy-config.conf")
+  local -a archive_paths=(-C "$CONFIG" "${ROUTES##*/}")
+  if ((!PROXY_ONLY)); then
+    sources+=("$WORK/mayplane-proxy.service")
+    destinations+=("$PROXY_UNIT")
+  fi
+  local -a managed_files=("$CONFIG/Caddyfile" "${destinations[@]}" "$LEGACY_ROUTE_HOOK" "$LEGACY_ROUTE_SCRIPT")
+  mkdir "$previous"
+  for file in "${managed_files[@]}"; do
+    if [[ -f "$file" ]]; then
+      cp -a -- "$file" "$previous/"
+      archive_paths+=(-C "${file%/*}" "${file##*/}")
+    fi
+  done
+  install -d -o root -g root -m 0700 "$PROXY_BACKUPS"
+  archive=$(mktemp "$PROXY_BACKUPS/before-proxy-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX.tar.gz")
+  if ! tar -czf "$archive" "${archive_paths[@]}"; then
+    rm -f -- "$archive"
+    fail 'Не удалось создать резервную копию маршрутов Caddy'
+  fi
+  if systemctl is-active --quiet mayplane-proxy; then was_running=1; fi
+
+  restore_proxy() {
+    local result=$? target saved restore_failed=0
+    if ((result && changed)); then
+      set +e
+      if ((restarted && ! was_running)); then systemctl stop mayplane-proxy || restore_failed=1; fi
+      if ((enabled_here)); then systemctl disable mayplane-proxy || restore_failed=1; fi
+      for target in "${managed_files[@]}"; do
+        saved="$previous/${target##*/}"
+        if [[ -f "$saved" ]]; then
+          replace_file "$saved" "$target" || restore_failed=1
+        else
+          rm -f -- "$target" || restore_failed=1
+        fi
+      done
+      systemctl daemon-reload || restore_failed=1
+      if ((restarted && was_running)); then systemctl restart mayplane-proxy || restore_failed=1; fi
+      if ((restore_failed)); then
+        printf 'Не удалось полностью восстановить прокси. Резервная копия: %s\n' "$archive" >&2
+      else
+        printf 'Восстановлена предыдущая конфигурация прокси. Маршруты сохранены в %s.\n' "$ROUTES" >&2
+      fi
+    fi
+    exit "$result"
+  }
+  trap restore_proxy EXIT
+
+  # This override also keeps the validated config in use if an older release rewrites the base unit.
+  printf '# Managed by MayPlane installer\n[Service]\nExecStart=\nExecStart=%s\nTimeoutStopSec=15s\n' "$start_command" > "$WORK/proxy-config.conf"
+  chmod 0644 "$WORK/proxy-config.conf"
+  install -d -o root -g root -m 0755 "$PROXY_UNIT.d"
+  local index destination
+  for index in "${!sources[@]}"; do
+    destination=${destinations[index]}
+    if ! cmp -s "${sources[index]}" "$destination"; then
+      changed=1
+      if [[ "$destination" != "$drop_in" ]] || ! grep -Fxq -- "ExecStart=$start_command" "$drop_in" 2>/dev/null; then restart=1; fi
+      replace_file "${sources[index]}" "$destination"
+    fi
+  done
+  if ((legacy_route)) && [[ -f "$LEGACY_ROUTE_HOOK" ]]; then
+    changed=1
+    restart=1
+    # Retain the legacy hook in the transaction backup until the new routes work.
+    rm -f -- "$LEGACY_ROUTE_HOOK"
+  fi
+  if ((changed || ! was_running)); then systemctl daemon-reload; fi
+  if ((restart || ! was_running)); then
+    restarted=1
+    changed=1
+    if ((!PROXY_ONLY)) && ! systemctl is-enabled --quiet mayplane-proxy.service; then
+      enabled_here=1
+      systemctl enable mayplane-proxy.service
+    fi
+    systemctl restart mayplane-proxy.service
+  fi
+  wait_for_panel "$PUBLIC_URL" --connect-to ::127.0.0.1:443 ||
+    fail 'Не удалось подтвердить готовность HTTPS. Проверьте доступность 80/443 и записи A/AAAA'
+  if ((legacy_route)); then
+    local admin models
+    admin=$(curl --disable --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 5 --connect-to ::127.0.0.1:443 "$PUBLIC_URL/local-ai/admin")
+    models=$(curl --disable --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 5 --connect-to ::127.0.0.1:443 "$PUBLIC_URL/local-ai/v1/models")
+    [[ "$admin" = 200 && "$models" = 401 ]] || fail "Проверка Local AI не прошла (admin: $admin, models без ключа: $models)"
+    if [[ -f "$previous/local-ai-route.conf" ]]; then rm -f -- "$LEGACY_ROUTE_SCRIPT"; fi
+  fi
+  if ! cmp -s "$PROXY_STAGE/Caddyfile" "$CONFIG/Caddyfile"; then
+    changed=1
+    replace_file "$PROXY_STAGE/Caddyfile" "$CONFIG/Caddyfile"
+  fi
+)
 if ((PRINT_CADDY)); then caddyfile; exit 0; fi
 if ((PLAN)); then printf '{"mode":"%s","address":"%s","url":"%s","bind":"127.0.0.1","port":8788,"frontendPort":8789,"automaticTls":%s,"service":"mayplane.service","data":"%s"}\n' "$MODE" "$ADDRESS" "$PUBLIC_URL" "$([[ "$MODE" = local ]] && echo false || echo true)" "$DATA"; exit 0; fi
 [[ $(uname -s) = Linux && -d /run/systemd/system ]] || fail 'Установщик рассчитан на Linux с systemd. Для локального запуска используйте npm ci && npm run runner:setup && npm run build && npm start.'
 [[ $EUID = 0 ]] || fail 'Запустите установщик через sudo'
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 source /etc/os-release
 [[ "${ID:-}" =~ ^(ubuntu|debian)$ || " ${ID_LIKE:-} " == *' debian '* ]] || fail 'Поддерживаются Ubuntu и Debian'
 for unit in mayplane mayplane-proxy; do
@@ -184,6 +407,38 @@ done
 install -d -o root -g root -m 0700 /run/mayplane-maintenance
 exec 9>/run/mayplane-maintenance/lock
 flock -n 9 || fail 'MayPlane уже обновляется или переключает пользователя'
+WORK=$(mktemp -d /tmp/mayplane-install.XXXXXXXX)
+CREDENTIALS='' PROXY_STAGE=''
+old_current=''; old_node=''; was_active=0; config_changed=0
+legacy_route=0
+finish() {
+  result=$?
+  set +e
+  if ((result && was_active && config_changed)) && [[ -f "$WORK/previous.env" && "$old_current" == "$PREFIX/releases/"* ]]; then
+    install -o root -g "$STATE_USER" -m "$CONFIG_MODE" "$WORK/previous.env" "$CONFIG/mayplane.env"
+    ln -sfn "$old_current" "$PREFIX/current"
+    [[ "$old_node" != "$PREFIX/runtime/"* ]] || ln -sfn "$old_node" "$PREFIX/node"
+    [[ ! -f "$WORK/mayplane.service" ]] || install -m 0644 "$WORK/mayplane.service" /etc/systemd/system/mayplane.service
+    systemctl daemon-reload
+    systemctl restart mayplane || true
+    printf 'Возвращена предыдущая версия панели. База не откатывалась; резервная копия сохранена.\n' >&2
+  fi
+  if [[ -z "$REVISION" && -n "$CREDENTIALS" ]]; then printf '%s\n' "$CREDENTIALS"; fi
+  if ((result && ! PROXY_ONLY)); then printf 'Установка не завершена. Диагностика: journalctl -u mayplane -u mayplane-proxy -n 80. Ключ базы не сбрасывался.\n' >&2; fi
+  case "$PROXY_STAGE" in "$CONFIG"/.proxy-next.*) rm -rf -- "$PROXY_STAGE";; esac
+  case "$WORK" in /tmp/mayplane-install.*) rm -rf -- "$WORK";; esac
+  exit "$result"
+}
+trap finish EXIT
+
+if ((PROXY_ONLY)); then
+  [[ -f "$PROXY_UNIT" ]] || fail 'Служба mayplane-proxy не установлена'
+  prepare_proxy
+  apply_proxy
+  printf 'Маршруты Caddy применены. Резервные копии: %s\n' "$PROXY_BACKUPS"
+  exit 0
+fi
+
 STATE=$DATA STATE_USER=mayplane STATE_HOME=$DATA CONFIG_MODE=0640
 BACKUPS=$DATA/backups
 if [[ -f "$CONFIG/mayplane.env" ]] && grep -qx 'MAYPLANE_DATA_DIR=/var/lib/mayplane-state' "$CONFIG/mayplane.env"; then
@@ -218,40 +473,11 @@ elif [[ ! -L "$install_root" && -d "$PREFIX/releases" && $(stat -c '%u:%g:%a' --
   chmod go+x -- "$install_root"
 fi
 install -d -o root -g root -m 0755 "$PREFIX" "$PREFIX/releases" "$PREFIX/runtime" "$PREFIX/tools" "$CONFIG"
-WORK=$(mktemp -d /tmp/mayplane-install.XXXXXXXX)
-CREDENTIALS=''
-old_current=''; old_node=''; was_active=0; proxy_active=0; config_changed=0
 [[ ! -L "$PREFIX/current" ]] || old_current=$(readlink "$PREFIX/current")
 [[ ! -L "$PREFIX/node" ]] || old_node=$(readlink "$PREFIX/node")
 [[ ! -f "$CONFIG/mayplane.env" ]] || cp -p "$CONFIG/mayplane.env" "$WORK/previous.env"
-[[ ! -f "$CONFIG/Caddyfile" ]] || cp -p "$CONFIG/Caddyfile" "$WORK/previous.Caddyfile"
-for unit in mayplane mayplane-proxy; do
-  [[ ! -f "/etc/systemd/system/$unit.service" ]] || cp -p "/etc/systemd/system/$unit.service" "$WORK/$unit.service"
-done
+[[ ! -f /etc/systemd/system/mayplane.service ]] || cp -p /etc/systemd/system/mayplane.service "$WORK/mayplane.service"
 systemctl is-active --quiet mayplane && was_active=1 || true
-systemctl is-active --quiet mayplane-proxy && proxy_active=1 || true
-finish() {
-  result=$?
-  set +e
-  if ((result && was_active && config_changed)) && [[ -f "$WORK/previous.env" && "$old_current" == "$PREFIX/releases/"* ]]; then
-    install -o root -g "$STATE_USER" -m "$CONFIG_MODE" "$WORK/previous.env" "$CONFIG/mayplane.env"
-    ln -sfn "$old_current" "$PREFIX/current"
-    [[ "$old_node" != "$PREFIX/runtime/"* ]] || ln -sfn "$old_node" "$PREFIX/node"
-    [[ ! -f "$WORK/previous.Caddyfile" ]] || install -m 0644 "$WORK/previous.Caddyfile" "$CONFIG/Caddyfile"
-    for unit in mayplane mayplane-proxy; do
-      [[ ! -f "$WORK/$unit.service" ]] || install -m 0644 "$WORK/$unit.service" "/etc/systemd/system/$unit.service"
-    done
-    systemctl daemon-reload
-    systemctl restart mayplane || true
-    if ((proxy_active)); then systemctl enable --now mayplane-proxy || true; systemctl restart mayplane-proxy || true; fi
-    printf 'Возвращена предыдущая версия панели. База не откатывалась; резервная копия сохранена.\n' >&2
-  fi
-  if [[ -z "$REVISION" && -n "$CREDENTIALS" ]]; then printf '%s\n' "$CREDENTIALS"; fi
-  if ((result)); then printf 'Установка не завершена. Диагностика: journalctl -u mayplane -u mayplane-proxy -n 80. Ключ базы не сбрасывался.\n' >&2; fi
-  case "$WORK" in /tmp/mayplane-install.*) rm -rf -- "$WORK";; esac
-  exit "$result"
-}
-trap finish EXIT
 fetch() { curl --proto '=https' --tlsv1.2 --fail --location --retry 3 --connect-timeout 15 "$1" -o "$2"; }
 fetch https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt "$WORK/node-checksums"
 NODE_FILE=$(awk -v arch="$NODE_ARCH" '$2 ~ ("^node-v24\\.[0-9]+\\.[0-9]+-linux-" arch "\\.tar\\.xz$") {print $2;exit}' "$WORK/node-checksums")
@@ -309,6 +535,43 @@ runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$
 chown -hR root:root "$release"
 find "$release" -type d -exec chmod 0755 {} +
 find "$release" -type f -exec chmod a+rX {} +
+if [[ "$MODE" != local ]]; then
+  if [[ ! -x "$CADDY" ]]; then
+    caddy_file="caddy_${CADDY_VERSION}_linux_${CADDY_ARCH}.tar.gz"
+    fetch "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_checksums.txt" "$WORK/caddy-checksums"
+    fetch "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/$caddy_file" "$WORK/$caddy_file"
+    (cd "$WORK"; grep -F " $caddy_file" caddy-checksums | sha512sum --check --status) || fail 'Контрольная сумма SHA-512 Caddy не совпала'
+    install -d -m 0755 "${CADDY%/*}"
+    tar -xzf "$WORK/$caddy_file" --no-same-owner -C "${CADDY%/*}" caddy
+    chmod 0755 "$CADDY"
+  fi
+  prepare_proxy
+  cat > "$WORK/mayplane-proxy.service" <<EOF
+# Managed by MayPlane installer
+[Unit]
+Description=MayPlane HTTPS and automatic certificate renewal
+After=network-online.target mayplane.service
+Wants=network-online.target
+[Service]
+User=mayplane-proxy
+Group=mayplane-proxy
+Environment=HOME=$PROXY_HOME
+ExecStart=$CADDY run --config $CONFIG/caddy.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$PROXY_HOME
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 "$WORK/mayplane-proxy.service"
+fi
 key=''
 if [[ -f "$CONFIG/mayplane.env" ]]; then key=$(sed -n 's/^MAYPLANE_ENCRYPTION_KEY=//p' "$CONFIG/mayplane.env"); fi
 if [[ -z "$key" && -e "$STATE/mayplane.sqlite" ]]; then fail 'Есть база без сохранённого ключа. Восстановите конфигурацию; новый ключ не создан.'; fi
@@ -375,65 +638,24 @@ RestrictSUIDSGID=true
 [Install]
 WantedBy=multi-user.target
 EOF
-if [[ "$MODE" != local ]]; then
-  caddy_dir="$PREFIX/tools/caddy-$CADDY_VERSION"
-  if [[ ! -x "$caddy_dir/caddy" ]]; then
-    caddy_file="caddy_${CADDY_VERSION}_linux_${CADDY_ARCH}.tar.gz"
-    fetch "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_checksums.txt" "$WORK/caddy-checksums"
-    fetch "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/$caddy_file" "$WORK/$caddy_file"
-    (cd "$WORK"; grep -F " $caddy_file" caddy-checksums | sha512sum --check --status) || fail 'Контрольная сумма SHA-512 Caddy не совпала'
-    install -d -m 0755 "$caddy_dir"
-    tar -xzf "$WORK/$caddy_file" --no-same-owner -C "$caddy_dir" caddy
-    chmod 0755 "$caddy_dir/caddy"
-  fi
-  caddyfile > "$WORK/Caddyfile"
-  "$caddy_dir/caddy" validate --adapter caddyfile --config "$WORK/Caddyfile"
-  install -o root -g root -m 0644 "$WORK/Caddyfile" "$CONFIG/Caddyfile"
-  if ! id mayplane-proxy >/dev/null 2>&1; then useradd --system --user-group --home-dir /var/lib/mayplane-proxy --shell /usr/sbin/nologin mayplane-proxy; fi
-  [[ "$(getent passwd mayplane-proxy | cut -d: -f6)" = /var/lib/mayplane-proxy && $(id -u mayplane-proxy) != 0 ]] || fail 'Пользователь mayplane-proxy уже существует с несовместимой конфигурацией'
-  install -d -o mayplane-proxy -g mayplane-proxy -m 0700 /var/lib/mayplane-proxy
-  cat > /etc/systemd/system/mayplane-proxy.service <<EOF
-# Managed by MayPlane installer
-[Unit]
-Description=MayPlane HTTPS and automatic certificate renewal
-After=network-online.target mayplane.service
-Wants=network-online.target
-[Service]
-User=mayplane-proxy
-Group=mayplane-proxy
-Environment=HOME=/var/lib/mayplane-proxy
-ExecStart=$caddy_dir/caddy run --adapter caddyfile --config $CONFIG/Caddyfile
-Restart=on-failure
-RestartSec=5
-UMask=0077
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/mayplane-proxy
-[Install]
-WantedBy=multi-user.target
-EOF
-  if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then ufw allow 80/tcp comment 'MayPlane ACME'; ufw allow 443/tcp comment 'MayPlane HTTPS'; fi
-fi
 systemctl daemon-reload
 systemctl enable mayplane.service
 systemctl restart mayplane.service
-if [[ "$MODE" != local ]]; then systemctl enable mayplane-proxy.service; systemctl restart mayplane-proxy.service; elif [[ -f /etc/systemd/system/mayplane-proxy.service ]]; then systemctl disable --now mayplane-proxy.service; fi
-printf 'Ожидаем готовность панели%s…\n' "$([[ "$MODE" = local ]] || printf ' и доверенный HTTPS-сертификат')"
-ready=0
-for attempt in $(seq 1 60); do
-  if [[ "$MODE" = local ]]; then
-    if curl -fsS --max-time 3 "$PUBLIC_URL/healthz" >/dev/null 2>&1; then ready=1;break;fi
-  else
-    if curl -fsS --max-time 4 --connect-to ::127.0.0.1:443 "$PUBLIC_URL/healthz" >/dev/null 2>&1; then ready=1;break;fi
-  fi
-  sleep 3
-done
-((ready)) || fail 'Не удалось подтвердить готовность. Для IP/домена проверьте доступность 80/443 и правильность всех A/AAAA записей. Небезопасный HTTP не включён.'
+printf 'Ожидаем готовность панели…\n'
+wait_for_panel http://127.0.0.1:8788 || fail 'Не удалось подтвердить готовность панели на порту 8788'
 install_host_ssh
+if [[ "$MODE" != local ]]; then
+  if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then ufw allow 80/tcp comment 'MayPlane ACME'; ufw allow 443/tcp comment 'MayPlane HTTPS'; fi
+  printf 'Ожидаем готовность HTTPS…\n'
+  apply_proxy
+elif [[ -f "$PROXY_UNIT" ]]; then
+  proxy_was_running=0
+  if systemctl is-active --quiet mayplane-proxy; then proxy_was_running=1; fi
+  if ! systemctl disable --now mayplane-proxy.service; then
+    if ((proxy_was_running)); then systemctl enable --now mayplane-proxy.service || true; fi
+    fail 'Не удалось отключить HTTPS-прокси при переходе в локальный режим'
+  fi
+fi
 printf '\nMayPlane готов: %s\n' "$PUBLIC_URL"
 [[ "$MODE" = local ]] || printf 'Caddy автоматически получает и продлевает сертификаты. Хранилище: /var/lib/mayplane-proxy.\n'
 printf 'Обновление: sudo bash %s/current/scripts/install.sh --update\nДиагностика: sudo -u %s env MAYPLANE_ENV_FILE=%s/mayplane.env %s/node/bin/node %s/current/runner/doctor.mjs\n' "$PREFIX" "$STATE_USER" "$CONFIG" "$PREFIX" "$PREFIX"
