@@ -112,6 +112,68 @@ sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/
 
 Локальная установка на Windows/macOS/Linux: `npm ci`, `npm run runner:setup`, `npm run build`, `npm start`. Веб-панель слушает loopback. Чтобы добавить компьютер из общей локальной сети, откройте **Серверы → Подключить компьютер** и выберите IP хоста. При создании первой команды MayPlane открывает отдельный TLS-порт 8790 на этом адресе для установки и WSS-коннекторов. Настройка сохраняется после перезапуска панели. Отключить локальный доступ можно в том же окне. Режим разработки — отдельные `npm run runner` и `npm run dev -- --port 3000`; публикуйте production-сборку.
 
+## CI/CD через GitHub Actions
+
+`Check MayPlane` запускает тесты, проверку типов, сборку и production smoke test на PR и при push. После merge или прямого push в `main` проверки выполняются для нового коммита этой ветки, затем `Deploy MayPlane` обновляет уже установленную панель по SSH. При красном CI деплой пропускается. Если в очереди появился более новый коммит `main`, старый job пропустит обновление. Если ветка сдвинется после этой проверки и сервер скачает другой SHA, установщик прервёт обновление до переключения версии.
+
+### Настройки GitHub
+
+1. Когда job `check` хотя бы раз успешно выполнится в GitHub, откройте **Settings → Rules → Rulesets**, создайте активное правило для ветки `main` и включите **Require status checks to pass**. Добавьте `check` с источником **GitHub Actions**. Включите **Require branches to be up to date before merging**, чтобы PR проверялся с актуальным `main`. [Правила защиты ветки](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)
+2. Если нужны прямые push, оставьте **Require a pull request before merging** выключенным и список **Bypass** пустым. Для прямого push сначала опубликуйте тот же коммит во временной или рабочей ветке, дождитесь зелёного `check`, затем отправьте SHA в `main` fast-forward. После этого проверки в `main` выполнятся снова. Если хотите проводить все изменения через PR, включите **Require a pull request before merging**. [Правила для pull request](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging)
+3. В **Settings → Environments** создайте `production`. В **Deployment branches and tags** разрешите только ветку `main`. Для автоматического запуска оставьте **Required reviewers** выключенным. Добавьте переменные и секреты в самом окружении. [Настройка окружения GitHub Actions](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
+| Где | Имя | Значение |
+| --- | --- | --- |
+| Variable | `DEPLOY_HOST` | DNS-имя или IP SSH-сервера, без схемы и порта |
+| Variable | `DEPLOY_USER` | Отдельный пользователь на VPS, например `mayplane-deploy` |
+| Variable | `DEPLOY_PORT` | SSH-порт, по умолчанию `22` |
+| Secret | `DEPLOY_SSH_KEY` | Приватный ключ деплоя целиком, вместе с BEGIN/END |
+| Secret | `DEPLOY_KNOWN_HOSTS` | Строка `known_hosts` с проверенным публичным ключом SSH-сервера |
+
+CI использует встроенный `GITHUB_TOKEN`. Логин панели, ключ базы и настройки TLS остаются на VPS. Если на сервере отсутствует база или учётная запись владельца, автообновление остановится. Первый вход и восстановление доступа настраиваются с консоли VPS.
+
+### Однократная настройка VPS
+
+Для существующей установки один раз выполните `sudo bash /opt/mayplane/panel/current/scripts/install.sh --update` после появления этой версии в `main`, чтобы сервер получил поддержку обновления по SHA. Для новой установки сразу используйте актуальную инструкцию выше. SSH-сервер должен быть доступен GitHub-hosted runner.
+
+На своей машине создайте отдельную пару ключей. GitHub Actions использует ключ без парольной фразы.
+
+```sh
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/mayplane-actions -C mayplane-actions
+```
+
+Файл `~/.ssh/mayplane-actions` добавьте в `DEPLOY_SSH_KEY`. На VPS выполните следующие команды и откройте `authorized_keys` в редакторе.
+
+```sh
+sudo adduser --disabled-password --gecos '' mayplane-deploy
+sudo install -d -o mayplane-deploy -g mayplane-deploy -m 0700 /home/mayplane-deploy/.ssh
+sudo install -o root -g root -m 0755 /opt/mayplane/panel/current/scripts/deploy-from-ci.sh /usr/local/sbin/mayplane-deploy
+sudoedit /home/mayplane-deploy/.ssh/authorized_keys
+sudo chown mayplane-deploy:mayplane-deploy /home/mayplane-deploy/.ssh/authorized_keys
+sudo chmod 0600 /home/mayplane-deploy/.ssh/authorized_keys
+sudo visudo -f /etc/sudoers.d/mayplane-deploy
+```
+
+В `authorized_keys` добавьте строку, подставив весь публичный ключ из `~/.ssh/mayplane-actions.pub` после опций.
+
+```text
+restrict,command="/usr/bin/sudo -n /usr/local/sbin/mayplane-deploy" ssh-ed25519 AAAA... mayplane-actions
+```
+
+В `sudoers` добавьте одну строку. Кавычки в конце разрешают вызов скрипта только без аргументов.
+
+```sudoers
+mayplane-deploy ALL=(root) NOPASSWD: /usr/local/sbin/mayplane-deploy ""
+```
+
+Для `DEPLOY_KNOWN_HOSTS` возьмите публичный ключ SSH-сервера из доверенной консоли VPS, например из `/etc/ssh/ssh_host_ed25519_key.pub`. Используйте имя или IP из `DEPLOY_HOST`, затем тип и сам ключ из файла. Для нестандартного порта первый столбец должен иметь вид `[panel.example.com]:2222`.
+
+```text
+panel.example.com ssh-ed25519 AAAA...
+```
+
+Первый запуск после настройки можно сделать через **Actions → Check MayPlane → последний push в main → Re-run failed jobs**, если ранее упал деплой. Результат проверки `/healthz` виден в логе `Deploy MayPlane`. Обновление перезапускает панель и прерывает активные ходы агентов и консоли.
+
 ## Собственный reverse proxy
 
 В local-установке задайте в `/etc/mayplane/mayplane.env` `MAYPLANE_PUBLIC_URL=https://panel.example.com`, `MAYPLANE_TRUST_PROXY=true`, `MAYPLANE_TLS_MANAGED=false` и перезапустите mayplane. Собственный прокси должен работать на том же хосте и проксировать на `127.0.0.1:8788`, принудительно устанавливая `X-Forwarded-Proto: https` и достоверный клиентский адрес. Origin — ровно указанный URL. Установите доверенный сертификат с автопродлением средствами своего прокси.

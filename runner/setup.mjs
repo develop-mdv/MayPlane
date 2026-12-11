@@ -5,6 +5,7 @@ import { initializeOwner } from './owner-auth.mjs';
 import { runtimeConfig } from './config.mjs';
 
 const args = process.argv.slice(2);
+const requireExistingOwner = args.includes('--require-existing-owner');
 for (let i = 0; i < args.length; i++) {
   if (
     args[i] === '--username' &&
@@ -14,11 +15,12 @@ for (let i = 0; i < args.length; i++) {
     i++;
     continue;
   }
-  if (['--reset', '--password-stdin'].includes(args[i])) continue;
-  throw new Error('Параметры: --username LOGIN, --password-stdin, --reset');
+  if (['--reset', '--password-stdin', '--require-existing-owner'].includes(args[i])) continue;
+  throw new Error('Параметры: --username LOGIN, --password-stdin, --reset, --require-existing-owner');
 }
 const envPath = process.env.MAYPLANE_ENV_FILE || '.env.runner';
 if (!existsSync(envPath)) {
+  if (requireExistingOwner) throw new Error('Для обновления нужна существующая конфигурация MayPlane.');
   const directory = process.env.MAYPLANE_DATA_DIR || '.runner-data';
   const priorDatabase =
     existsSync(directory) &&
@@ -44,6 +46,16 @@ if (!existsSync(envPath)) {
 const config = runtimeConfig(),
   store = openStore(config.dataDir, config.key);
 try {
+  const prior = store.db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='owner_credentials'",
+    )
+    .get();
+  const existingOwner = prior
+    ? store.db.prepare('SELECT username FROM owner_credentials WHERE id=1').get()
+    : undefined;
+  if (requireExistingOwner && (!existingOwner || args.includes('--reset')))
+    throw new Error('Для обновления нужна существующая учётная запись MayPlane. Восстановите доступ с консоли VPS.');
   let password;
   if (args.includes('--password-stdin')) {
     const chunks = [];
@@ -58,24 +70,17 @@ try {
       .replace(/\r?\n$/, '');
   }
   const index = args.indexOf('--username');
-  const prior = store.db
-    .prepare(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name='owner_credentials'",
-    )
-    .get();
   const username =
     index >= 0
       ? args[index + 1]
-      : prior
-        ? store.db
-            .prepare('SELECT username FROM owner_credentials WHERE id=1')
-            .get()?.username || 'admin'
-        : 'admin';
-  const credentials = await initializeOwner(store.db, {
-    username,
-    password,
-    reset: args.includes('--reset'),
-  });
+      : existingOwner?.username || 'admin';
+  const credentials = requireExistingOwner
+    ? undefined
+    : await initializeOwner(store.db, {
+        username,
+        password,
+        reset: args.includes('--reset'),
+      });
   if (credentials)
     console.log(
       `\nMayPlane — данные для входа (показываются один раз)\nЛогин: ${credentials.username}\nПароль: ${credentials.password}\nАдрес: ${config.publicUrl || `http://127.0.0.1:${config.port}`}\nСохраните пароль в менеджере паролей. Изменить его можно в настройках.\n`,

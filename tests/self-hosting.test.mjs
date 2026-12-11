@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
@@ -67,6 +67,36 @@ test('setup cannot replace a missing database key or initialize owner credential
     undefined,
   );
   reopened.close();
+});
+test('CI setup refuses to initialize owner credentials and never prints a password', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mayplane-ci-setup-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const envFile = join(directory, 'panel.env');
+  await writeFile(
+    envFile,
+    `MAYPLANE_ENCRYPTION_KEY=${randomBytes(32).toString('hex')}\nMAYPLANE_DATA_DIR=${directory}\n`,
+  );
+  const setup = (...args) =>
+    spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('../runner/setup.mjs', import.meta.url)), ...args],
+      {
+        env: { ...withoutPanelSecrets(), MAYPLANE_ENV_FILE: envFile },
+        encoding: 'utf8',
+        timeout: 10000,
+      },
+    );
+
+  const missing = setup('--require-existing-owner');
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /существующая учётная запись/);
+  assert.equal(missing.stdout, '');
+  const initialized = setup();
+  assert.equal(initialized.status, 0, initialized.stderr);
+  assert.match(initialized.stdout, /Пароль:/);
+  const existing = setup('--require-existing-owner');
+  assert.equal(existing.status, 0, existing.stderr);
+  assert.doesNotMatch(existing.stdout, /Пароль:/);
 });
 const install = (...args) =>
   execFileSync(bash, ['scripts/install.sh', ...args], {
@@ -134,6 +164,9 @@ test(
       ['--mode', 'domain', '--address', 'example.com\n{tls internal}'],
       ['--username', 'a b'],
       ['--mode', 'domain', '--address', 'https://example.com'],
+      ['--update', '--revision', 'main'],
+      ['--update', '--revision', 'a'.repeat(39)],
+      ['--revision', 'a'.repeat(40)],
       ['--email', 'evil@example.com\nadmin off'],
     ]) {
       const result = spawnSync(

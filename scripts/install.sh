@@ -7,7 +7,8 @@ PREFIX=/opt/mayplane/panel
 DATA=/var/lib/mayplane
 CONFIG=/etc/mayplane
 CADDY_VERSION=2.11.8
-MODE='' ADDRESS='' EMAIL='' LOGIN=admin PLAN=0 PRINT_CADDY=0 UPDATE=0
+REPO=https://github.com/develop-mdv/MayPlane.git
+MODE='' ADDRESS='' EMAIL='' LOGIN=admin PLAN=0 PRINT_CADDY=0 UPDATE=0 REVISION=''
 fail() { printf 'MayPlane: %s\n' "$*" >&2; exit 1; }
 while (($#)); do
   case "$1" in
@@ -15,10 +16,13 @@ while (($#)); do
     --plan) PLAN=1; shift;;
     --print-caddy) PRINT_CADDY=1; shift;;
     --update) UPDATE=1; shift;;
-    --help) printf 'sudo bash scripts/install.sh [--mode local|ip|domain] [--address ADDRESS] [--email EMAIL] [--username LOGIN] [--update]\n--plan / --print-caddy: только показать конфигурацию, без установки\n'; exit 0;;
+    --revision) (($# >= 2)) && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || fail 'Для --revision нужен полный SHA коммита'; REVISION=$2; shift 2;;
+    --help) printf 'sudo bash scripts/install.sh [--mode local|ip|domain] [--address ADDRESS] [--email EMAIL] [--username LOGIN] [--update [--revision SHA]]\n--plan / --print-caddy: только показать конфигурацию, без установки\n'; exit 0;;
     *) fail "Неизвестный параметр: $1";;
   esac
 done
+[[ -z "$REVISION" || $UPDATE = 1 ]] || fail 'Параметр --revision требует --update'
+[[ -z "$REVISION" || -s "$CONFIG/mayplane.env" ]] || fail 'Для обновления из CI нужна существующая установка MayPlane'
 prompt() { [[ -r /dev/tty ]] || fail 'Укажите --mode и --address для установки без терминала'; read -r -p "$1" "$2" </dev/tty; }
 if [[ -z "$MODE" && $UPDATE = 1 && -r "$CONFIG/mayplane.env" ]]; then
   MODE=$(sed -n 's/^MAYPLANE_ACCESS_MODE=//p' "$CONFIG/mayplane.env")
@@ -82,6 +86,7 @@ if [[ -f "$CONFIG/mayplane.env" ]] && grep -qx 'MAYPLANE_DATA_DIR=/var/lib/maypl
     STATE_HOME=/root CONFIG_MODE=0600 BACKUPS=/var/backups/mayplane-root
   fi
 fi
+[[ -z "$REVISION" || -f "$STATE/mayplane.sqlite" ]] || fail 'Для обновления из CI нужна существующая база MayPlane'
 check_port() {
   if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$1") ]]; then
     systemctl is-active --quiet "$2" && [[ -f "/etc/systemd/system/$2.service" ]] && grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$2.service" || fail "Порт $1 уже занят. Другие службы не остановлены. Освободите порт или используйте локальный режим со своим HTTPS-прокси."
@@ -106,7 +111,7 @@ fi
 install -d -o root -g root -m 0755 "$PREFIX" "$PREFIX/releases" "$PREFIX/runtime" "$PREFIX/tools" "$CONFIG"
 WORK=$(mktemp -d /tmp/mayplane-install.XXXXXXXX)
 CREDENTIALS=''
-old_current=''; old_node=''; was_active=0; proxy_active=0
+old_current=''; old_node=''; was_active=0; proxy_active=0; config_changed=0
 [[ ! -L "$PREFIX/current" ]] || old_current=$(readlink "$PREFIX/current")
 [[ ! -L "$PREFIX/node" ]] || old_node=$(readlink "$PREFIX/node")
 [[ ! -f "$CONFIG/mayplane.env" ]] || cp -p "$CONFIG/mayplane.env" "$WORK/previous.env"
@@ -119,7 +124,7 @@ systemctl is-active --quiet mayplane-proxy && proxy_active=1 || true
 finish() {
   result=$?
   set +e
-  if ((result && was_active)) && [[ -f "$WORK/previous.env" && "$old_current" == "$PREFIX/releases/"* ]]; then
+  if ((result && was_active && config_changed)) && [[ -f "$WORK/previous.env" && "$old_current" == "$PREFIX/releases/"* ]]; then
     install -o root -g "$STATE_USER" -m "$CONFIG_MODE" "$WORK/previous.env" "$CONFIG/mayplane.env"
     ln -sfn "$old_current" "$PREFIX/current"
     [[ "$old_node" != "$PREFIX/runtime/"* ]] || ln -sfn "$old_node" "$PREFIX/node"
@@ -132,7 +137,7 @@ finish() {
     if ((proxy_active)); then systemctl enable --now mayplane-proxy || true; systemctl restart mayplane-proxy || true; fi
     printf 'Возвращена предыдущая версия панели. База не откатывалась; резервная копия сохранена.\n' >&2
   fi
-  if [[ -n "$CREDENTIALS" ]]; then printf '%s\n' "$CREDENTIALS"; fi
+  if [[ -z "$REVISION" && -n "$CREDENTIALS" ]]; then printf '%s\n' "$CREDENTIALS"; fi
   if ((result)); then printf 'Установка не завершена. Диагностика: journalctl -u mayplane -u mayplane-proxy -n 80. Ключ базы не сбрасывался.\n' >&2; fi
   case "$WORK" in /tmp/mayplane-install.*) rm -rf -- "$WORK";; esac
   exit "$result"
@@ -181,10 +186,16 @@ if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then source_root=$(
 if [[ -n "$source_root" && -d "$source_root/.git" && $UPDATE = 0 ]]; then
   git -c safe.directory="$source_root" -c core.fsmonitor=false -C "$source_root" archive --format=tar HEAD | runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" tar -xf - --no-same-owner -C "$release"
 else
-  runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null clone --depth 1 --branch main -- https://github.com/develop-mdv/MayPlane.git "$release"
+  release_git=(runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null)
+  "${release_git[@]}" clone --depth 1 --branch main -- "$REPO" "$release"
+  if [[ -n "$REVISION" ]]; then
+    main_sha=$("${release_git[@]}" -C "$release" rev-parse HEAD)
+    [[ "$main_sha" == "$REVISION" ]] || fail "main уже указывает на $main_sha вместо проверенного $REVISION"
+    printf 'Обновление MayPlane до %s\n' "$REVISION"
+  fi
 fi
 [[ -f "$release/runner/owner-auth.mjs" && -f "$release/runner/start.mjs" ]] || fail 'В выбранной версии нет self-hosted установки. Сначала опубликуйте изменения в репозитории.'
-runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" XDG_CACHE_HOME="$BUILD_CACHE" npm --prefix "$release" ci --no-audit --no-fund
+runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" XDG_CACHE_HOME="$BUILD_CACHE" npm --prefix "$release" ci --include=dev --no-audit --no-fund
 (cd "$release"; runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" XDG_CACHE_HOME="$BUILD_CACHE" npm run build)
 chown -hR root:root "$release"
 find "$release" -type d -exec chmod 0755 {} +
@@ -212,8 +223,11 @@ HOST=127.0.0.1
 PORT=8788
 MAYPLANE_WEB_PORT=8789
 EOF
+config_changed=1
 install -o root -g "$STATE_USER" -m "$CONFIG_MODE" "$WORK/mayplane.env" "$CONFIG/mayplane.env"
-CREDENTIALS=$(cd "$release"; runuser -u "$STATE_USER" -- env -i HOME="$STATE_HOME" USER="$STATE_USER" PATH="$PATH" MAYPLANE_ENV_FILE="$CONFIG/mayplane.env" "$NODE" runner/setup.mjs --username "$LOGIN")
+setup_args=(--username "$LOGIN")
+[[ -z "$REVISION" ]] || setup_args+=(--require-existing-owner)
+CREDENTIALS=$(cd "$release"; runuser -u "$STATE_USER" -- env -i HOME="$STATE_HOME" USER="$STATE_USER" PATH="$PATH" MAYPLANE_ENV_FILE="$CONFIG/mayplane.env" "$NODE" runner/setup.mjs "${setup_args[@]}")
 [[ ! -e "$PREFIX/current" || -L "$PREFIX/current" ]] || fail 'Путь current уже занят обычным каталогом'
 ln -sfn "$release" "$PREFIX/current"
 ln -sfn "$NODE_DIR" "$PREFIX/node"
