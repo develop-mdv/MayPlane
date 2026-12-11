@@ -894,13 +894,12 @@ export function AgentChat({
   const drafting = !!live?.serviceDrafting;
   const harnessEnabled = live?.harnessEnabled === true;
   const autoApprove = live?.autoApprove === true;
+  const executionDisabled = disabled || changingExecution || !!session?.archived;
   const chatBusy =
-    disabled ||
+    executionDisabled ||
     sending ||
     changingMode ||
-    changingExecution ||
-    activeSession(live) ||
-    !!session?.archived;
+    activeSession(live);
   const command = splitServiceChatCommand(draft);
   const commandAttached = !!command?.separated;
   const serviceChatAvailable = !!hub.data.capabilities?.serviceChat;
@@ -1056,7 +1055,7 @@ export function AgentChat({
     key: 'harnessEnabled' | 'autoApprove',
     value: boolean,
   ) {
-    if (!session || disabled || session.archived || changingExecution) return;
+    if (!session || executionDisabled) return;
     const enablingAuto = key === 'autoApprove' && value;
     setChangingExecution(true);
     setExecutionError('');
@@ -1202,7 +1201,7 @@ export function AgentChat({
       {session && autoApproveDialog === session.id && (
         <Modal
           title="Включить автоаппрув?"
-          description="Одноразовые запросы на команды, изменение файлов и расширение доступа будут одобряться автоматически. Эти действия могут затронуть данные и запущенные сервисы."
+          description="Новые одноразовые запросы на команды, изменение файлов и расширение доступа будут одобряться автоматически. Эти действия могут затронуть данные и запущенные сервисы. На уже открытые запросы ответьте вручную."
           onClose={() => {
             if (!changingExecution) setAutoApproveDialog(null);
           }}
@@ -1220,7 +1219,7 @@ export function AgentChat({
             <button
               className="hub-button auto-approve-confirm"
               type="button"
-              disabled={chatBusy}
+              disabled={executionDisabled}
               onClick={() => void changeExecution('autoApprove', true)}
             >
               {changingExecution ? 'Включаем…' : 'Включить для этого чата'}
@@ -1782,9 +1781,7 @@ export function AgentChat({
                             : 'Разрешать действия агента автоматически'
                         }
                         checked={autoApprove}
-                        disabled={
-                          disabled || changingExecution || (!autoApprove && chatBusy)
-                        }
+                        disabled={executionDisabled}
                         risky
                         onClick={() => {
                           if (autoApprove) void changeExecution('autoApprove', false);
