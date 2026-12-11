@@ -5,14 +5,15 @@ import { homedir, userInfo } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { withoutPanelSecrets } from './config.mjs';
+import { projectPath } from './machine-process.mjs';
 import { connect } from './ssh.mjs';
-import { assert, requestPath } from './security.mjs';
+import { assert, q, requestPath } from './security.mjs';
 
 const terminalName = 'xterm-256color';
 const supportsTerminal = (machine) =>
   !machine.transport || ['local', 'ssh'].includes(machine.transport);
 
-function openLocalShell({ cols, rows }) {
+function openLocalShell({ cols, rows, cwd }) {
   const { spawn } = createRequire(import.meta.url)('@lydell/node-pty');
   const home = homedir();
   const username = userInfo().username;
@@ -28,7 +29,7 @@ function openLocalShell({ cols, rows }) {
     env.PATH = [join(home, '.local', 'bin'), join(home, '.opencode', 'bin'), env.PATH || '/usr/bin:/bin'].join(delimiter);
   else Object.assign(env, { USERPROFILE: home, PATH: process.env.PATH || '' });
   return spawn(shell, windows ? ['-NoLogo'] : ['-i'], {
-    cwd: home,
+    cwd: cwd || home,
     env: { ...env, HOME: home, USER: username, LOGNAME: username, TERM: terminalName },
     name: terminalName,
     cols,
@@ -67,7 +68,7 @@ export function attachTerminals(
         if (!ownerActive(session.ownerId))
           session.close('Сессия MayPlane завершена.');
   };
-  function issue(serverId, origin, owner = null) {
+  function issue(serverId, origin, owner = null, cwd) {
     prune();
     assert(
       origin && origins.includes(origin),
@@ -86,6 +87,7 @@ export function attachTerminals(
     assert(!authorizeOwner || owner?.id, 'Войдите в MayPlane', 401);
     tickets.set(ticket, {
       serverId,
+      cwd: cwd ? projectPath(cwd, target.transport === 'local' ? process.platform : 'linux') : undefined,
       origin,
       ownerId: owner?.id,
       ownerExpires: owner?.expiresAt,
@@ -197,7 +199,7 @@ export function attachTerminals(
     }
     function startLocal({ cols, rows }) {
       try {
-        const pty = openLocal({ cols, rows });
+        const pty = openLocal({ cols, rows, ...(ticket.cwd && { cwd: ticket.cwd }) });
         let exited = false;
         const data = pty.onData(output);
         const exit = pty.onExit(({ exitCode }) => {
@@ -221,7 +223,34 @@ export function attachTerminals(
         };
         control('ready');
       } catch {
-        fail('Не удалось открыть оболочку на хосте панели.');
+        fail(ticket.cwd
+          ? 'Не удалось открыть оболочку в рабочей папке чата. Проверьте путь и права доступа.'
+          : 'Не удалось открыть оболочку на хосте панели.');
+      }
+    }
+    function startSsh({ cols, rows }) {
+      const pty = { term: terminalName, cols, rows };
+      const opened = (err, stream) => {
+        if (ended) {
+          stream?.destroy();
+          return;
+        }
+        if (err) {
+          fail('Не удалось открыть оболочку на сервере.');
+          return;
+        }
+        channel = stream;
+        channel.on('data', output);
+        channel.stderr.on('data', output);
+        channel.on('error', () => fail('SSH-канал прерван.'));
+        channel.on('close', finish);
+        control('ready');
+      };
+      if (ticket.cwd) {
+        const command = 'cd ' + q(ticket.cwd) + ' && exec "${SHELL:-/bin/sh}" -i';
+        client.exec('sh -c ' + q(command), { pty }, opened);
+      } else {
+        client.shell(pty, opened);
       }
     }
     const timer = setInterval(
@@ -299,25 +328,7 @@ export function attachTerminals(
           startLocal(message);
         } else if (client && !ptyStarted) {
           ptyStarted = true;
-          client.shell(
-            { term: terminalName, cols: message.cols, rows: message.rows },
-            (err, stream) => {
-              if (ended) {
-                stream?.destroy();
-                return;
-              }
-              if (err) {
-                fail('Не удалось открыть оболочку на сервере.');
-                return;
-              }
-              channel = stream;
-              channel.on('data', output);
-              channel.stderr.on('data', output);
-              channel.on('error', () => fail('SSH-канал прерван.'));
-              channel.on('close', finish);
-              control('ready');
-            },
-          );
+          startSsh(message);
         }
       } else close(1008, 'Некорректное сообщение');
     });

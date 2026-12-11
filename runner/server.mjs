@@ -431,11 +431,20 @@ export function createApp({
       const terminalRequest = path.match(
         /^\/api\/servers\/([a-f0-9-]+)\/terminal-ticket$/,
       );
-      if (req.method === 'POST' && terminalRequest)
+      if (req.method === 'POST' && terminalRequest) {
+        const id = terminalRequest[1];
+        let cwd;
+        if (body?.sessionId !== undefined) {
+          assert(typeof body.sessionId === 'string' && /^[a-f0-9-]+$/.test(body.sessionId), 'Чат не найден', 404);
+          const location = hub.sessionLocation(body.sessionId);
+          assert(location.target.id === id, 'Рабочая папка находится на другой машине', 409);
+          cwd = location.cwd;
+        }
         return send(
-          terminals.issue(terminalRequest[1], origin, ownerSession),
+          terminals.issue(id, origin, ownerSession, cwd),
           201,
         );
+      }
       const sm = path.match(
         /^\/api\/servers\/([a-f0-9-]+)\/(refresh|provision)$/,
       );
