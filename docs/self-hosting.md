@@ -49,6 +49,28 @@ Caddy автоматически получает и продлевает сер
 
 В **Настройки → Доступ к панели** видны состояние сертификата, издатель, дата окончания и управление продлением. Состояние проверяется каждую минуту при открытых настройках; недоступность или близкое окончание показываются явно. Это проверка текущего сертификата, а не обещание будущего успешного ACME-запроса: контролируйте доступность машины и журнал Caddy.
 
+## Постоянные маршруты сервисов
+
+В режимах `ip` и `domain` Caddy подключает `/etc/mayplane/routes.d/*.caddy` перед обработчиком панели. Каталог может быть пустым. Для каждого сервиса используйте отдельный файл с обработчиком `handle` или `handle_path` и его префиксом. Задайте точный путь и вложенные пути, если нужны оба.
+
+Например, в `/etc/mayplane/routes.d/status.caddy` разместите маршрут к сервису, который отвечает на `127.0.0.1:9001` и ожидает URL без префикса `/status-service`.
+
+```caddyfile
+handle_path /status-service/* {
+    reverse_proxy 127.0.0.1:9001
+}
+```
+
+Файл должен быть доступен для чтения пользователю `mayplane-proxy`. Для применения маршрутов без обновления панели выполните:
+
+```sh
+sudo bash /opt/mayplane/panel/current/scripts/install.sh --apply-proxy
+```
+
+Установщик проверяет общую конфигурацию с импортами от имени `mayplane-proxy`. Если проверка не проходит, он выводит диагностику Caddy и имя проблемного файла, когда ошибка относится к отдельному файлу. Действующий прокси продолжает работать, включая перезапуск с последней проверенной конфигурацией `/etc/mayplane/caddy.json`. При успешном применении Caddy перезапускается только при изменении его конфигурации или службы. Редактируйте файлы в `routes.d`. Установщик генерирует `Caddyfile` и проверенный снимок автоматически.
+
+При переносе прежнего маршрута Local AI установщик копирует его в `routes.d/local-ai.caddy`, проверяет доступность `/local-ai/admin` и ответ `401` на `/local-ai/v1/models` без ключа. После проверки старый механизм запуска удаляется. Правила путей, ограничение тела запроса и авторизация провайдера сохраняются.
+
 ## Вход и восстановление
 
 В настройках можно поменять логин и пароль, подтвердив текущий пароль. Новый пароль — минимум 15 символов. Другие входы и открытые SSH-консоли завершаются; история и аккаунты агентов сохраняются. Выход отзывает только текущую сессию. Активные ходы агентов продолжают работу.
@@ -76,6 +98,9 @@ sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/
 | `/var/lib/mayplane/projects` | Рабочие папки на хосте панели |
 | `/var/lib/mayplane/backups` | Согласованные SQLite-копии перед обновлением |
 | `/var/lib/mayplane-proxy` | Хранилище сертификатов и ACME Caddy |
+| `/etc/mayplane/routes.d` | Постоянные маршруты сервисов |
+| `/etc/mayplane/caddy.json` | Последняя проверенная конфигурация, с которой запускается прокси |
+| `/var/backups/mayplane-proxy` | Закрытые копии маршрутов и конфигурации до применения обновления |
 | `/etc/mayplane/host-ssh` | Настройки и ключи локального SSH-подключения панели |
 
 **Храните базу вместе с прежним ключом шифрования. Потеря ключа необратима; смена пароля не восстанавливает его.** Перед обновлением установщик делает SQLite backup API-копию без несогласованного копирования живого WAL. Ключ к этой автоматической копии остаётся в существующей конфигурации; отдельно сохраните её вне сервера.
@@ -83,7 +108,7 @@ sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/
 Полная офлайн-копия с минимальным простоем (root, каталог копии приватный):
 
 ```sh
-sudo bash -c 'set -eu; umask 077; out=/root/mayplane-backup-$(date -u +%Y%m%dT%H%M%S).tar.gz; systemctl stop mayplane mayplane-proxy; trap "systemctl start mayplane; systemctl start mayplane-proxy || true" EXIT; paths=(/etc/mayplane /var/lib/mayplane /var/lib/mayplane-proxy); for path in /var/lib/mayplane-state /etc/systemd/system/mayplane.service.d; do [[ ! -d "$path" ]] || paths+=("$path"); done; tar -czf "$out" "${paths[@]}"; printf "%s\n" "$out"'
+sudo bash -c 'set -eu; umask 077; out=/root/mayplane-backup-$(date -u +%Y%m%dT%H%M%S).tar.gz; systemctl stop mayplane mayplane-proxy; trap "systemctl start mayplane; systemctl start mayplane-proxy || true" EXIT; paths=(/etc/mayplane /var/lib/mayplane /var/lib/mayplane-proxy); for path in /var/lib/mayplane-state /etc/systemd/system/mayplane.service.d /etc/systemd/system/mayplane-proxy.service.d; do [[ ! -d "$path" ]] || paths+=("$path"); done; tar -czf "$out" "${paths[@]}"; printf "%s\n" "$out"'
 ```
 
 В local нет службы/каталога прокси: остановите только `mayplane`, копируйте `/etc/mayplane` и `/var/lib/mayplane`, затем запустите `mayplane`. Архив содержит секреты — храните зашифрованно и с доступом только владельцу. Проверяйте восстановление на отдельной машине. Для восстановления остановите службы, верните каталоги с прежними владельцами и правами, затем запустите ту же или совместимую версию. Не смешивайте старую базу с новым ключом.

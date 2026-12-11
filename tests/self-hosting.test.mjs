@@ -152,6 +152,8 @@ test(
     );
     assert.match(domain, /https:\/\/panel\.example\.com/);
     assert.match(domain, /email owner@example\.com/);
+    assert.match(domain, /route \{\n\s+import "\/etc\/mayplane\/routes\.d\/\*\.caddy"\n\s+handle \{/);
+    assert.match(domain, /reverse_proxy 127\.0\.0\.1:8788/);
     assert.doesNotMatch(domain, /shortlived|tls internal/);
     assert.equal(install('--mode', 'local', '--print-caddy'), '');
   },

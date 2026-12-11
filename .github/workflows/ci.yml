@@ -20,6 +20,17 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --include=dev
+      - name: Fetch Caddy for route integration tests
+        run: |
+          version=$(sed -n 's/^CADDY_VERSION=//p' scripts/install.sh)
+          cd "$RUNNER_TEMP"
+          release="https://github.com/caddyserver/caddy/releases/download/v$version"
+          archive="caddy_${version}_linux_amd64.tar.gz"
+          curl -fsSLo "$archive" "$release/$archive"
+          curl -fsSLo caddy-checksums "$release/caddy_${version}_checksums.txt"
+          grep -F " $archive" caddy-checksums | sha512sum --check --status
+          tar -xzf "$archive" caddy
+          echo "MAYPLANE_TEST_CADDY=$RUNNER_TEMP/caddy" >> "$GITHUB_ENV"
       - run: npm test
         timeout-minutes: 10
       - run: npm run typecheck

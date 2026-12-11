@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PassThrough, Writable } from 'node:stream';
 import { EventEmitter } from 'node:events';
+import { setTimeout as pause } from 'node:timers/promises';
 import {
   connectorEndpoint,
   automaticConnectorEndpoint,
@@ -552,7 +553,16 @@ test('a machine chat can be viewed and refreshed before the first handoff withou
     (await f.request(path + '/message', 'POST', handoff)).status,
     202,
   );
-  const continued = await detail();
+  let continued = await detail();
+  for (
+    let attempt = 0;
+    attempt < 100 && ['connecting', 'running'].includes(continued.status);
+    attempt++
+  ) {
+    await pause(15);
+    continued = await detail();
+  }
+  assert.equal(continued.status, 'idle');
   assert.equal(continued.nativeHandoffPending, undefined);
   assert.equal(continued.mode, 'workspace-write');
   assert.equal(continued.messages.at(-1).content, input.message);
