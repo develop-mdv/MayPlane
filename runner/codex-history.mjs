@@ -86,13 +86,21 @@ async function readMetadata(file, compressed) {
 }
 
 async function copyAsMayplane(source, target) {
-  // The old home can be written by mayplane. Read with that account's permissions.
+  // systemd starts the reader as mayplane even if the panel lacks CAP_SETUID.
   const signal = AbortSignal.timeout(30000);
   const child = spawn(
-    '/usr/sbin/runuser',
+    '/usr/bin/systemd-run',
     [
-      '-u',
-      'mayplane',
+      '--quiet',
+      '--wait',
+      '--pipe',
+      '--collect',
+      '--property=Type=exec',
+      '--property=User=mayplane',
+      '--property=NoNewPrivileges=yes',
+      '--property=ProtectSystem=strict',
+      '--property=ProtectHome=yes',
+      '--property=RuntimeMaxSec=25s',
       '--',
       '/usr/bin/dd',
       `if=${source}`,
@@ -111,7 +119,11 @@ async function copyAsMayplane(source, target) {
     child.once('close', (code) =>
       code === 0
         ? resolve()
-        : reject(new Error('Не удалось прочитать файл истории')),
+        : reject(
+            Object.assign(new Error('Не удалось прочитать файл истории'), {
+              code: `HISTORY_READER_EXIT_${code ?? 'SIGNAL'}`,
+            }),
+          ),
     );
   });
   try {
@@ -201,7 +213,11 @@ export async function recoverCodexHistory(error, threadId, profileId) {
     : process.env.CODEX_HOME || join(homedir(), '.codex');
   try {
     if (await importCodexHistory({ from, to, threadId })) return true;
-  } catch {
+  } catch (error) {
+    console.warn(
+      'MayPlane: не удалось восстановить историю Codex',
+      error.code || error.name,
+    );
     throw new Error(
       'Не удалось перенести файл истории Codex в профиль root. История сохранена в профиле mayplane.',
     );
