@@ -259,13 +259,14 @@ ${legacyRoute}  handle {
     const previous = await readFile(active, 'utf8');
     const previousSource = await readFile(source, 'utf8');
     const restartCount = restarts;
+    const previousArchives = new Set(await readdir(backups));
     await apply(false);
     assert.equal(restarts, restartCount);
-    const archives = await readdir(backups);
-    const archive = await exec('tar', [
-      '-tzf',
-      join(backups, archives.sort().at(-1)),
-    ]);
+    const archives = (await readdir(backups)).filter(
+      (name) => !previousArchives.has(name),
+    );
+    assert.equal(archives.length, 1);
+    const archive = await exec('tar', ['-tzf', join(backups, archives[0])]);
     assert.match(archive.stdout, /routes\.d\/local-ai\.caddy/);
     assert.match(archive.stdout, /routes\.d\/second\.caddy/);
 
@@ -277,10 +278,13 @@ ${legacyRoute}  handle {
     assert.equal(await readFile(source, 'utf8'), previousSource);
     await checkServices();
 
-  await writeFile(broken, '@broken path_regexp broken [\nrespond @broken 200\n');
-  await assert.rejects(apply(), (error) => error.stderr.includes(broken));
-  assert.equal(restarts, restartCount);
-  assert.equal(await readFile(active, 'utf8'), previous);
+    await writeFile(
+      broken,
+      '@broken path_regexp broken [\nrespond @broken 200\n',
+    );
+    await assert.rejects(apply(), (error) => error.stderr.includes(broken));
+    assert.equal(restarts, restartCount);
+    assert.equal(await readFile(active, 'utf8'), previous);
 
     // A process restart still uses the verified JSON while the broken source is present.
     await restart(active);
