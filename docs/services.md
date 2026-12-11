@@ -1,0 +1,21 @@
+# Service cards and custom dashboards
+
+[Русский](services.ru.md) · [English README](../README.md) · [Русское руководство](workspace-guide.ru.md) · [Demo](demo.md)
+
+Open **Services → Add service**. Use **Discover on server** to find a Docker container, Docker Compose component, or systemd unit, or create a card manually. Link the service to its project folder, add related components, and set an HTTP readiness check if the app exposes one. Open **Logs** to inspect and filter output for an individual component. The service’s chat opens in its linked workspace when available.
+
+## Design a dashboard for one service
+
+From the service card, open **New chat** or a linked chat and ask the agent to customize the card. Start with a concrete request such as:
+
+> Customize the Checkout API card. Show queue depth and container CPU side by side, flag a backlog above 10 requests, and include a link to the runbook. Keep the existing service and its runtime unchanged.
+
+Review the preview and apply the draft. A card can combine typed fields, named sections, thresholds, and live metrics with a responsive HTML/CSS layout. Each service can have its own layout. The custom layout runs in an isolated frame with scripting and automatic network requests disabled. Built-in status and log views remain available.
+
+## Try the Checkout API example
+
+- [Customization draft](../examples/service-card/checkout.json) includes a responsive layout, a queue meter, a threshold, a runbook link, and runtime CPU.
+- [Example metrics response](../examples/service-card/metrics.json) supplies the JSON shape for the queue. Serve it at the **loopback address on the service machine** configured by `metricsUrl`, or adapt the URL and bind path to your existing metrics endpoint.
+- Paste the example into the service chat as reference and ask the agent to return it as a `mayplane-service-config` draft. Review the endpoint, thresholds, and preview before applying it.
+
+Use `data-mayplane-service` for service attributes, `data-mayplane-field` plus `data-mayplane-section` for fields inside sections, and `data-mayplane-metric` for monitored values. The example uses `queue.waiting` from JSON and `runtime:cpuCores` from the monitored runtime. A metric with its own URL uses a binding key of `url#path`. Metrics expose the current threshold state as `data-tone`. JSON and runtime values are available for the panel host and SSH machines. Connected computers support custom layouts, fields, and sections.

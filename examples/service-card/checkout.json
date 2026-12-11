@@ -1,0 +1,21 @@
+{
+  "metricsUrl": "http://127.0.0.1:8080/metrics.json",
+  "sections": [
+    {
+      "title": "Checkout operations",
+      "layout": "grid",
+      "fields": [
+        {"label":"Runbook","type":"link","value":"Open runbook","url":"https://docs.example.com/checkout"},
+        {"label":"Environment","type":"badge","value":"Demo","tone":"neutral"}
+      ],
+      "metrics": [
+        {"label":"Waiting requests","path":"queue.waiting","unit":"requests","warningAt":10,"criticalAt":25},
+        {"label":"Container CPU","source":"runtime","path":"cpuCores","unit":"vCPU"}
+      ]
+    }
+  ],
+  "design": {
+    "html": "<section class='board'><header><small>ORBIT STORE / OPERATIONS</small><h2 data-mayplane-service='name'>Checkout API</h2><p data-mayplane-service='description'></p></header><div class='grid'><article><small>QUEUE PRESSURE</small><strong data-mayplane-metric='queue.waiting'>—</strong><meter min='0' max='30' data-mayplane-metric='queue.waiting'></meter></article><article><small>CONTAINER CPU</small><strong data-mayplane-metric='runtime:cpuCores'>—</strong><span>Runtime telemetry</span></article></div><footer><span data-mayplane-field='Environment' data-mayplane-section='Checkout operations'>Demo</span><a data-mayplane-field='Runbook' data-mayplane-section='Checkout operations'>Open runbook</a></footer></section>",
+    "css": "body{margin:0}.board{background:#121c25;color:#eff8ff;padding:clamp(16px,4vw,36px);border:1px solid #31546c;border-radius:18px;font:15px system-ui}.board header{margin-bottom:20px}.board h2{font-size:clamp(24px,4vw,40px);margin:7px 0}.board p,.board span{color:#afc6d6}.board small{color:#93bbd5;letter-spacing:.11em}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px}.grid article{display:grid;gap:12px;background:#1a2934;padding:18px;border-radius:12px}.grid strong{font-size:27px;color:#a8e9da}.grid [data-tone=warning]{color:#ffce85}.grid [data-tone=danger]{color:#ffa3a3}.grid meter{width:100%}.board footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;margin-top:18px}.board a{color:#a8e9da}"
+  }
+}
