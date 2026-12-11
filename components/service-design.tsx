@@ -1,6 +1,7 @@
 'use client';
 
 import { useLanguage } from '@/components/language';
+import type { Language, Translate } from '@/lib/i18n/translate.mjs';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -28,7 +29,9 @@ type ServiceBinding = [string, { text: string; href?: string; value?: string }];
 function designBindings(
   subject: ServiceDesignSubject,
   configuration: ServiceCustomization,
-  values?: Record<string, number>,
+  values: Record<string, number> | undefined,
+  locale: Language,
+  t: Translate,
 ) {
   const service = [
     ...serviceCardDetailKeys,
@@ -43,7 +46,7 @@ function designBindings(
   const status = subject.status ?? 'unknown';
   service.push([
     'status',
-    { text: serviceStatusLabels[status], value: status },
+    { text: t(serviceStatusLabels[status]), value: status },
   ]);
   const fields = [
     { title: '', fields: configuration.fields },
@@ -72,7 +75,7 @@ function designBindings(
         text:
           tone === 'unknown' || value === undefined
             ? undefined
-            : serviceMetricText(value, metric.unit),
+            : serviceMetricText(value, metric.unit, locale),
         tone,
       },
     ];
@@ -91,7 +94,7 @@ export function ServiceDesign({
 }) {
   const { t, locale } = useLanguage();
   const { html = '', css = '' } = configuration.design || {};
-  const bindings = designBindings(subject, configuration, values);
+  const bindings = designBindings(subject, configuration, values, locale, t);
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(96);
   const send = useCallback(() => {

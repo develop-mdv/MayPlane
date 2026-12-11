@@ -18,4 +18,10 @@ Review the preview and apply the draft. A card can combine typed fields, named s
 - [Example metrics response](../examples/service-card/metrics.json) supplies the JSON shape for the queue. Serve it at the **loopback address on the service machine** configured by `metricsUrl`, or adapt the URL and bind path to your existing metrics endpoint.
 - Paste the example into the service chat as reference and ask the agent to return it as a `mayplane-service-config` draft. Review the endpoint, thresholds, and preview before applying it.
 
+To serve the sample JSON locally, run this from a checkout on the demo service machine:
+
+```sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory examples/service-card
+```
+
 Use `data-mayplane-service` for service attributes, `data-mayplane-field` plus `data-mayplane-section` for fields inside sections, and `data-mayplane-metric` for monitored values. The example uses `queue.waiting` from JSON and `runtime:cpuCores` from the monitored runtime. A metric with its own URL uses a binding key of `url#path`. Metrics expose the current threshold state as `data-tone`. JSON and runtime values are available for the panel host and SSH machines. Connected computers support custom layouts, fields, and sections.

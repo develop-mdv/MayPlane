@@ -26,6 +26,7 @@ The terminal output in this short recording is condensed. The full commands are 
 | [Server monitoring](media/server-overview.webp) | Resource and network charts for the Edge West demo server. |
 | [Services](media/services.webp) | Demo services discovered from Docker, Compose, and systemd. |
 | [Custom service dashboard](media/custom-service.webp) | A per-service HTML/CSS layout with a live queue meter, CPU, thresholds, and a runbook. [Guide and example](services.md). |
+| [Custom dashboard on mobile](media/mobile-custom-service.webp) | The same service layout adapts to a phone while keeping its queue, CPU and runbook accessible. |
 | [Docker logs](media/docker-logs.webp) | Recent checkout logs from a Compose component, including HTTP 503s. |
 | [Agent and model picker](media/agent-model.webp) | Codex, OpenCode, and Claude Code in the new chat dialog, with the selected agent’s available models. |
 | [Agent diagnosis](media/agent-diagnosis.webp) | A sample chat summarizing the error, evidence, and a suggested next check. |
