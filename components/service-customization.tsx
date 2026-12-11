@@ -74,16 +74,16 @@ function ServiceMetricValue({
   source: string;
   preview: boolean;
 }) {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
   const { path, unit, warningAt, criticalAt, alertWhen } = metric;
   const direction = alertWhen === 'below' ? '≤' : '≥';
   const thresholds = [
     warningAt === undefined
       ? ''
-      : (t('Attention') + ' ') + direction + ' ' + metricText(warningAt, unit),
+      : (t('Attention') + ' ') + direction + ' ' + metricText(warningAt, unit, locale),
     criticalAt === undefined
       ? ''
-      : (t('Critically') + ' ') + direction + ' ' + metricText(criticalAt, unit),
+      : (t('Critically') + ' ') + direction + ' ' + metricText(criticalAt, unit, locale),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -103,7 +103,7 @@ function ServiceMetricValue({
   const tone = serviceMetricTone(metric, value);
   return (
     <span className="service-widget-measure" title={thresholds || undefined}>
-      {metricText(value, unit)}
+      {metricText(value, unit, locale)}
       {(tone === 'danger' || tone === 'warning') && (
         <span className="service-widget-badge" data-tone={tone}>
           {tone === 'danger' ? t('Critically') : t('Attention')}
