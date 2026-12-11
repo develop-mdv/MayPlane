@@ -2252,8 +2252,9 @@ export function createHub(
         const onlyRevoking = keys.length === 1 && changes.autoApprove === false;
         if (!onlyRevoking)
           assert(
-            !['running', 'connecting', 'approval'].includes(s.status) &&
-              !modelChanges.has(s.id) && !nativeChanges.has(s.id),
+            !modelChanges.has(s.id) && !nativeChanges.has(s.id) &&
+              (changes.harnessEnabled === undefined ||
+                !['running', 'connecting', 'approval'].includes(s.status)),
             'Дождитесь завершения хода или остановите чат',
             409,
           );

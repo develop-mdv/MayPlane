@@ -170,7 +170,7 @@ test('active Codex and ACP turns outlast 30 minutes and expire after 30 minutes 
     });
 });
 
-test('chat modes work with Codex, OpenCode and Claude and revoke auto approval during a turn', async (t) => {
+test('chat modes work with Codex, OpenCode and Claude and toggle auto approval during a turn', async (t) => {
   for (const provider of ['codex', 'opencode', 'claude'])
     await t.test(provider, async (t) => {
       const notifications = [];
@@ -308,14 +308,8 @@ test('chat modes work with Codex, OpenCode and Claude and revoke auto approval d
 
       assert.notEqual((await read()).autoApprove, true);
       await assert.rejects(patch({ harnessEnabled: 'true' }), { status: 400 });
-      await assert.rejects(patch({ autoApprove: true }), { status: 400 });
       assert.equal(
         (await patch({ harnessEnabled: true })).data.harnessEnabled,
-        true,
-      );
-      assert.equal(
-        (await patch({ autoApprove: true, confirmAutoApprove: true })).data
-          .autoApprove,
         true,
       );
       assert.equal(
@@ -327,6 +321,16 @@ test('chat modes work with Codex, OpenCode and Claude and revoke auto approval d
       const first = await pending(process);
       assert.equal(unwrapHarnessInput(promptText(first)), firstTask);
       assert.match(promptText(first), /Propose[\s\S]*Probe[\s\S]*Compose/);
+      assert.equal((await read()).status, 'running');
+      await assert.rejects(patch({ autoApprove: true }), { status: 400 });
+      await assert.rejects(
+        patch({ harnessEnabled: false, autoApprove: true, confirmAutoApprove: true }),
+        { status: 409 },
+      );
+      assert.notEqual((await read()).autoApprove, true);
+      const enabled = await patch({ autoApprove: true, confirmAutoApprove: true });
+      assert.equal(enabled.data.autoApprove, true);
+      assert.equal(enabled.data.status, 'running');
 
       process.emit({ id: 'unknown', method: 'unknown/request' });
       assert.equal(
@@ -395,6 +399,25 @@ test('chat modes work with Codex, OpenCode and Claude and revoke auto approval d
       process.emit(permission('manual', codex));
       assert.ok((await read()).approvals.some((a) => a.id === 'manual'));
       assert.ok(!process.calls.some((m) => m.id === 'manual'));
+      const enabledWhileWaiting = await patch({
+        autoApprove: true,
+        confirmAutoApprove: true,
+      });
+      assert.equal(enabledWhileWaiting.data.autoApprove, true);
+      assert.equal(enabledWhileWaiting.data.status, 'approval');
+      assert.deepEqual((await read()).approvals.map((a) => a.id), [
+        'no-once',
+        'manual',
+      ]);
+      assert.ok(!process.calls.some((m) => m.id === 'manual'));
+      process.emit(permission('auto-again', codex));
+      assert.deepEqual(
+        process.calls.find((m) => m.id === 'auto-again').result,
+        codex
+          ? { decision: 'accept' }
+          : { outcome: { outcome: 'selected', optionId: 'once' } },
+      );
+      await patch({ autoApprove: false });
 
       process.emit(
         codex
@@ -465,7 +488,7 @@ test('chat modes work with Codex, OpenCode and Claude and revoke auto approval d
       );
       assert.ok(
         firstResult.messages.some(
-          (m) => m.content === 'Автоматически одобрено действий · 1',
+          (m) => m.content === 'Автоматически одобрено действий · 2',
         ),
       );
       assert.deepEqual(
