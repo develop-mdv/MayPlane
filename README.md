@@ -2,7 +2,7 @@
 
 English · [Русский](README.ru.md)
 
-**A self-hosted workspace for your servers, application logs, and coding agents.** Check CPU, RAM, disk, and service health in the browser, then open a chat with Codex, OpenCode, or Claude Code in the project you’re working on.
+**A self-hosted workspace for server monitoring, service logs, custom dashboards, and AI coding agents.** Check CPU, RAM, disk, and service health in the browser, then open a chat with Codex, OpenCode, or Claude Code in the project you’re working on.
 
 [Quick start](#quick-start) · [Demo and screenshots](docs/demo.md) · [Releases](https://github.com/develop-mdv/MayPlane/releases) · [Contributing](CONTRIBUTING.md)
 
