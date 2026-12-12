@@ -342,7 +342,7 @@ export function SettingsPanel({
         </Tabs>
         <div className="settings-footer">
           <span>
-            MayPlane <code>0.2.0</code>
+            MayPlane <code>0.2.1</code>
           </span>
           <a
             href="https://github.com/develop-mdv/MayPlane"

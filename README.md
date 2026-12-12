@@ -34,7 +34,7 @@ For a pinned release, see [Install a release](docs/self-hosting.md#install-a-rel
 Install **Node.js 24 LTS** and Git. Clone the release with the first two lines, or open your existing checkout and start with `npm ci`.
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
+git clone --branch v0.2.1 --depth 1 https://github.com/develop-mdv/MayPlane.git
 cd MayPlane
 npm ci --include=dev
 npm run runner:setup
@@ -47,6 +47,16 @@ Open [http://127.0.0.1:8788](http://127.0.0.1:8788) and sign in with the credent
 ### Develop with hot reload
 
 In your checkout, run `npm ci --include=dev` and `npm run runner:setup`. Start `npm run runner` and `npm run dev -- --port 3000` in separate terminals, then open [http://127.0.0.1:3000](http://127.0.0.1:3000). See the [contribution guide](CONTRIBUTING.md#development) for tests and development data.
+
+## Updating MayPlane
+
+For a system install on your computer or VPS, run:
+
+```sh
+sudo bash /opt/mayplane/panel/current/scripts/install.sh --update
+```
+
+The installer updates from `main` and restarts the panel. See the [update guide](docs/self-hosting.md#updates-and-diagnostics) for backups and updates from a checkout.
 
 ## Project links
 

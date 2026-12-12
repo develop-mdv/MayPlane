@@ -26,6 +26,7 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   title: 'MayPlane — Workspace',
+  icons: { icon: { url: '/favicon.svg', type: 'image/svg+xml' } },
   description:
     'Self-hosted server monitoring, service logs, custom dashboards, and AI coding agents.',
 };
