@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Register the MayPlane icon for browser tabs.
+- Clarify one-command installation, running from a checkout, and development setup.
+- Document updates for system installations and source checkouts in English and Russian.
+
 ## 0.2.0
 
 First public release of MayPlane as a self-hosted, single-owner workspace.

@@ -1,6 +1,6 @@
 {
   "name": "mayplane",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Self-hosted server monitoring, service logs, custom dashboards, and AI coding agents.",
   "private": true,
   "license": "MIT",

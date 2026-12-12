@@ -108,7 +108,13 @@ try {
     (await response.text()).includes('MayPlane'),
   );
   const page = await request('/');
-  assert.match(await page.clone().text(), /<html[^>]+lang="en"/);
+  const html = await page.text();
+  assert.match(html, /<html[^>]+lang="en"/);
+  assert.match(html, /<link(?=[^>]*\brel="icon")(?=[^>]*\bhref="\/favicon\.svg")[^>]*>/);
+  const favicon = await request('/favicon.svg');
+  assert.equal(favicon.status, 200);
+  assert.match(favicon.headers.get('content-type'), /image\/svg\+xml/);
+  assert.match(await favicon.text(), /<svg\b/);
   assert.match(
     page.headers.get('content-security-policy'),
     /frame-ancestors 'none'/,

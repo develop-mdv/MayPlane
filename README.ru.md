@@ -34,7 +34,7 @@
 Установите **Node.js 24 LTS** и Git. Первые две строки скачивают релиз. Если репозиторий уже скачан, откройте его каталог и начните с `npm ci`.
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
+git clone --branch v0.2.1 --depth 1 https://github.com/develop-mdv/MayPlane.git
 cd MayPlane
 npm ci --include=dev
 npm run runner:setup
@@ -47,6 +47,16 @@ npm start
 ### Режим разработки с горячей перезагрузкой
 
 В каталоге репозитория выполните `npm ci --include=dev` и `npm run runner:setup`. В отдельных терминалах запустите `npm run runner` и `npm run dev -- --port 3000`. Откройте [http://127.0.0.1:3000](http://127.0.0.1:3000). Тесты и настройка данных описаны в [руководстве для разработчиков](CONTRIBUTING.md#development).
+
+## Как обновить MayPlane
+
+Для системной установки на компьютере или VPS выполните:
+
+```sh
+sudo bash /opt/mayplane/panel/current/scripts/install.sh --update
+```
+
+Установщик обновит панель из `main` и перезапустит её. Резервное копирование и обновление из репозитория описаны в [руководстве](docs/self-hosting.ru.md#обновления-и-диагностика).
 
 ## Ссылки
 

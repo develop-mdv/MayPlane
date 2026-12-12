@@ -15,7 +15,7 @@ Run this on an Ubuntu or Debian computer or VPS. The command downloads the insta
 ## Install a release
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
+git clone --branch v0.2.1 --depth 1 https://github.com/develop-mdv/MayPlane.git
 cd MayPlane
 bash scripts/install.sh --help
 bash scripts/install.sh --mode local --plan
@@ -54,7 +54,19 @@ systemctl status mayplane
 sudo journalctl -u mayplane -u mayplane-proxy -n 80
 ```
 
-For a source installation, stop the panel, back up your data and configuration, check out the desired tag, then run `npm ci --include=dev`, `npm run build`, and `npm start` again. In the upstream repository, the `Check MayPlane` workflow runs on pushes and pull requests. The upstream production deployment runs after successful checks on `main`.
+### Update a checkout
+
+Stop the running panel and [back up its data and configuration](#data-backup-and-recovery). In the same checkout, fetch the tags, switch to the desired version, and rebuild. This example uses the current release:
+
+```sh
+git fetch --tags origin
+git switch --detach v0.2.1
+npm ci --include=dev
+npm run build
+npm start
+```
+
+If you track `main`, use `git pull --ff-only` from that branch in place of the fetch and switch. Reuse the existing `.env.runner` and data directory. In the upstream repository, the production deployment runs after successful checks on `main`.
 
 ## Data, backup, and recovery
 
