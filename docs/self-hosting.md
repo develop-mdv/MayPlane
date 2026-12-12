@@ -4,6 +4,14 @@ English · [Русский](self-hosting.ru.md)
 
 MayPlane runs as a single-owner panel. The system installer targets Ubuntu and Debian with systemd on amd64 and arm64. For a local checkout with Node.js 24 LTS, follow the [README](../README.md#run-on-your-computer).
 
+## Install from main in one command
+
+Run this on the server to install the current upstream `main` branch:
+
+```sh
+( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" )
+```
+
 ## Install a release
 
 ```sh
