@@ -27,7 +27,7 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   title: 'MayPlane — Workspace',
   description:
-    'A self-hosted workspace for servers, application logs, and coding agents.',
+    'Self-hosted server monitoring, service logs, custom dashboards, and AI coding agents.',
 };
 
 export default function RootLayout({

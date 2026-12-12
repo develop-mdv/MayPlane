@@ -1,7 +1,7 @@
 {
   "name": "mayplane",
   "version": "0.2.0",
-  "description": "A self-hosted workspace for servers, application logs, and coding agents.",
+  "description": "Self-hosted server monitoring, service logs, custom dashboards, and AI coding agents.",
   "private": true,
   "license": "MIT",
   "homepage": "https://github.com/develop-mdv/MayPlane",
