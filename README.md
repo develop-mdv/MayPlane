@@ -17,6 +17,20 @@ English · [Русский](README.ru.md)
 
 ## Quick start
 
+### Install on a server
+
+The installer supports **Ubuntu and Debian with systemd** on **amd64 and arm64**. It sets up a system service and can configure HTTPS with Caddy.
+
+Install from the current `main` branch in one command:
+
+```sh
+( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" )
+```
+
+Choose local-only access, HTTPS by public IP, or HTTPS by hostname. See the [self-hosting guide](docs/self-hosting.md) for ports, upgrades, backups, and access recovery.
+
+For a pinned release, see [Install a release](docs/self-hosting.md#install-a-release).
+
 ### Run on your computer
 
 Install **Node.js 24 LTS** and Git, then run:
@@ -31,19 +45,6 @@ npm start
 ```
 
 Open [http://127.0.0.1:8788](http://127.0.0.1:8788) and sign in with the credentials printed by setup. Add a machine from **Servers**, or start with the computer running the panel. Make that machine's working folder a project from **Projects**. Agent accounts, models, and permissions are covered in the [agent guide](docs/agents.md).
-
-### Install on a server
-
-The installer supports **Ubuntu and Debian with systemd** on **amd64 and arm64**. It sets up a system service and can configure HTTPS with Caddy.
-
-```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
-cd MayPlane
-bash scripts/install.sh --help
-sudo bash scripts/install.sh
-```
-
-Choose local-only access, HTTPS by public IP, or HTTPS by hostname. See the [self-hosting guide](docs/self-hosting.md) for ports, upgrades, backups, and access recovery.
 
 ## Project links
 

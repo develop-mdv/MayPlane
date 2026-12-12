@@ -9,10 +9,21 @@
 Поддерживаются Ubuntu/Debian с systemd, amd64/arm64. Нужен доступ sudo. Node.js 24 и Caddy установщик скачивает из официальных релизов с проверкой контрольных сумм: SHA-256 для Node и SHA-512 для Caddy. Системный Node и существующий веб-сервер не заменяются. По умолчанию служба работает от `mayplane`. Caddy работает от `mayplane-proxy`, а сборка выполняется от отдельного непривилегированного пользователя.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o /tmp/mayplane-install.sh && sudo bash /tmp/mayplane-install.sh
+( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" )
 ```
 
-Альтернатива — клонировать опубликованный репозиторий и выполнить `sudo bash scripts/install.sh`. Из клона устанавливается его текущий коммит `HEAD`; незакоммиченные файлы не копируются. Ветка обновлений — `main`.
+Этот способ устанавливает текущую версию ветки `main`.
+
+### Установка по тегу
+
+```sh
+git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
+cd MayPlane
+bash scripts/install.sh --help
+sudo bash scripts/install.sh
+```
+
+Установщик использует коммит из клона. Обновление через `--update` берёт текущую версию ветки `main`.
 
 Режим можно передать сразу:
 
