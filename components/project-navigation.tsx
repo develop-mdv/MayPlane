@@ -31,6 +31,8 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
 
+const visibleChatLimit = 4;
+
 export function ChatActions({
   session,
   onRename,
@@ -156,12 +158,16 @@ export function ProjectNavigation({
 }) {
   const { t } = useLanguage();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [expandedChats, setExpandedChats] = useState<Set<string>>(new Set());
   const selectedProject = sessions.find(
     (s) => s.id === selectedSession,
   )?.projectId;
   const [previousSession, setPreviousSession] = useState(selectedSession);
   const [previousProject, setPreviousProject] = useState(selectedProject);
-  if (selectedSession !== previousSession || selectedProject !== previousProject) {
+  if (
+    selectedSession !== previousSession ||
+    selectedProject !== previousProject
+  ) {
     setPreviousSession(selectedSession);
     setPreviousProject(selectedProject);
     if (selectedProject && collapsed.has(selectedProject)) {
@@ -178,47 +184,82 @@ export function ProjectNavigation({
       return next;
     });
   }
-  function chats(projectId: string | null) {
-    return sessions.filter(
+  function chatList(projectId: string | null, emptyLabel: string) {
+    const items = sessions.filter(
       (s) => (s.projectId || null) === projectId && !!s.archived === archive,
     );
-  }
-  function rows(items: AgentSession[]) {
-    return items.map((s) => (
-      <div
-        className={`tree-chat-row ${s.id === selectedSession ? 'selected' : ''}`}
-        key={s.id}
-      >
-        <button className="tree-chat-main" aria-labelledby={`chat-label-${s.id}`} onClick={() => onOpenSession(s)}>
-          <span className="tree-agent-mark">
-            <AgentIcon provider={s.provider} />
-            <i className={`session-dot ${s.status}`} aria-hidden="true" />
-          </span>
-          <span id={`chat-label-${s.id}`}>
-            <strong className={unread.has(s.id) ? 'has-unread-reply' : undefined}>
-              {unread.has(s.id) && <span className="sr-only">{t('Unread answer.') + ' '}</span>}
-              {s.title || t('Untitled chat')}
-            </strong>
-            <small>
-              {providerNames[s.provider]} ·{' '}
-              {machines.find((m) => m.id === s.machineId)?.name || t('Machine')}
-              {s.status === 'approval' && (
-                <span className="sr-only">
-                  {s.pendingRequest?.kind === 'approval' ? t('I need confirmation') : t('The agent\'s waiting for an answer')}
+    const listKey = `${archive}:${projectId ?? 'loose'}`;
+    const showAll =
+      expandedChats.has(listKey) ||
+      items.findIndex((s) => s.id === selectedSession) >= visibleChatLimit;
+    const visible = showAll ? items : items.slice(0, visibleChatLimit);
+
+    return (
+      <div className="tree-project-chats">
+        {!items.length && <p className="tree-empty">{emptyLabel}</p>}
+        {visible.map((s) => {
+          const title = s.title || t('Untitled chat');
+          const machineName = projectId
+            ? undefined
+            : machines.find((m) => m.id === s.machineId)?.name;
+          const details = [providerNames[s.provider], machineName]
+            .filter(Boolean)
+            .join(' · ');
+          return (
+            <div
+              className={`tree-chat-row ${s.id === selectedSession ? 'selected' : ''}`}
+              key={s.id}
+            >
+              <button
+                className="tree-chat-main"
+                aria-current={s.id === selectedSession ? 'page' : undefined}
+                title={`${title} · ${details}`}
+                onClick={() => onOpenSession(s)}
+              >
+                <span className="tree-agent-mark" aria-hidden="true">
+                  <AgentIcon provider={s.provider} size={15} />
+                  <i className={`session-dot ${s.status}`} />
                 </span>
-              )}
-            </small>
-          </span>
-        </button>
-        <ChatActions
-          session={s}
-          onRename={() => onRename(s)}
-          onMove={() => onMove(s)}
-          onArchive={() => onArchive(s)}
-          onDelete={() => onDeleteChat(s)}
-        />
+                <strong
+                  className={unread.has(s.id) ? 'has-unread-reply' : undefined}
+                >
+                  {unread.has(s.id) && (
+                    <span className="sr-only">{t('Unread answer.') + ' '}</span>
+                  )}
+                  {title}
+                </strong>
+                <span className="sr-only">
+                  {details}
+                  {s.status === 'approval' &&
+                    ' · ' +
+                      (s.pendingRequest?.kind === 'approval'
+                        ? t('I need confirmation')
+                        : t("The agent's waiting for an answer"))}
+                </span>
+              </button>
+              <ChatActions
+                session={s}
+                onRename={() => onRename(s)}
+                onMove={() => onMove(s)}
+                onArchive={() => onArchive(s)}
+                onDelete={() => onDeleteChat(s)}
+              />
+            </div>
+          );
+        })}
+        {visible.length < items.length && (
+          <button
+            type="button"
+            className="tree-chat-more"
+            onClick={() =>
+              setExpandedChats((previous) => new Set(previous).add(listKey))
+            }
+          >
+            {t('Show more')}
+          </button>
+        )}
       </div>
-    ));
+    );
   }
   return (
     <div className="project-tree">
@@ -244,60 +285,72 @@ export function ProjectNavigation({
           </button>
         </div>
       </div>
-      {projects.map((p) => (
-        <section className="tree-project" key={p.id}>
-          <div
-            className={`tree-project-heading ${scope === p.id ? 'selected' : ''}`}
-          >
-            <button
-              className="tree-collapse"
-              aria-label={t('{0} project {1}', collapsed.has(p.id) ? t('Deploy') : t('Swerve'), p.name)}
-              aria-expanded={!collapsed.has(p.id)}
-              onClick={() => toggle(p.id)}
+      {projects.map((p) => {
+        const machineName = machines.find((m) => m.id === p.machineId)?.name;
+        return (
+          <section className="tree-project" key={p.id}>
+            <div
+              className={`tree-project-heading ${scope === p.id ? 'selected' : ''}`}
             >
-              {collapsed.has(p.id) ? (
-                <ChevronRight size={13} />
-              ) : (
-                <ChevronDown size={13} />
-              )}
-            </button>
-            <button
-              className="tree-project-name"
-              onClick={() => onSelectProject(p.id)}
-              title={`${p.path} · ${machines.find((m) => m.id === p.machineId)?.name}`}
-            >
-              <Folder size={15} />
-              <span>{p.name}</span>
-            </button>
-            <button
-              className="icon-button"
-              aria-label={t('New chat in {0}', p.name)}
-              disabled={disabled || archive}
-              onClick={() => onNewChat(p.id)}
-            >
-              <Plus size={14} />
-            </button>
-            <ProjectActions
-              project={p}
-              onRename={() => onRenameProject(p)}
-              onRemove={() => onRemoveProject(p)}
-            />
-          </div>
-          {!collapsed.has(p.id) && (
-            <div className="tree-project-chats">
-              {chats(p.id).length ? (
-                rows(chats(p.id))
-              ) : (
-                <p className="tree-empty">
-                  {archive ? t('No archive chats') : t('No chats yet')}
-                </p>
-              )}
+              <button
+                className="tree-collapse"
+                aria-label={t(
+                  '{0} project {1}',
+                  collapsed.has(p.id) ? t('Deploy') : t('Swerve'),
+                  p.name,
+                )}
+                aria-expanded={!collapsed.has(p.id)}
+                onClick={() => toggle(p.id)}
+              >
+                {collapsed.has(p.id) ? (
+                  <ChevronRight size={13} />
+                ) : (
+                  <ChevronDown size={13} />
+                )}
+              </button>
+              <button
+                className="tree-project-name"
+                onClick={() => onSelectProject(p.id)}
+                title={[p.name, machineName, p.path]
+                  .filter(Boolean)
+                  .join(' · ')}
+              >
+                <Folder size={15} />
+                <span className="tree-project-label">
+                  <span>{p.name}</span>
+                  {machineName && (
+                    <span className="tree-project-machine">{machineName}</span>
+                  )}
+                </span>
+              </button>
+              <button
+                className="icon-button"
+                aria-label={t('New chat in {0}', p.name)}
+                disabled={disabled || archive}
+                onClick={() => onNewChat(p.id)}
+              >
+                <Plus size={14} />
+              </button>
+              <ProjectActions
+                project={p}
+                onRename={() => onRenameProject(p)}
+                onRemove={() => onRemoveProject(p)}
+              />
             </div>
-          )}
-        </section>
-      ))}
+            {!collapsed.has(p.id) &&
+              chatList(
+                p.id,
+                archive ? t('No archive chats') : t('No chats yet'),
+              )}
+          </section>
+        );
+      })}
       {!projects.length && (
-        <p className="sidebar-empty">{t('Add a work folder,')}<br />{t('to put her chats together.')}</p>
+        <p className="sidebar-empty">
+          {t('Add a work folder,')}
+          <br />
+          {t('to put her chats together.')}
+        </p>
       )}
       <section className="tree-project loose-chats">
         <div
@@ -331,17 +384,13 @@ export function ProjectNavigation({
             <Plus size={14} />
           </button>
         </div>
-        {!collapsed.has('loose') && (
-          <div className="tree-project-chats">
-            {chats(null).length ? (
-              rows(chats(null))
-            ) : (
-              <p className="tree-empty">
-                {archive ? t('Archive is empty') : t('Start a chat outside a project')}
-              </p>
-            )}
-          </div>
-        )}
+        {!collapsed.has('loose') &&
+          chatList(
+            null,
+            archive
+              ? t('Archive is empty')
+              : t('Start a chat outside a project'),
+          )}
       </section>
     </div>
   );

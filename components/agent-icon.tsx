@@ -1,7 +1,4 @@
-import { Asterisk, Blocks, Braces } from 'lucide-react';
 import { providerNames, type AgentProvider } from '@/lib/hub';
-
-const icons = { codex: Braces, opencode: Blocks, claude: Asterisk };
 
 export function AgentIcon({
   provider,
@@ -12,14 +9,14 @@ export function AgentIcon({
   size?: number;
   labeled?: boolean;
 }) {
-  const Icon = icons[provider];
   return (
-    <Icon
-      className={`chat-agent-icon ${provider}`}
-      size={size}
-      role={labeled ? 'img' : undefined}
-      aria-label={labeled ? providerNames[provider] : undefined}
-      aria-hidden={!labeled}
+    // eslint-disable-next-line next/no-img-element -- These local SVGs are served directly at icon size.
+    <img
+      className="chat-agent-icon"
+      src={`/agent-icons/${provider}.svg`}
+      width={size}
+      height={size}
+      alt={labeled ? providerNames[provider] : ''}
     />
   );
 }

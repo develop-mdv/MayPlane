@@ -661,10 +661,7 @@ button {
   align-items: center;
   gap: 7px;
 }
-.chat-agent-icon { flex: none; }
-.chat-agent-icon.codex { color: #b4ddc2; }
-.chat-agent-icon.opencode { color: #c5b7f1; }
-.chat-agent-icon.claude { color: #efa986; }
+.chat-agent-icon { flex: none; aspect-ratio: 1; object-fit: contain; }
 .prompt-suggestions {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -3843,17 +3840,28 @@ a.chat-attachment:hover {
   gap: 7px;
   flex: 1;
   min-width: 0;
-  padding: 7px 2px;
+  padding: 4px 2px;
   font-size: var(--type-label);
   color: #bfc9c2;
   text-align: left;
 }
-.tree-project-name > span {
+.tree-project-name > span,
+.tree-project-label > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tree-project-label {
+  display: grid;
+  gap: 1px;
+  line-height: 1.15;
+}
+.tree-project-label > .tree-project-machine {
+  font-size: var(--type-caption);
+  color: var(--muted-foreground);
+}
 .tree-project-name > svg {
+  flex: none;
   color: #9faf98;
 }
 .tree-project-heading .icon-button {
@@ -3887,19 +3895,13 @@ a.chat-attachment:hover {
   gap: 7px;
   min-width: 0;
   flex: 1;
-  padding: 8px 5px;
+  min-height: 28px;
+  padding: 4px 5px;
   text-align: left;
 }
-.tree-chat-main > span {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-.tree-chat-main > .tree-agent-mark {
+.tree-agent-mark {
   position: relative;
   flex: 0 0 20px;
-  align-items: flex-start;
 }
 .tree-agent-mark .session-dot {
   position: absolute;
@@ -3907,20 +3909,13 @@ a.chat-attachment:hover {
   bottom: 0;
 }
 .tree-chat-main strong {
+  min-width: 0;
   font-weight: 450;
   font-size: var(--type-label);
   color: #becac2;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-.tree-chat-main small {
-  font-size: var(--type-caption);
-  color: var(--muted-foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 3px;
 }
 .tree-chat-main .session-dot {
   width: 5px;
@@ -3939,6 +3934,21 @@ a.chat-attachment:hover {
 .tree-chat-row:hover .chat-actions-trigger,
 .tree-chat-row:focus-within .chat-actions-trigger {
   opacity: 1;
+}
+.workspace-app .tree-chat-more {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 5px 4px 32px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--type-label);
+  text-align: left;
+}
+.workspace-app .tree-chat-more:hover,
+.workspace-app .tree-chat-more:focus-visible {
+  background: #242d28;
+  color: var(--foreground);
 }
 .tree-empty {
   font-size: var(--type-caption);
@@ -5256,7 +5266,7 @@ a.chat-attachment:hover {
   .workspace-menu [data-slot='dropdown-menu-item'], .chat-source-bar button { min-height: 44px; }
   .workspace-sidebar .project-tree { min-height: 120px; }
   .workspace-app .tree-collapse { width: 32px; }
-  .workspace-app .tree-chat-main { min-height: 44px; }
+  .workspace-app .tree-chat-main, .workspace-app .tree-chat-more { min-height: 44px; }
   .workspace-app .tree-chat-row .chat-actions-trigger { opacity: 1; min-width: 40px; }
   .workspace-app .service-filter-toggle { display: inline-flex; align-self: end; }
   .service-filters { grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
