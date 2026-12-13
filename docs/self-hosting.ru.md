@@ -17,7 +17,7 @@
 ### Установка по тегу
 
 ```sh
-git clone --branch v0.2.1 --depth 1 https://github.com/develop-mdv/MayPlane.git
+git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
 cd MayPlane
 bash scripts/install.sh --help
 sudo bash scripts/install.sh

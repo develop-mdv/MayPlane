@@ -15,7 +15,7 @@ Run this on an Ubuntu or Debian computer or VPS. The command downloads the insta
 ## Install a release
 
 ```sh
-git clone --branch v0.2.1 --depth 1 https://github.com/develop-mdv/MayPlane.git
+git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
 cd MayPlane
 bash scripts/install.sh --help
 bash scripts/install.sh --mode local --plan

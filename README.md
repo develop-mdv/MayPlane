@@ -17,7 +17,9 @@ English · [Русский](README.ru.md)
 
 ## Quick start
 
-### Install with one command
+For a first install, start with the [stable release v0.2.0](docs/self-hosting.md#install-a-release).
+
+### Install from `main` with one command
 
 On **Ubuntu or Debian with systemd** (amd64 or arm64), run this on your computer or VPS. You only need `curl` and `sudo` to get started. The command downloads the installer, which fetches the current `main` branch and sets up the system service.
 
@@ -27,14 +29,12 @@ On **Ubuntu or Debian with systemd** (amd64 or arm64), run this on your computer
 
 For a local install, press Enter to select **Local only**, then open [http://127.0.0.1:8788](http://127.0.0.1:8788) on the same machine. On a VPS, choose HTTPS by public IP or hostname if you want browser access over the Internet. Sign in with the credentials printed by the installer. See the [self-hosting guide](docs/self-hosting.md) for ports, upgrades, backups, and access recovery.
 
-For a pinned release, see [Install a release](docs/self-hosting.md#install-a-release).
-
 ### Run from a checkout
 
 Install **Node.js 24 LTS** and Git. Clone the release with the first two lines, or open your existing checkout and start with `npm ci`.
 
 ```sh
-git clone --branch v0.2.1 --depth 1 https://github.com/develop-mdv/MayPlane.git
+git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
 cd MayPlane
 npm ci --include=dev
 npm run runner:setup
