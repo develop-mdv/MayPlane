@@ -26,6 +26,7 @@ import {
   Paperclip,
   RefreshCw,
   Puzzle,
+  LockKeyhole,
 } from 'lucide-react';
 import { useBrowserDictation } from '@/hooks/use-browser-dictation';
 import type { Server } from '@/lib/domain';
@@ -68,6 +69,7 @@ import {
   ServiceCommandTag,
 } from './service-chat';
 import { ServiceCustomizationCard } from './service-customization';
+import { ChatServiceFields, type ChatServiceFieldSelection } from './chat-service-fields';
 import { PathField } from './path-picker';
 import { ChatEditor, type ChatEditorHandle, type DraftMention } from './chat-editor';
 import { DraftAttachmentChip, SentAttachments, type DraftAttachment } from './chat-attachments';
@@ -690,6 +692,8 @@ export function AgentChat({
     [sending, setSending] = useState(false),
     [changingMode, setChangingMode] = useState(false);
   const [nativeHandoff, setNativeHandoff] = useState(false);
+  const [fieldPickerOpen, setFieldPickerOpen] = useState(false);
+  const [sharedFields, setSharedFields] = useState<ChatServiceFieldSelection | null>(null);
   const [nativeMode, setNativeMode] = useState('workspace-write');
   const [changingExecution, setChangingExecution] = useState(false);
   const [autoApproveDialog, setAutoApproveDialog] = useState<string | null>(null);
@@ -847,6 +851,7 @@ export function AgentChat({
   const sshTargets = mentions.some(({ kind }) => kind !== 'project') ? []
     : currentDetail?.sshTargets ?? (pinned ? [{ ...pinned, name: pinnedTarget?.name, unavailable: !pinnedTarget }] : []);
   const commandUnavailable = !!command && !serviceChatAvailable;
+  const fieldsNeedRequest = !!sharedFields && (!draft.trim() || (!command && draft.trimStart().startsWith('/')));
   const draftContent = commandAttached && command ? command.content : draft;
   const draftOffset = draft.length - draftContent.length;
   const editorMentions = useMemo(() => shiftMentions(mentions, -draftOffset), [mentions, draftOffset]);
@@ -1027,7 +1032,7 @@ export function AgentChat({
     if (sendWhenReady && text.length <= room) void send(false, next);
   }
   function submit() {
-    if (chatBusy || commandUnavailable || missingCustomization) return;
+    if (chatBusy || commandUnavailable || missingCustomization || fieldsNeedRequest) return;
     if (dictation.stop(true)) return;
     dictation.clearError();
     void send();
@@ -1035,6 +1040,10 @@ export function AgentChat({
   async function send(confirmNativeHandoff = false, sent = composition) {
     if (!session || (!sent.text.trim() && !sent.attachments.length) || chatBusy || missingCustomization ||
       (!serviceChatAvailable && splitServiceChatCommand(sent.text))) return;
+    if (sharedFields && (!sent.text.trim() || (!splitServiceChatCommand(sent.text) && sent.text.trimStart().startsWith('/')))) {
+      setError(t('Send a text request to share service fields.'));
+      return;
+    }
     if (live?.nativeHandoffPending && !confirmNativeHandoff) {
       setNativeHandoff(true);
       return;
@@ -1042,6 +1051,7 @@ export function AgentChat({
     setNativeHandoff(false);
     const savedDraft = chatDrafts.get(api)?.get(session.id);
     setSending(true);
+    setSharedFields(null);
     setError('');
     try {
       const message = {
@@ -1056,6 +1066,10 @@ export function AgentChat({
           mentions: sent.mentions.map(({ kind, id, start, end }) => ({ kind, id, start, end })),
         } : {}),
         ...(customizeService ? { customizeServiceId: customizeService.id } : {}),
+        ...(sharedFields ? { serviceFields: {
+          serviceId: sharedFields.serviceId,
+          fields: sharedFields.fields.map(({ id, revision }) => ({ id, revision })),
+        } } : {}),
       };
       let payload: typeof message | FormData = message;
       if (sent.attachments.length) {
@@ -1121,6 +1135,12 @@ export function AgentChat({
   }
   return (
     <div className="chat-layout">
+      {session && fieldPickerOpen && (
+        <ChatServiceFields api={api} services={availableServices}
+          initialServiceId={serviceLink?.id} initial={sharedFields}
+          onAttach={(selection) => { setSharedFields(selection); setFieldPickerOpen(false); }}
+          onClose={() => setFieldPickerOpen(false)} />
+      )}
       {session && autoApproveDialog === session.id && (
         <Modal
           title={t('Turn on auto-approve?')}
@@ -1383,6 +1403,7 @@ export function AgentChat({
                         />
                       )}
                       {!!m.attachments?.length && <SentAttachments sessionId={session!.id} files={m.attachments} />}
+                      {!!m.serviceFieldLabels?.length && <p className="hub-note">{t('Shared service fields') + ' · ' + m.serviceFieldLabels.join(', ')}</p>}
                       {m.role === 'user' && currentDetail?.changedTurns?.includes(m.id) && (
                         <button type="button" className="text-button chat-turn-changes" onClick={() => onOpenChanges(m.id)}>
                           <FileDiff size={14} />{' ' + t('Changes from this request')}</button>
@@ -1593,8 +1614,19 @@ export function AgentChat({
                   {capture.text}
                 </div>
               )}
-              {!session.archived && (autoApprove || harnessEnabled || drafting || customizeServiceId || sshTargets.length > 0) && (
+              {!session.archived && (sharedFields || autoApprove || harnessEnabled || drafting || customizeServiceId || sshTargets.length > 0) && (
                 <div className="composer-context" aria-label={t('Chat modes')}>
+                  {sharedFields && (
+                    <>
+                      <span className="chat-ssh-target">
+                        <LockKeyhole size={13} />{t('Next message') + ' · ' + sharedFields.fields.map(({ label }) => label).join(', ')}
+                      </span>
+                      <button type="button" className="text-button" disabled={sending} onClick={() => setSharedFields(null)}>
+                        {t('Remove shared fields')}
+                      </button>
+                      {fieldsNeedRequest && !!draft.trim() && <span>{t('Send a text request to share service fields.')}</span>}
+                    </>
+                  )}
                   {autoApprove && <span className="risk"><ShieldAlert size={13} />{t('Auto-approve on')}</span>}
                   {harnessEnabled && <span>Harness²</span>}
                   {drafting && <span>{t('Context of services')}</span>}
@@ -1614,6 +1646,12 @@ export function AgentChat({
               )}
               {!session.archived && (
                 <div className="composer-service-mode" id={toolsId} hidden={!toolsOpen}>
+                  {hub.data.capabilities?.serviceFieldSharing && !!availableServices.length && (
+                    <button type="button" className="chat-service-trigger" aria-haspopup="dialog"
+                      disabled={chatBusy} onClick={() => { setToolsOpen(false); setFieldPickerOpen(true); }}>
+                      <LockKeyhole size={15} />{t('Share service fields')}
+                    </button>
+                  )}
                   {mentionsAvailable && (
                     <button type="button" className="chat-service-trigger" title={t('Mention a server, service or project')}
                       aria-label={t('Mention a server, service or project')} aria-expanded={mentionMenuOpen}
@@ -1814,7 +1852,7 @@ export function AgentChat({
                     <button
                       className="send-button"
                       type="submit"
-                      disabled={finishingDictation || (!capture && !draft.trim() && !attachments.length) || chatBusy || commandUnavailable || missingCustomization}
+                      disabled={finishingDictation || (!capture && (!draft.trim() && !attachments.length || fieldsNeedRequest)) || chatBusy || commandUnavailable || missingCustomization}
                       aria-label={t('Send message')}
                     >
                       {sending || finishingDictation ? (

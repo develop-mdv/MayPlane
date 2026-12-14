@@ -94,6 +94,7 @@ export type ChatAttachment = {
 };
 export type AgentMessage = {
   attachments?: ChatAttachment[];
+  serviceFieldLabels?: string[];
   id: string;
   role: 'user' | 'assistant' | 'tool' | 'system';
   content: string;
@@ -216,6 +217,15 @@ export type ServiceCardField = {
   url?: string;
   tone?: 'neutral' | 'good' | 'warning' | 'danger';
 };
+export type ServiceInputFieldDefinition = {
+  label: string;
+  type: 'text' | 'secret';
+};
+export type ServiceInputField = ServiceInputFieldDefinition & {
+  id: string;
+  revision: string;
+  hasValue: boolean;
+};
 export type ServiceCardMetric = {
   label: string;
   path: string;
@@ -247,6 +257,7 @@ export type ServiceCustomizationDraft = {
   serviceId: string;
   serviceName: string;
   configuration?: ServiceCustomization;
+  inputFields?: ServiceInputFieldDefinition[];
   card?: ServiceCardDetails;
   removedDesign?: boolean;
   removedFields?: string[];
@@ -304,7 +315,7 @@ export type HubService = ServiceFields & {
 };
 export type ServiceConversationCard = {
   id: string;
-  fields: ServiceFields;
+  fields: ServiceFields & { inputFields?: ServiceInputFieldDefinition[] };
   result?: { serviceId: string; existing: boolean };
 };
 export type ServiceConversationBatch = {
@@ -340,6 +351,7 @@ export type HubSnapshot = {
     serviceChat?: boolean;
     chatExecution?: boolean;
     serviceWorkspace?: boolean;
+    serviceFieldSharing?: boolean;
     chatMentions?: boolean;
     chatAttachments?: boolean;
     hostSsh?: boolean;

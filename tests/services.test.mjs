@@ -14,6 +14,53 @@ const appSource = { type: 'compose', stack: 'shop', component: 'api' };
 const sshSecret = 'private-ssh-value';
 const manifestSecret = 'private-manifest-value';
 
+test('interactive fields retain exact values and scope encrypted data to one service', async (t) => {
+  const f = fixture(t);
+  const create = (name) => f.request('/services', 'POST', { name, machineId: f.remote });
+  const { data: service } = await create('Notes');
+  const { data: other } = await create('Other');
+  const root = '/services/' + service.id;
+  const fields = root + '/input-fields';
+  const value = '  тестовое-значение\n' + '<b>😀</b>\n'.repeat(30_000) + '\n';
+  const { data: field, status } = await f.request(fields, 'POST', {
+    label: 'API Token', type: 'secret', value,
+  });
+  assert.equal(status, 201);
+  assert.equal(field.hasValue, true);
+  assert.deepEqual((await f.request(fields)).data.fields, [field]);
+  assert.equal(field.value, undefined);
+  const stored = f.store.db.prepare('SELECT * FROM service_input_fields WHERE id=?').get(field.id);
+  assert.notEqual(stored.secret, value);
+  assert(!JSON.stringify(stored).includes('тестовое-значение'));
+  assert(!JSON.stringify((await f.request()).data.services).includes('API Token'));
+  assert(!JSON.stringify((await f.request(root)).data).includes('тестовое-значение'));
+  const item = fields + '/' + field.id;
+  assert.deepEqual((await f.request(item + '/reveal', 'POST')).data, {
+    revision: field.revision, value,
+  });
+  assert.equal(
+    (await f.request('/services/' + other.id + '/input-fields/' + field.id + '/reveal', 'POST')).status,
+    404,
+  );
+  const { data: renamed } = await f.request(item, 'PATCH', {
+    label: 'Admin token', revision: field.revision,
+  });
+  assert.equal(renamed.label, 'Admin token');
+  assert.equal((await f.request(item + '/reveal', 'POST')).data.value, value);
+  assert.equal((await f.request(item, 'DELETE', { revision: field.revision })).status, 409);
+
+  const { data: cleared } = await f.request(item, 'PATCH', {
+    value: '', revision: renamed.revision,
+  });
+  assert.equal(cleared.hasValue, false);
+  assert.equal((await f.request(item, 'DELETE', { revision: cleared.revision })).status, 200);
+  assert.equal((await f.request(item + '/reveal', 'POST')).status, 404);
+  await f.request(fields, 'POST', { label: 'Runbook', type: 'text', value: '  line 1\nline 2  ' });
+  const removal = '/removals/service/' + service.id;
+  assert.equal((await f.request(removal, 'DELETE', { confirm: true })).status, 200);
+  assert.deepEqual(f.store.serviceInputFields.list(service.id), []);
+});
+
 function fakeCodex(messages) {
   const stdout = new PassThrough(),
     stderr = new PassThrough();
@@ -491,6 +538,9 @@ test('project removal unlinks services and machine removal includes registered, 
     source: { type: 'systemd', unit: 'worker.service' },
   });
   const path = '/services/' + worker.data.id;
+  const legacyFields = '/services/' + legacy + '/input-fields';
+  const legacyField = await f.request(legacyFields, 'POST', { label: 'Token', type: 'secret', value: 'legacy-test-token' });
+  assert.equal(legacyField.status, 201);
   const journal = await f.request(path + '/logs');
   assert.equal(journal.data.lines[0].source, 'worker.service');
   assert.match(journal.data.lines[0].text, /boot$/);
@@ -502,6 +552,7 @@ test('project removal unlinks services and machine removal includes registered, 
   );
   assert.equal((await f.request(path)).data.projectId, null);
   assert.equal((await f.request('/services/' + legacy)).data.projectId, null);
+  assert.deepEqual((await f.request(legacyFields)).data.fields, [legacyField.data]);
 
   const remove = '/removals/machine/' + f.remote;
   const toRemove = await f.request(remove);
@@ -519,6 +570,7 @@ test('project removal unlinks services and machine removal includes registered, 
   assert.equal(f.store.get('settings', legacy), null);
   assert.equal(f.store.get('settings', 'service:' + legacy), null);
   assert.equal(f.store.get('projects', legacy), null);
+  assert.deepEqual(f.store.serviceInputFields.list(legacy), []);
   assert.deepEqual((await f.request()).data.services, []);
   assert(!f.calls.some((args) => args.includes('stop') || args.includes('rm')));
 });

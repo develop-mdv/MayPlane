@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { withoutPanelSecrets } from '../runner/config.mjs';
+import { openStore } from '../runner/store.mjs';
 
 const directory = await mkdtemp(join(tmpdir(), 'mayplane-production-'));
 const freePort = async () => {
@@ -91,6 +92,15 @@ async function ready(path, check = () => Promise.resolve(true)) {
 }
 try {
   await setup();
+  const machineId = randomUUID();
+  const store = openStore(join(directory, 'data'), Buffer.from(key, 'hex'));
+  try {
+    store.save('servers', {
+      id: machineId, name: 'Smoke machine', transport: 'ssh', platform: 'linux',
+    }, {});
+  } finally {
+    store.close();
+  }
   // IPC exists only in this test wrapper, allowing clean Windows shutdown of the supervised children.
   app = capture(
     spawn(
@@ -147,6 +157,26 @@ try {
   const cookie = login.headers.get('set-cookie').split(';')[0],
     session = await login.json();
   assert.equal((await request('/api/hub', { cookie })).status, 200);
+  const serviceResponse = await request('/api/hub/services', {
+    cookie, csrf: session.csrf, body: { machineId, name: 'Smoke service' },
+  });
+  assert.equal(serviceResponse.status, 201);
+  const service = await serviceResponse.json();
+  const fieldsUrl = '/api/hub/services/' + service.id + '/input-fields';
+  const value = '  sample-secret\n'.repeat(12_000);
+  const fieldResponse = await request(fieldsUrl, {
+    cookie, csrf: session.csrf, body: { label: 'Token', type: 'secret', value },
+  });
+  assert.equal(fieldResponse.status, 201);
+  const field = await fieldResponse.json();
+  assert.equal(field.value, undefined);
+  const revealUrl = fieldsUrl + '/' + field.id + '/reveal';
+  assert.equal((await request(revealUrl, { body: {} })).status, 401);
+  assert.equal((await request(revealUrl, { cookie, body: {} })).status, 403);
+  const reveal = await request(revealUrl, { cookie, csrf: session.csrf, body: {} });
+  assert.equal(reveal.status, 200);
+  assert.equal(reveal.headers.get('cache-control'), 'no-store');
+  assert.equal((await reveal.json()).value, value);
   const push = await request('/api/hub/notifications/push', { cookie });
   assert.match((await push.json()).publicKey, /^[\w-]{87}$/);
   assert.equal(

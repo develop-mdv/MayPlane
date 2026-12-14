@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { proposedInputFields } from './service-input-fields.mjs';
 import {
   allServiceMetrics,
   serviceCardDetailKeys,
@@ -19,7 +20,9 @@ export const serviceWidgetsGuide = [
   'Придумывай структуру, содержание и визуал под конкретный сервис и пожелания пользователя. Для собственного оформления передай design: {"html":"<section>…</section>","css":"…"}. HTML задаёт любое содержание и компоновку, CSS — типографику, адаптивные сетки, цвета и анимацию. Можно использовать встроенный SVG, диаграммы, details, meter, progress, HTML-ссылки и изображения data:. Пиши HTML-фрагмент для самостоятельного адаптивного блока. Карточка отображается в изолированном фрейме; скрипты, формы и автоматические запросы во внешнюю сеть недоступны. Цвета и размеры указывай в оформлении, проверь читаемость на узком экране. Не копируй секреты ни в HTML, ни в поля.',
   'Живые привязки в HTML: data-mayplane-service="name" (также description, environment, directory, url, repo, notes и status); data-mayplane-field="название поля" (для поля в разделе добавь data-mayplane-section="название раздела"); data-mayplane-metric="queue.waiting". Ключ системной метрики — runtime:cpuCores, ключ метрики с собственным url — полный нормализованный url#путь. Привязка метрики добавляет текст с единицей, а для meter и progress задаёт value. Сырое число доступно в data-value и CSS-переменной --value, а состояние порога — в data-tone (good, warning, danger, unknown). Значения берутся из штатного мониторинга; не подставляй вымышленные показания.',
   'Для стандартного вида или данных собственного оформления используй fields, metrics и именованные sections. Раздел имеет title, необязательное description, layout "rows" или "grid", собственные fields и metrics. Порядок разделов и полей задаёт порядок на экране.',
-  'У поля есть label и value. Для кликабельной ссылки обязательно укажи type "link" и отдельное поле url с HTTP(S)-адресом. value — короткий текст ссылки. Например {"type":"link","label":"Админка","value":"Открыть панель","url":"https://example.com/admin"}. type "badge" добавляет цветную метку с tone "neutral", "good", "warning" или "danger". type "code" оформляет копируемое значение, type "note" — многострочную заметку, type "text" — обычный текст. Используй только известные значения и адреса. Не добавляй секреты из конфигурации.',
+  'У статического поля есть label и value. Для кликабельной ссылки обязательно укажи type "link" и отдельное поле url с HTTP(S)-адресом. value — короткий текст ссылки. Например {"type":"link","label":"Админка","value":"Открыть панель","url":"https://example.com/admin"}. type "badge" добавляет цветную метку с tone "neutral", "good", "warning" или "danger". type "code" оформляет копируемое значение, type "note" — многострочную заметку, type "text" — обычный текст. Используй только известные значения и адреса.',
+  'Для редактируемых значений добавь массив inputFields рядом с customization в новой карточке или на верхнем уровне предложения mayplane-service-config. Формат: [{"label":"Имя пользователя","type":"text"},{"label":"API-токен","type":"secret"}]. Передавай только названия и типы, без ключа value. При сохранении предложения панель добавит пустые поля. Скажи пользователю, что значения вводятся через раздел «Интерактивные поля» в карточке, а значения секретных полей скрыты до нажатия «Показать». Не запрашивай секреты в чате и не повторяй их, даже если пользователь уже привёл их в сообщении.',
+  'Если пользователь просит использовать сохранённые значения и не передал их с запросом, предложи открыть инструменты чата → «Передать поля сервиса» и выбрать нужные поля. Подключение карточки само по себе передаёт только её обычное описание и названия интерактивных полей.',
   `У числовой метрики есть label, path и необязательные unit, warningAt, criticalAt, alertWhen ("above" или "below"). Для системного измерения укажи source "runtime" и один из ключей ${serviceRuntimeMetricPaths.join(', ')}. Для JSON укажи путь через точки, например queue.waiting. Весь дашборд может использовать общий metricsUrl, а отдельная метрика — свой url. Такие адреса должны быть HTTP на 127.0.0.1 или [::1] именно на машине сервиса. Если источник пока неизвестен, уточни его. Для коннекторов доступны поля и разделы без живых метрик.`,
 ];
 const editableKeys = ['fields', 'metrics', 'metricsUrl', 'sections', 'design'];
@@ -60,13 +63,14 @@ export function customizationRevision(service, withCard = false) {
     .digest('hex');
 }
 
-export function customizeServiceInput(message, service, machine, session) {
+export function customizeServiceInput(message, service, machine, session, inputFields) {
   const context = {
     ...cardDetails(service),
     directory: service.directory,
     healthUrl: service.healthUrl,
     sources: serviceSources(service),
     customization: service.customization || {},
+    inputFields,
     machine: machine.name,
     onServiceMachine: machine.id === session.machineId,
     supportsJsonMetrics: machine.transport !== 'connector',
@@ -76,7 +80,7 @@ export function customizeServiceInput(message, service, machine, session) {
       serviceRequestGuide,
       'Данные ниже относятся к выбранной карточке. Панель применяет подтверждённый черновик независимо от машины чата. Если нужно изменить сам сервис, работай на его машине через доступные инструменты или уточни цель. Если машины различаются, localhost чата не относится к целевому сервису.',
       ...serviceWidgetsGuide,
-      'Только при изменении карточки добавь после объяснения один блок ```mayplane-service-config с JSON-объектом. Передай изменяемые ключи fields, metrics, metricsUrl, sections, design или card. В card можно изменить name, description, environment, notes, url и repo. Переданный массив заменяет группу целиком, пустой массив её очищает. Переданный design заменяет весь HTML и CSS, поэтому включи сохраняемые части. design: null возвращает стандартный вид. Пропущенные ключи сохраняются. Панель покажет пользователю предпросмотр и кнопку применения.',
+      'Только при изменении карточки добавь после объяснения один блок ```mayplane-service-config с JSON-объектом. Передай изменяемые ключи fields, metrics, metricsUrl, sections, design, card или inputFields. В card можно изменить name, description, environment, notes, url и repo. Массив inputFields добавляет новые поля, остальные массивы заменяют соответствующие группы целиком. Переданный design заменяет весь HTML и CSS, поэтому включи сохраняемые части. design: null возвращает стандартный вид. Пропущенные ключи сохраняются. Панель покажет пользователю предпросмотр и кнопку применения.',
       'Карточка сервиса\n' + JSON.stringify(context),
     ].join('\n\n'),
     message,
@@ -124,7 +128,10 @@ export function addCustomizationDraft(session, turn) {
         throw new Error('Укажите основные поля карточки в объекте card.');
       const details = cardDetails(card ?? {});
       const detailKeys = Object.keys(details);
-      if (!keys.length && !detailKeys.length)
+      const inputFields = Object.hasOwn(payload, 'inputFields')
+        ? proposedInputFields(payload.inputFields)
+        : [];
+      if (!keys.length && !detailKeys.length && !inputFields.length)
         throw new Error(
           'Укажите, что изменить в содержании или оформлении карточки.',
         );
@@ -138,6 +145,7 @@ export function addCustomizationDraft(session, turn) {
         { previous: service, preserveMetricBinding: keepMetricBinding },
       );
       draft.configuration = normalized.customization;
+      if (inputFields.length) draft.inputFields = inputFields;
       if (detailKeys.length) {
         draft.card = Object.fromEntries(
           detailKeys.map((key) => [key, normalized[key]]),

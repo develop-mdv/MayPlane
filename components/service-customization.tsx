@@ -1,5 +1,7 @@
 'use client';
 
+import { ServiceInputFieldPreview } from './service-input-fields';
+
 import { useLanguage } from '@/components/language';
 
 import { useState } from 'react';
@@ -311,6 +313,7 @@ export function ServiceCustomizationCard({
             <p className="hub-note">{t('The standard design will be restored.')}</p>
           )}
           {!draft.card &&
+            !draft.inputFields?.length &&
             !draft.removedDesign &&
             !configuration.design &&
             !configuration.fields.length &&
@@ -323,6 +326,7 @@ export function ServiceCustomizationCard({
             subject={subject}
             preview
           />
+          {!!draft.inputFields?.length && <ServiceInputFieldPreview fields={draft.inputFields} />}
           {!!removed.length && (
             <p className="hub-note">{t('Will be removed') + ' '}{removed.join(', ')}</p>
           )}

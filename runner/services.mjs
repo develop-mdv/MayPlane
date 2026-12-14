@@ -15,6 +15,7 @@ import {
   readMetricValue,
 } from './service-customization.mjs';
 import { serviceMetricKey } from '../lib/service-customization.mjs';
+import { createServiceInputFields, proposedInputFields } from './service-input-fields.mjs';
 import { sameWorkspaceDirectory } from '../lib/service-workspace.mjs';
 import {
   createServiceDrafts,
@@ -158,6 +159,7 @@ export function createServices({
   const pending = new Map();
   const attempts = new Map();
   const controller = new AbortController();
+  const inputFields = createServiceInputFields(store, get, saveServiceChanges);
   const drafts = createServiceDrafts({
     withMachine,
     complete:
@@ -445,15 +447,16 @@ export function createServices({
   function saveServiceChanges(write) {
     store.db.exec('BEGIN IMMEDIATE');
     try {
-      write();
+      const result = write();
       store.db.exec('COMMIT');
+      return result;
     } catch (error) {
       store.db.exec('ROLLBACK');
       throw error;
     }
   }
 
-  function saveCustomization(previous, { configuration, card, revision }, finish) {
+  function saveCustomization(previous, { configuration, card, revision, inputFields: definitions }, finish) {
     assert(
       customizationRevision(previous, !!card) === revision,
       'Карточка изменилась. Попросите агента подготовить новое предложение.',
@@ -466,6 +469,7 @@ export function createServices({
     });
     saveServiceChanges(() => {
       saveRecord(updated);
+      inputFields.addProposed(updated.id, definitions);
       finish();
     });
     refreshAfterChange(previous, updated);
@@ -496,6 +500,7 @@ export function createServices({
     const { id: _id, recordType: _type, createdAt: _at, ...fields } = service;
     return {
       ...fields,
+      ...(body.inputFields === undefined ? {} : { inputFields: proposedInputFields(body.inputFields) }),
       projectId:
         explicit?.id ||
         sameDirectory?.id ||
@@ -509,6 +514,7 @@ export function createServices({
       (service) => service.machineId === machineId,
     );
     const created = [];
+    const fieldAdditions = [];
     const receipts = cards.map((card) => {
       if (card.result) return { id: card.id, ...card.result };
       const service = input(card.fields, selected);
@@ -530,7 +536,10 @@ export function createServices({
           '». Уточните состав карточки перед сохранением.',
         409,
       );
-      if (match) return { id: card.id, serviceId: match.id, existing: true };
+      if (match) {
+        fieldAdditions.push([match.id, card.fields.inputFields]);
+        return { id: card.id, serviceId: match.id, existing: true };
+      }
       assert(
         !created.some(
           (item) => sharesSource(item, service) || sameManual(item),
@@ -539,10 +548,13 @@ export function createServices({
         409,
       );
       created.push(service);
+      fieldAdditions.push([service.id, card.fields.inputFields]);
       return { id: card.id, serviceId: service.id, existing: false };
     });
     saveServiceChanges(() => {
       for (const service of created) saveRecord(service);
+      for (const [serviceId, definitions] of fieldAdditions)
+        inputFields.addProposed(serviceId, definitions);
       finish(receipts);
     });
     if (created.some(watches))
@@ -587,6 +599,7 @@ export function createServices({
         body && typeof body === 'object' && !Array.isArray(body),
         'Укажите поля сервиса',
       );
+    if (inputFields.handle(path, method, body, send)) return true;
     if (method === 'POST') {
       if (path === root) {
         send(saveService(body), 201);
@@ -655,6 +668,8 @@ export function createServices({
   return {
     handle,
     get,
+    inputFieldDefinitions: (id) => inputFields.list(id).map(({ label, type }) => ({ label, type })),
+    readInputFieldSelection: inputFields.readSelection,
     saveCustomization,
     chatDraft,
     saveChatDrafts,

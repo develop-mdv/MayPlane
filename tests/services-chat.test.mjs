@@ -10,6 +10,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { createHub } from '../runner/hub.mjs';
 import { openStore } from '../runner/store.mjs';
 import { serviceHasChat } from '../lib/service-workspace.mjs';
+import { serviceFieldContext, unwrapServiceFieldContext } from '../lib/service-field-context.mjs';
 import {
   serviceFieldLink,
   serviceMetricKey,
@@ -279,6 +280,113 @@ async function turn(f, path, message, reply, options = {}) {
     (detail) => detail.status === 'idle',
   );
 }
+
+test('agents can propose empty text and secret fields when creating or customizing a card', async (t) => {
+  const f = fixture(t, 'codex');
+  const session = await chat(f);
+  const inputFields = [
+    { label: 'Password', type: 'secret' },
+    { label: 'Username', type: 'text' },
+  ];
+  const creation = await turn(f, session, '/services Create a card for Admin', format([
+    { name: 'Admin', inputFields },
+  ]));
+  const batch = creation.serviceBatches.at(-1);
+  assert.deepEqual(batch.cards[0].fields.inputFields, inputFields);
+  const saved = await f.request(session + '/service-drafts/' + batch.id + '/save', 'POST', {
+    ids: [batch.cards[0].id],
+  });
+  assert.equal(saved.status, 200);
+  const serviceId = saved.data.results[0].serviceId;
+  const fields = '/services/' + serviceId + '/input-fields';
+  const before = (await f.request(fields)).data.fields;
+  assert.deepEqual(before.map(({ label, type, hasValue }) => ({ label, type, hasValue })), [
+    { ...inputFields[0], hasValue: false },
+    { ...inputFields[1], hasValue: false },
+  ]);
+  const secret = 'fixture-value-saved-only-in-card';
+  await f.request(fields + '/' + before[0].id, 'PATCH', {
+    revision: before[0].revision,
+    value: secret,
+  });
+
+  const added = { label: 'API Token', type: 'secret' };
+  const options = { customizeServiceId: serviceId };
+  const detail = await turn(f, session, 'Add a token field', formatCustomization({
+    inputFields: [...inputFields, added],
+  }), options);
+  const draft = detail.serviceCustomizations.at(-1);
+  assert.deepEqual(draft.inputFields, [...inputFields, added]);
+  assert.equal((await f.request(fields)).data.fields.length, 2);
+  const apply = session + '/service-customizations/' + draft.id + '/apply';
+  assert.equal((await f.request(apply, 'POST')).status, 200);
+  assert.equal((await f.request(apply, 'POST')).status, 200);
+  const after = (await f.request(fields)).data.fields;
+  assert.deepEqual(after.map(({ label }) => label), ['Password', 'Username', 'API Token']);
+  assert.equal(after[0].id, before[0].id);
+  assert.equal((await f.request(fields + '/' + after[0].id + '/reveal', 'POST')).data.value, secret);
+  assert(!JSON.stringify(detail).includes(secret));
+  assert(!JSON.stringify(f.messages).includes(secret));
+
+  const invalid = await turn(f, session, 'Prepare a second token field', formatCustomization({
+    inputFields: [{ label: 'Other token', type: 'secret', value: 'fake-agent-supplied-secret' }],
+  }), options);
+  assert.ok(invalid.serviceCustomizations.at(-1).warning);
+  assert(!JSON.stringify(invalid).includes('fake-agent-supplied-secret'));
+});
+
+for (const provider of ['codex', 'opencode']) {
+  test(provider + ' receives only explicitly selected service values for the requested turn', async (t) => {
+    const f = fixture(t, provider);
+    const { data: service } = await f.request('/services', 'POST', { name: 'Admin', machineId: f.machineId });
+    const { data: other } = await f.request('/services', 'POST', { name: 'Other', machineId: f.machineId });
+    const fields = '/services/' + service.id + '/input-fields';
+    const value = '  sample-secret\n\nwith "quotes" and 😀  ';
+    const unused = 'other-saved-secret';
+    const { data: secret } = await f.request(fields, 'POST', { label: 'API Token', type: 'secret', value });
+    await f.request(fields, 'POST', { label: 'Password', type: 'secret', value: unused });
+    const session = await chat(f);
+    const selection = { serviceId: service.id, fields: [{ id: secret.id, revision: secret.revision }] };
+    const prompt = () => {
+      const last = f.messages.findLast(({ method }) => method === (provider === 'codex' ? 'turn/start' : 'session/prompt'));
+      return (last?.params.input ?? last?.params.prompt)?.[0].text;
+    };
+    const wrongService = await f.request(session + '/message', 'POST', {
+      message: 'Use the token', serviceFields: { ...selection, serviceId: other.id },
+    });
+    assert.equal(wrongService.status, 404);
+    const stale = await f.request(session + '/message', 'POST', {
+      message: 'Use the token', serviceFields: { ...selection, fields: [{ id: secret.id, revision: randomUUID() }] },
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(prompt(), undefined);
+    const subject = 'Use the selected value';
+    const detail = await turn(f, session, subject, 'Done', { serviceFields: selection });
+    const user = detail.messages.find(({ role }) => role === 'user');
+    assert.equal(user.content, subject);
+    assert.deepEqual(user.serviceFieldLabels, ['API Token']);
+    assert(!JSON.stringify(detail).includes('sample-secret'));
+    assert.deepEqual(unwrapServiceFieldContext(prompt()), { id: user.id, text: subject });
+    assert(prompt().includes(JSON.stringify(value)));
+    assert(!prompt().includes(unused));
+    const notice = await f.request(session + '/notice-preview');
+    assert.equal(notice.data.reply.preview, null);
+    await turn(f, session, 'One more request', 'Done');
+    assert.equal(prompt(), 'One more request');
+  });
+}
+
+test('importing a native prompt strips service field values even if the prompt is truncated', () => {
+  const id = randomUUID();
+  const input = 'Use the token\n\nThen describe the outcome 😀';
+  const wrapped = serviceFieldContext(input, id, {
+    serviceName: 'Admin',
+    fields: [{ label: 'API Token', type: 'secret', value: 'sample-token' }],
+  });
+  assert.deepEqual(unwrapServiceFieldContext(wrapped), { id, text: input });
+  assert.deepEqual(unwrapServiceFieldContext(wrapped.slice(0, -6)), { id, text: input });
+  assert.deepEqual(unwrapServiceFieldContext(wrapped.slice(0, wrapped.indexOf(input) + 10)), { id, text: '' });
+});
 
 test('service chats resolve the real folder with or without a registered project', async (t) => {
   const f = fixture(t);
