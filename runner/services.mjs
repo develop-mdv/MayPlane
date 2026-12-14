@@ -669,6 +669,7 @@ export function createServices({
     handle,
     get,
     inputFieldDefinitions: (id) => inputFields.list(id).map(({ label, type }) => ({ label, type })),
+    readInputFieldSelection: inputFields.readSelection,
     saveCustomization,
     chatDraft,
     saveChatDrafts,

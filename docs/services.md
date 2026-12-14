@@ -16,7 +16,9 @@ Review the preview and apply the draft. A card can combine typed fields, named s
 
 Open **Interactive fields → Add field** in the service overview. Choose **Text field** for notes, JSON, or configuration, and **Secret field** for passwords and tokens. You can rename, replace, clear, or delete a field. Secret fields display asterisks until you choose **Show**. They hide again after 30 seconds or when you switch away from the tab.
 
-MayPlane encrypts saved values with the panel key. The agent can propose empty fields, and you enter their values directly in the card. Saved values stay out of chat context and custom HTML. Each request to save a field can contain up to 1 MB, including JSON. A card can contain any number of fields within the available storage.
+MayPlane encrypts saved values with the panel key. The agent can propose empty fields, and you enter their values directly in the card. Each request to save a field can contain up to 1 MB, including JSON. A card can contain any number of fields within the available storage.
+
+To let the agent use saved values, open the chat tools menu and choose **Share service fields**. Select the service and the fields, choose **Attach to next message**, and send your request. The panel attaches those values only to that prompt and shows their field names in the message. The agent's native history and the model provider can retain the values after the turn. Custom HTML has no access to them.
 
 ## Try the Checkout API example
 

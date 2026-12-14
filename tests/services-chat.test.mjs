@@ -10,6 +10,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { createHub } from '../runner/hub.mjs';
 import { openStore } from '../runner/store.mjs';
 import { serviceHasChat } from '../lib/service-workspace.mjs';
+import { serviceFieldContext, unwrapServiceFieldContext } from '../lib/service-field-context.mjs';
 import {
   serviceFieldLink,
   serviceMetricKey,
@@ -332,6 +333,59 @@ test('agents can propose empty text and secret fields when creating or customizi
   }), options);
   assert.ok(invalid.serviceCustomizations.at(-1).warning);
   assert(!JSON.stringify(invalid).includes('fake-agent-supplied-secret'));
+});
+
+for (const provider of ['codex', 'opencode']) {
+  test(provider + ' receives only explicitly selected service values for the requested turn', async (t) => {
+    const f = fixture(t, provider);
+    const { data: service } = await f.request('/services', 'POST', { name: 'Admin', machineId: f.machineId });
+    const { data: other } = await f.request('/services', 'POST', { name: 'Other', machineId: f.machineId });
+    const fields = '/services/' + service.id + '/input-fields';
+    const value = '  sample-secret\n\nwith "quotes" and 😀  ';
+    const unused = 'other-saved-secret';
+    const { data: secret } = await f.request(fields, 'POST', { label: 'API Token', type: 'secret', value });
+    await f.request(fields, 'POST', { label: 'Password', type: 'secret', value: unused });
+    const session = await chat(f);
+    const selection = { serviceId: service.id, fields: [{ id: secret.id, revision: secret.revision }] };
+    const prompt = () => {
+      const last = f.messages.findLast(({ method }) => method === (provider === 'codex' ? 'turn/start' : 'session/prompt'));
+      return (last?.params.input ?? last?.params.prompt)?.[0].text;
+    };
+    const wrongService = await f.request(session + '/message', 'POST', {
+      message: 'Use the token', serviceFields: { ...selection, serviceId: other.id },
+    });
+    assert.equal(wrongService.status, 404);
+    const stale = await f.request(session + '/message', 'POST', {
+      message: 'Use the token', serviceFields: { ...selection, fields: [{ id: secret.id, revision: randomUUID() }] },
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(prompt(), undefined);
+    const subject = 'Use the selected value';
+    const detail = await turn(f, session, subject, 'Done', { serviceFields: selection });
+    const user = detail.messages.find(({ role }) => role === 'user');
+    assert.equal(user.content, subject);
+    assert.deepEqual(user.serviceFieldLabels, ['API Token']);
+    assert(!JSON.stringify(detail).includes('sample-secret'));
+    assert.deepEqual(unwrapServiceFieldContext(prompt()), { id: user.id, text: subject });
+    assert(prompt().includes(JSON.stringify(value)));
+    assert(!prompt().includes(unused));
+    const notice = await f.request(session + '/notice-preview');
+    assert.equal(notice.data.reply.preview, null);
+    await turn(f, session, 'One more request', 'Done');
+    assert.equal(prompt(), 'One more request');
+  });
+}
+
+test('importing a native prompt strips service field values even if the prompt is truncated', () => {
+  const id = randomUUID();
+  const input = 'Use the token\n\nThen describe the outcome 😀';
+  const wrapped = serviceFieldContext(input, id, {
+    serviceName: 'Admin',
+    fields: [{ label: 'API Token', type: 'secret', value: 'sample-token' }],
+  });
+  assert.deepEqual(unwrapServiceFieldContext(wrapped), { id, text: input });
+  assert.deepEqual(unwrapServiceFieldContext(wrapped.slice(0, -6)), { id, text: input });
+  assert.deepEqual(unwrapServiceFieldContext(wrapped.slice(0, wrapped.indexOf(input) + 10)), { id, text: '' });
 });
 
 test('service chats resolve the real folder with or without a registered project', async (t) => {

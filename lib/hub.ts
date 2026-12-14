@@ -94,6 +94,7 @@ export type ChatAttachment = {
 };
 export type AgentMessage = {
   attachments?: ChatAttachment[];
+  serviceFieldLabels?: string[];
   id: string;
   role: 'user' | 'assistant' | 'tool' | 'system';
   content: string;
@@ -350,6 +351,7 @@ export type HubSnapshot = {
     serviceChat?: boolean;
     chatExecution?: boolean;
     serviceWorkspace?: boolean;
+    serviceFieldSharing?: boolean;
     chatMentions?: boolean;
     chatAttachments?: boolean;
     hostSsh?: boolean;

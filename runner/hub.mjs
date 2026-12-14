@@ -72,6 +72,7 @@ import {
   resolveAgentCommand,
 } from './agent-extensions.mjs';
 import { createServices } from './services.mjs';
+import { serviceFieldContext, unwrapServiceFieldContext } from '../lib/service-field-context.mjs';
 import { addCustomizationDraft, customizeServiceInput } from './service-customization.mjs';
 import { serviceCustomizationBlock, unwrapServiceCustomizationInput } from '../lib/service-customization.mjs';
 import {
@@ -552,8 +553,9 @@ export function createHub(
     );
     if (!answer) return;
     const prompt = messages.find((message) => message.id === turn.id);
-    session.secret.replyPreview = notificationPreview(answer.content) ||
-      notificationPreview(prompt?.content);
+    session.secret.replyPreview = prompt?.serviceFieldLabels?.length
+      ? null
+      : notificationPreview(answer.content) || notificationPreview(prompt?.content);
     session.replyVersion = (session.replyVersion || 0) + 1;
   }
   function closeHarnessTurn(runtime, session, complete = false) {
@@ -1302,6 +1304,7 @@ export function createHub(
         chatExecution: true,
         agentExtensions: true,
         serviceWorkspace: true,
+        serviceFieldSharing: true,
         chatMentions: true,
         chatAttachments: true,
         hostSsh: true,
@@ -1364,13 +1367,18 @@ export function createHub(
         s.cwd = data.cwd;
         if (importing && !allowActive && s.provider === 'codex' && mode)
           s.mode = mode;
-        const savedPrompts = new Map(s.secret.messages.filter((message) => message.attachments?.length).map((message) => [message.id, message]));
+        const savedPrompts = new Map(s.secret.messages
+          .filter((message) => message.attachments?.length || message.serviceFieldLabels?.length)
+          .map((message) => [message.id, message]));
         let draftingTurn = false, harnessTurn = false, customizingTurn = false;
         s.secret.messages = data.messages.map((message) => {
           if (message.role === 'user') {
             const attachmentPrompt = unwrapChatAttachments(message.content);
             if (attachmentPrompt) message = { ...message, content: attachmentPrompt.text };
-            const savedPrompt = attachmentPrompt && savedPrompts.get(attachmentPrompt.id);
+            const fieldInput = unwrapServiceFieldContext(message.content);
+            if (fieldInput) message = { ...message, content: fieldInput.text };
+            const promptId = attachmentPrompt?.id ?? fieldInput?.id;
+            const savedPrompt = promptId && savedPrompts.get(promptId);
             const task = unwrapHarnessInput(message.content);
             harnessTurn = task !== null;
             const targets = unwrapChatTargetsInput(task ?? message.content);
@@ -2464,6 +2472,9 @@ export function createHub(
         if (compact)
           assert(message === '/compact' && !files.length && !customization,
             'Команда /compact запускается без аргументов и вложений.');
+        if (body.serviceFields !== undefined)
+          assert(message && (!message.startsWith('/') || command),
+            'Чтобы передать поля, отправьте текстовый запрос вместо команды агента.');
         let agentCommand;
         const { targets, mentions: rawMentions, defaultTargets, selection, instructions } = chatTargets.prepare(
           body.message,
@@ -2495,7 +2506,7 @@ export function createHub(
         const userMessageId = randomUUID();
         const transfer = files.length ? new AbortController() : null;
         if (transfer) pendingFiles.set(s.id, transfer);
-        let connectingRuntime, staged;
+        let connectingRuntime, staged, sharedFields;
         try {
           connectingRuntime = await runtimeFor(
               sessionMachine,
@@ -2533,10 +2544,13 @@ export function createHub(
             assert(canUpdateSession(s.id) && !ready.rpc.dead && load(s.id, 'session').status === 'connecting',
               'Связь с агентом прервана. Черновик можно отправить снова.', 409);
           }
+          if (body.serviceFields !== undefined)
+            sharedFields = services.readInputFieldSelection(body.serviceFields);
           const metadata = {
             ...(command ? { command } : {}),
             ...(mentions.length ? { mentions: visibleChatMentions(mentions) } : {}),
             ...(staged ? { attachments: files.map(chatFileMetadata) } : {}),
+            ...(sharedFields ? { serviceFieldLabels: sharedFields.fields.map(({ label }) => label) } : {}),
           };
           if (staged) {
             store.db.exec('BEGIN IMMEDIATE');
@@ -2630,7 +2644,8 @@ export function createHub(
               ? beginHarnessTurn(s, r.cwd, input)
               : null;
             const text = r.harnessTurn?.input ?? input;
-            const prompt = chatPromptWithFiles(text, userMessageId, files, staged?.paths, s.provider, r.supportsImages, !!acpCommand);
+            const agentInput = sharedFields ? serviceFieldContext(text, userMessageId, sharedFields) : text;
+            const prompt = chatPromptWithFiles(agentInput, userMessageId, files, staged?.paths, s.provider, r.supportsImages, !!acpCommand);
             if (agentCommand?.skill) prompt.push(agentCommand.skill);
             if (targets.size)
               r.sshTurn = { targets, controller: new AbortController(), approvals: new Map(), calls: 0 };
@@ -2726,7 +2741,10 @@ export function createHub(
               addMessage(
                 s.id,
                 'system',
-                authorizationError(error.message) ? signInHelp : error.message,
+                authorizationError(error.message) ? signInHelp : sharedFields ? redact(
+                  error.message,
+                  sharedFields.fields.map(({ value }) => value),
+                ) : error.message,
               );
             }
           }

@@ -50,6 +50,39 @@ export function createServiceInputFields(store, getService, transaction) {
     }
   }
 
+  function readSelection(selection) {
+    const { serviceId, fields: selected } = selection ?? {};
+    assert(
+      typeof serviceId === 'string' &&
+        Array.isArray(selected) &&
+        selected.length &&
+        selected.every(
+          (field) =>
+            typeof field?.id === 'string' && typeof field.revision === 'string',
+        ) &&
+        new Set(selected.map(({ id }) => id)).size === selected.length,
+      'Выберите поля карточки для передачи агенту',
+    );
+    const service = getService(serviceId);
+    return {
+      serviceName: service.name,
+      fields: selected.map(({ id, revision }) => {
+        const field = fields.get(serviceId, id);
+        assert(field, 'Интерактивное поле не найдено', 404);
+        const saved =
+          field.hasValue &&
+          field.revision === revision &&
+          fields.value(serviceId, id);
+        assert(
+          saved?.revision === revision,
+          'Выбранное поле изменилось. Выберите поля для передачи ещё раз.',
+          409,
+        );
+        return { label: field.label, type: field.type, value: saved.value };
+      }),
+    };
+  }
+
   function handle(path, method, body, send) {
     const match = serviceInputFieldPath.exec(path);
     if (!match) return false;
@@ -121,5 +154,5 @@ export function createServiceInputFields(store, getService, transaction) {
     return true;
   }
 
-  return { handle, list: fields.list, addProposed };
+  return { handle, list: fields.list, addProposed, readSelection };
 }
