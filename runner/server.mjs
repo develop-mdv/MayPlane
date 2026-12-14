@@ -42,6 +42,7 @@ import { proxyFrontend, browserSecurityHeaders } from './web-proxy.mjs';
 import { runtimeConfig } from './config.mjs';
 import { chatAttachmentDownload, chatAttachmentMessage, chatMessageBodySize } from '../lib/chat-attachments.mjs';
 import { attachmentResponse, readChatForm } from './chat-attachments.mjs';
+import { serviceInputFieldPath } from './service-input-fields.mjs';
 import { serveConnectorInstaller } from './connector-download.mjs';
 import { createConnectorLan } from './connector-lan.mjs';
 import { sameSshConnectionSlot } from '../lib/machine-connection.mjs';
@@ -174,7 +175,8 @@ export function createApp({
         res.writeHead(200, attachmentResponse(file, forceDownload));
         return res.end(file.bytes);
       }
-      const bodyLimit = chatForm ? chatMessageBodySize : authRoute ? 8192 : 131072;
+      const fieldWrite = ['POST', 'PATCH'].includes(req.method) && serviceInputFieldPath.test(path);
+      const bodyLimit = chatForm ? chatMessageBodySize : authRoute ? 8192 : fieldWrite ? 1_000_000 : 131072;
       assert(!(Number(req.headers['content-length']) > bodyLimit), 'Слишком большой запрос', 413);
       const chunks = [];
       let size = 0;

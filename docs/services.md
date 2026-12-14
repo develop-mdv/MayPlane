@@ -12,6 +12,12 @@ From the service card, open **New chat** or a linked chat and ask the agent to c
 
 Review the preview and apply the draft. A card can combine typed fields, named sections, thresholds, and live metrics with a responsive HTML/CSS layout. Each service can have its own layout. The custom layout runs in an isolated frame with scripting and automatic network requests disabled. Built-in status and log views remain available.
 
+## Store editable values
+
+Open **Interactive fields → Add field** in the service overview. Choose **Text field** for notes, JSON, or configuration, and **Secret field** for passwords and tokens. You can rename, replace, clear, or delete a field. Secret fields display asterisks until you choose **Show**. They hide again after 30 seconds or when you switch away from the tab.
+
+MayPlane encrypts saved values with the panel key. The agent can propose empty fields, and you enter their values directly in the card. Saved values stay out of chat context and custom HTML. Each request to save a field can contain up to 1 MB, including JSON. A card can contain any number of fields within the available storage.
+
 ## Try the Checkout API example
 
 - [Customization draft](../examples/service-card/checkout.json) includes a responsive layout, a queue meter, a threshold, a runbook link, and runtime CPU.

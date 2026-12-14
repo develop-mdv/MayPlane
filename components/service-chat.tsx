@@ -23,6 +23,7 @@ import { serviceChatCommand } from '@/lib/service-chat.mjs';
 import { ErrorText } from './hub-ui';
 import { AgentIcon } from './agent-icon';
 import { ServiceDashboard } from './service-customization';
+import { ServiceInputFieldPreview } from './service-input-fields';
 import { serviceSourceLabel, serviceSourceNames } from './service-form';
 
 export function ServiceCommandTag({ onRemove }: { onRemove?: () => void }) {
@@ -283,6 +284,7 @@ export function ServiceChatBatch({
                 preview
               />
             )}
+            {!!fields.inputFields?.length && <ServiceInputFieldPreview fields={fields.inputFields} />}
           </div>
         );
       })}

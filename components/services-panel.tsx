@@ -40,6 +40,7 @@ import { useNow } from '@/lib/use-now';
 import { CopyButton, ErrorText, Field } from './hub-ui';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { ServiceDashboard } from './service-customization';
+import { ServiceInputFields } from './service-input-fields';
 import {
   ServiceForm,
   serviceSourceLabel,
@@ -767,6 +768,7 @@ function ServiceDetails({
             <ErrorText error={error} />
           </section>
           {!service.customization?.design && extraDetails}
+          <ServiceInputFields key={service.id} serviceId={service.id} api={api} />
         </div>
       )}
     </>

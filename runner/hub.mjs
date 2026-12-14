@@ -2614,7 +2614,8 @@ export function createHub(
             const task = acpCommand
               ? agentCommand.text
               : customization
-              ? customizeServiceInput(agentCommand?.text ?? message, customization.service, customization.selected, s)
+              ? customizeServiceInput(agentCommand?.text ?? message, customization.service, customization.selected, s,
+                  services.inputFieldDefinitions(customization.service.id))
               : drafting ? serviceConversationInput(
                   message, s, sessionMachine,
                   s.projectId ? load(s.projectId, 'workspace') : null,

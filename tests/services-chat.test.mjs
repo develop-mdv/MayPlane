@@ -280,6 +280,60 @@ async function turn(f, path, message, reply, options = {}) {
   );
 }
 
+test('agents can propose empty text and secret fields when creating or customizing a card', async (t) => {
+  const f = fixture(t, 'codex');
+  const session = await chat(f);
+  const inputFields = [
+    { label: 'Password', type: 'secret' },
+    { label: 'Username', type: 'text' },
+  ];
+  const creation = await turn(f, session, '/services Create a card for Admin', format([
+    { name: 'Admin', inputFields },
+  ]));
+  const batch = creation.serviceBatches.at(-1);
+  assert.deepEqual(batch.cards[0].fields.inputFields, inputFields);
+  const saved = await f.request(session + '/service-drafts/' + batch.id + '/save', 'POST', {
+    ids: [batch.cards[0].id],
+  });
+  assert.equal(saved.status, 200);
+  const serviceId = saved.data.results[0].serviceId;
+  const fields = '/services/' + serviceId + '/input-fields';
+  const before = (await f.request(fields)).data.fields;
+  assert.deepEqual(before.map(({ label, type, hasValue }) => ({ label, type, hasValue })), [
+    { ...inputFields[0], hasValue: false },
+    { ...inputFields[1], hasValue: false },
+  ]);
+  const secret = 'fixture-value-saved-only-in-card';
+  await f.request(fields + '/' + before[0].id, 'PATCH', {
+    revision: before[0].revision,
+    value: secret,
+  });
+
+  const added = { label: 'API Token', type: 'secret' };
+  const options = { customizeServiceId: serviceId };
+  const detail = await turn(f, session, 'Add a token field', formatCustomization({
+    inputFields: [...inputFields, added],
+  }), options);
+  const draft = detail.serviceCustomizations.at(-1);
+  assert.deepEqual(draft.inputFields, [...inputFields, added]);
+  assert.equal((await f.request(fields)).data.fields.length, 2);
+  const apply = session + '/service-customizations/' + draft.id + '/apply';
+  assert.equal((await f.request(apply, 'POST')).status, 200);
+  assert.equal((await f.request(apply, 'POST')).status, 200);
+  const after = (await f.request(fields)).data.fields;
+  assert.deepEqual(after.map(({ label }) => label), ['Password', 'Username', 'API Token']);
+  assert.equal(after[0].id, before[0].id);
+  assert.equal((await f.request(fields + '/' + after[0].id + '/reveal', 'POST')).data.value, secret);
+  assert(!JSON.stringify(detail).includes(secret));
+  assert(!JSON.stringify(f.messages).includes(secret));
+
+  const invalid = await turn(f, session, 'Prepare a second token field', formatCustomization({
+    inputFields: [{ label: 'Other token', type: 'secret', value: 'fake-agent-supplied-secret' }],
+  }), options);
+  assert.ok(invalid.serviceCustomizations.at(-1).warning);
+  assert(!JSON.stringify(invalid).includes('fake-agent-supplied-secret'));
+});
+
 test('service chats resolve the real folder with or without a registered project', async (t) => {
   const f = fixture(t);
   const { data: service } = await f.request('/services', 'POST', {

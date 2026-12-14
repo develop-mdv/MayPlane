@@ -82,6 +82,65 @@ export function openStore(directory, key) {
       throw error;
     }
   }
+  // Both registered services and legacy deployments can own fields.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS service_input_fields (
+      id TEXT PRIMARY KEY NOT NULL,
+      service_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('text', 'secret')),
+      revision TEXT NOT NULL,
+      secret TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_service_input_fields_service
+      ON service_input_fields(service_id);
+    CREATE TRIGGER IF NOT EXISTS delete_service_input_fields_on_setting
+      AFTER DELETE ON settings
+      WHEN json_extract(OLD.data, '$.recordType') = 'service'
+        AND NOT EXISTS (SELECT 1 FROM projects WHERE id=json_extract(OLD.data, '$.serviceId'))
+      BEGIN
+        DELETE FROM service_input_fields WHERE service_id=json_extract(OLD.data, '$.serviceId');
+      END;
+    CREATE TRIGGER IF NOT EXISTS delete_service_input_fields_on_project
+      AFTER DELETE ON projects
+      WHEN NOT EXISTS (SELECT 1 FROM settings WHERE id='service:' || OLD.id)
+      BEGIN
+        DELETE FROM service_input_fields WHERE service_id=OLD.id;
+      END;
+  `);
+  const fieldColumns = "id, label, type, revision, secret != '' AS hasValue";
+  const fieldSummary = (row) => row && { ...row, hasValue: !!row.hasValue };
+  const fieldSecret = (value) =>
+    value === '' ? '' : seal(JSON.stringify(value), key);
+  const serviceInputFields = {
+    list(serviceId) {
+      return db.prepare(`SELECT ${fieldColumns} FROM service_input_fields WHERE service_id=? ORDER BY rowid`)
+        .all(serviceId).map(fieldSummary);
+    },
+    get(serviceId, id) {
+      return fieldSummary(db.prepare(`SELECT ${fieldColumns} FROM service_input_fields WHERE service_id=? AND id=?`)
+        .get(serviceId, id));
+    },
+    value(serviceId, id) {
+      const row = db.prepare('SELECT revision, secret FROM service_input_fields WHERE service_id=? AND id=?')
+        .get(serviceId, id);
+      if (!row) return null;
+      return { revision: row.revision, value: row.secret ? JSON.parse(unseal(row.secret, key)) : '' };
+    },
+    insert(serviceId, { id, label, type, revision }, value) {
+      return fieldSummary(db.prepare(`INSERT INTO service_input_fields (service_id, id, label, type, revision, secret)
+        VALUES (?, ?, ?, ?, ?, ?) RETURNING ${fieldColumns}`)
+        .get(serviceId, id, label, type, revision, fieldSecret(value)));
+    },
+    update(serviceId, { id, label, revision }, value) {
+      return fieldSummary(db.prepare(`UPDATE service_input_fields SET label=?, revision=?, secret=COALESCE(?, secret)
+        WHERE service_id=? AND id=? RETURNING ${fieldColumns}`)
+        .get(label, revision, value === undefined ? null : fieldSecret(value), serviceId, id));
+    },
+    remove(serviceId, id) {
+      db.prepare('DELETE FROM service_input_fields WHERE service_id=? AND id=?').run(serviceId, id);
+    },
+  };
   const get = (table, id) => {
     const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id);
     return row
@@ -104,6 +163,7 @@ export function openStore(directory, key) {
     db,
     get,
     list,
+    serviceInputFields,
     saveChatAttachment(sessionId, { bytes, ...metadata }) {
       db.prepare('INSERT INTO chat_attachments VALUES (?, ?, ?, ?)')
         .run(metadata.id, sessionId, seal(JSON.stringify(metadata), key), sealBytes(bytes, key));
