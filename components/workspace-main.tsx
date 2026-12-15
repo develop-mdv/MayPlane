@@ -1100,6 +1100,7 @@ export default function WorkspaceMain() {
                   hub={hub}
                   onNewProject={() => setNewProject(true)}
                   onNewSession={() => startSession()}
+                  onOpenSession={(fork) => openSession(fork)}
                   onAccounts={openAccounts}
                   onOpenService={(serviceId) => navigate('services', { serviceId })}
                   onOpenFile={openChatFile}

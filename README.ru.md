@@ -2,17 +2,21 @@
 
 [English](README.md) · Русский
 
-**Рабочее пространство для мониторинга серверов, логов сервисов, кастомных дашбордов и ИИ-агентов, которое можно развернуть у себя.** Смотрите загрузку CPU, RAM, диска и состояние сервисов в браузере. Открывайте чат с Codex, OpenCode или Claude Code в рабочей папке проекта.
+[![CI](https://github.com/develop-mdv/MayPlane/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/develop-mdv/MayPlane/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/develop-mdv/MayPlane)](https://github.com/develop-mdv/MayPlane/releases/latest)
+[![MIT license](https://img.shields.io/badge/license-MIT-5c9674)](LICENSE)
+
+**MayPlane — рабочее пространство для разработки и эксплуатации, которое можно развернуть у себя.** Работайте с Codex, Claude Code или OpenCode в своих проектах, просматривайте файлы и изменения Git, открывайте дашборды сервисов, логи и метрики машин в той же панели.
 
 [Быстрый старт](#быстрый-старт) · [Видео и скриншоты](docs/demo.md) · [Релизы](https://github.com/develop-mdv/MayPlane/releases) · [Участие в проекте](CONTRIBUTING.md)
 
-[![MayPlane показывает состояние и графики вымышленного сервера](docs/media/server-overview.webp)](docs/demo.md)
+[![Рабочее пространство MayPlane с чатом Codex, дашбордом Checkout API и метриками сервера](docs/media/workspace-overview.webp)](docs/demo.md)
 
 ## Что можно делать
 
+- **Работать с агентами в проектах.** Запускайте Codex, OpenCode и Claude Code в рабочей папке. Просматривайте изменения Git, подтверждайте действия и продолжайте в новом чате с исправленным запросом.
 - **Следить за машинами.** Подключайте Linux-серверы по SSH, а компьютеры с Windows, macOS и Linux через исходящий коннектор. Смотрите загрузку CPU, RAM и диска, а также сетевые метрики.
-- **Проверять работу приложений.** Находите контейнеры Docker, сервисы Docker Compose и службы systemd. Смотрите состояние, результаты HTTP-проверок и свежие логи.
-- **Разбирать проблемы с агентом.** Выбирайте Codex, OpenCode или Claude Code и модель, доступную на нужной машине. Открывайте файлы проекта, проверяйте изменения в Git и подтверждайте действия по запросу агента.
+- **Проверять работу приложений.** Находите контейнеры Docker, сервисы Docker Compose и службы systemd. Смотрите состояние, результаты HTTP-проверок и свежие логи. Собирайте свои дашборды с метриками и инструкциями.
 - **Работать с телефона.** Чаты и карточки сервисов доступны в мобильном браузере. Для новых браузеров выбран английский. Язык меняется в **Settings → Language → Русский**.
 
 ## Быстрый старт

@@ -8,7 +8,8 @@ import {
 import { AgentRpc } from './agent-rpc.mjs';
 import { notificationPreview, pendingChatRequest } from './chat-notifications.mjs';
 import { createNotificationPush } from './notification-push.mjs';
-import { automaticApproval } from './agent-approvals.mjs';
+import { automaticApproval, permissionChoices, permissionResponse } from './agent-approvals.mjs';
+import { forkHistory, forkPrompt } from './chat-fork.mjs';
 import {
   chatTargetsInput,
   unwrapChatTargetsInput,
@@ -692,7 +693,8 @@ export function createHub(
         );
       }
       const approval = runtime.provider === 'codex'
-        ? ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)
+        ? ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
+          'item/permissions/requestApproval'].includes(method)
         : method === 'session/request_permission';
       const input = method === 'item/tool/requestUserInput';
       const mcpPrompt = method === (runtime.provider === 'codex'
@@ -709,6 +711,10 @@ export function createHub(
         noteTurnActivity(runtime);
       const childTitle = runtime.subagents.get(p.sessionId)?.title || p.toolCall?._meta?.['opencode/child-session']?.title;
       const session = load(sid, 'session');
+      if (approval &&
+        (!runtime.turnTimer || session.archived ||
+          (!currentTurnEvent(runtime, p) && !runtime.subagents.has(p.sessionId))))
+        return runtime.rpc.reject(id);
       if (
         approval &&
         session.autoApprove === true &&
@@ -729,12 +735,17 @@ export function createHub(
           return runtime.rpc.respond(id, response);
         }
       }
+      const fileChange = method === 'item/fileChange/requestApproval'
+        ? session.secret.messages.find((item) => item.id === p.itemId && item.role === 'tool')
+        : null;
       updateSession(sid, (s) => {
         requestApproval(s, {
           id: String(id),
           rpcId: id,
           method,
-          params: authorization ? { authorization } : p,
+          params: authorization ? { authorization } :
+            fileChange ? { ...p, changePreview: fileChange.content.slice(0, 16000) } : p,
+          ...(approval ? { choices: permissionChoices(method, p) } : {}),
           ...(typeof childTitle === 'string' ? { subagent: childTitle.slice(0, 150) } : {}),
           kind: authorization ? 'authorization' : input ? 'input' : 'permission',
           createdAt: now(),
@@ -1302,6 +1313,7 @@ export function createHub(
         replyPush: true,
         serviceChat: true,
         chatExecution: true,
+        chatEditing: true,
         agentExtensions: true,
         serviceWorkspace: true,
         serviceFieldSharing: true,
@@ -2158,7 +2170,7 @@ export function createHub(
       return true;
     }
     const sm = path.match(
-      /^\/api\/hub\/sessions\/([a-f0-9-]+)(?:\/(message|stop|approval|execution|extensions))?$/,
+      /^\/api\/hub\/sessions\/([a-f0-9-]+)(?:\/(message|stop|approval|execution|extensions|fork))?$/,
     );
     if (sm) {
       const s = load(sm[1], 'session');
@@ -2190,6 +2202,37 @@ export function createHub(
           agentExtensions: s.secret.agentExtensions?.scope === extensionScope(s)
             ? s.secret.agentExtensions.extensions : null,
         });
+        return true;
+      }
+      if (sm[2] === 'fork' && method === 'POST') {
+        assert(canUpdateSession(s.id) && !s.archived && !s.nativeHandoffPending &&
+          !modelChanges.has(s.id) && !nativeChanges.has(s.id) &&
+          !['running', 'connecting', 'approval'].includes(s.status),
+        'Дождитесь завершения хода и откройте активный чат', 409);
+        const index = s.secret.messages.findIndex((message) =>
+          message.id === body.messageId && message.role === 'user');
+        assert(index !== -1, 'Сообщение для редактирования не найдено', 404);
+        if (s.accountId) accounts.connected(s.accountId, s.provider);
+        const messages = forkHistory(s.secret.messages.slice(0, index));
+        const id = randomUUID();
+        const at = now();
+        const editedTitle = s.secret.messages[index].content.trim().split('\n')[0]
+          || s.secret.messages[index].attachments?.[0]?.name || s.title;
+        const fork = {
+          id, recordType: 'session', projectId: s.projectId, machineId: s.machineId,
+          cwd: s.cwd, provider: s.provider, model: s.model, reasoning: s.reasoning,
+          accountId: s.accountId || null, ...(s.accountId ? { profileId: id } : {}),
+          nativeModelProvider: s.nativeModelProvider, mode: s.mode,
+          serviceId: s.serviceId, sshTarget: s.sshTarget,
+          harnessEnabled: s.harnessEnabled, title: `↳ ${editedTitle.slice(0, 66)}`,
+          customTitle: true, status: 'idle', archived: false, createdAt: at, updatedAt: at,
+          secret: {
+            messages, approvals: [],
+            ...(messages.length ? { forkContext: messages.map(({ role, content }) => ({ role, content })) } : {}),
+          },
+        };
+        save(fork);
+        send(publicRecord(fork), 201);
         return true;
       }
       if (sm[2] === 'extensions' && method === 'POST') {
@@ -2644,7 +2687,9 @@ export function createHub(
               ? beginHarnessTurn(s, r.cwd, input)
               : null;
             const text = r.harnessTurn?.input ?? input;
-            const agentInput = sharedFields ? serviceFieldContext(text, userMessageId, sharedFields) : text;
+            const inherited = !acpCommand && !compact ? s.secret.forkContext : null;
+            const withHistory = inherited ? forkPrompt(inherited, text) : text;
+            const agentInput = sharedFields ? serviceFieldContext(withHistory, userMessageId, sharedFields) : withHistory;
             const prompt = chatPromptWithFiles(agentInput, userMessageId, files, staged?.paths, s.provider, r.supportsImages, !!acpCommand);
             if (agentCommand?.skill) prompt.push(agentCommand.skill);
             if (targets.size)
@@ -2659,6 +2704,8 @@ export function createHub(
                 ...(s.model ? { model: s.model } : {}),
                 effort: s.reasoning || r.defaultReasoning || null,
               });
+              if (inherited && !r.cancelled && canUpdateSession(s.id))
+                updateSession(s.id, (x) => { delete x.secret.forkContext; });
               if (
                 r.messageId === messageId &&
                 r.turnTimer && r.changeTurn === changeTurn &&
@@ -2688,6 +2735,8 @@ export function createHub(
                 r.messageId === messageId
               )
                 updateSession(s.id, (x) => {
+                  if (inherited && result.stopReason !== 'cancelled')
+                    delete x.secret.forkContext;
                   closeHarnessTurn(
                     r,
                     x,
@@ -2790,7 +2839,8 @@ export function createHub(
         return true;
       }
       if (method === 'POST' && sm[2] === 'approval') {
-        const a = s.secret.approvals.find((a) => a.id === body.id);
+        const a = s.secret.approvals.find((a) =>
+          a.id === body.id && (body.version === undefined || a.version === body.version));
         assert(a, 'Запрос уже закрыт', 409);
         const r = runtimes.get(s.id);
         assert(r?.rpc && !r.rpc.dead, 'Связь с агентом потеряна', 409);
@@ -2823,22 +2873,12 @@ export function createHub(
             answers[q.id] = { answers: [answer] };
           }
           response = { answers };
-        } else if (s.provider === 'codex') {
-          assert(
-            ['accept', 'decline'].includes(body.decision),
-            'Некорректное решение',
-          );
-          response = { decision: body.decision };
         } else {
-          const option = (a.params.options || []).find(
-            (x) =>
-              x.optionId === body.decision &&
-              ['allow_once', 'reject_once'].includes(x.kind),
-          );
-          assert(option, 'Выберите разрешение для одного действия');
-          response = {
-            outcome: { outcome: 'selected', optionId: option.optionId },
-          };
+          response = permissionResponse(a.method, a.params, body.decision);
+          assert(response, 'Выберите доступный вариант подтверждения');
+          if (a.choices?.some(({ value, persistent }) => persistent && value === body.decision))
+            assert(body.confirmPersistent === true && body.version === a.version,
+              'Подтвердите постоянное правило для этого запроса');
         }
         updateSession(s.id, (x) => {
           x.secret.approvals = x.secret.approvals.filter((y) => y.id !== a.id);
