@@ -199,6 +199,7 @@ function connect() {
         const childProcess = localProcess({
           provider: message.provider,
           operation: message.operation,
+          updateTarget: message.updateTarget,
           cwd: message.cwd,
           profileId: message.profileId,
           profileFormat: message.profileFormat,

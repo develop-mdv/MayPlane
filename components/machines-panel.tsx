@@ -27,6 +27,8 @@ import {
   MoreHorizontal,
   Settings2,
   Trash2,
+  GripVertical,
+  Pencil,
 } from 'lucide-react';
 import type { Server } from '@/lib/domain';
 import type { Workspace } from '@/lib/use-workspace';
@@ -37,7 +39,7 @@ import {
   type AgentProvider,
   type AgentStatus,
 } from '@/lib/hub';
-import { Field, Modal, CopyButton, ErrorText } from './hub-ui';
+import { Field, Modal, CopyButton, ErrorText, Submit } from './hub-ui';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { ServerConsole } from './server-console';
 import { agentPathSetup } from '@/lib/agent-path.mjs';
@@ -89,6 +91,7 @@ export function ServerForm({
     username: existing?.username || hostSshUser || 'root',
     region: existing?.region || '',
     consoleUrl: existing?.consoleUrl || '',
+    notes: '',
     password: '',
     privateKey: '',
   });
@@ -139,6 +142,7 @@ export function ServerForm({
                 ...server,
                 region: form.region,
                 consoleUrl: form.consoleUrl,
+                ...(!existing && !hostSshUser ? { notes: form.notes } : {}),
                 fingerprint,
                 password,
                 privateKey: method === 'key' ? form.privateKey : undefined,
@@ -315,6 +319,12 @@ export function ServerForm({
               onChange={(e) => changed('consoleUrl', e.target.value)}
               placeholder="https://provider.example.com/servers/console"
             />
+          </Field>
+        )}
+        {!existing && !hostSshUser && (
+          <Field label={t('Notes')}>
+            <textarea rows={2} maxLength={4000} value={form.notes}
+              onChange={(e) => changed('notes', e.target.value)} />
           </Field>
         )}
         <ErrorText error={error} />
@@ -684,7 +694,10 @@ function ProviderPanel({
       loginUrl?: string;
     } | null>(null),
     [input, setInput] = useState(''),
-    [confirm, setConfirm] = useState(false);
+    [confirm, setConfirm] = useState<'install' | 'update' | null>(null);
+  type UpdateInfo = { installedVersion: string; latestVersion: string; updateAvailable: boolean };
+  const [updates, setUpdates] = useState<UpdateInfo | null>(null);
+  const installed = status?.installed || !!updates;
   const base = `/machines/${machine.id}/agents/${provider}`;
   const api = hub.api;
   const seenTasks = useRef(new Set<string>());
@@ -703,10 +716,26 @@ function ProviderPanel({
   async function check() {
     setBusy(true);
     try {
-      setStatus(await api<AgentStatus>('/hub' + base));
+      const current = await api<AgentStatus>('/hub' + base);
+      setStatus(current);
+      setUpdates(null);
       setError('');
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function checkUpdates() {
+    setBusy(true);
+    setError('');
+    try {
+      const info = await api<UpdateInfo>('/hub' + base + '/updates');
+      setUpdates(info);
+      setStatus((current) => current?.installed ? current : null);
+    } catch (reason) {
+      setUpdates(null);
+      setError((reason as Error).message);
     } finally {
       setBusy(false);
     }
@@ -731,6 +760,10 @@ function ProviderPanel({
             if (result.status === 'success') {
               const next = await api<AgentStatus>('/hub' + base);
               if (active) setStatus(next);
+              if (result.operation === 'update' && next.installed) {
+                const info = await api<UpdateInfo>('/hub' + base + '/updates');
+                if (active) setUpdates(info);
+              }
             }
             if (active) setTaskId('');
           }
@@ -762,7 +795,8 @@ function ProviderPanel({
       }>(base + '/' + action, { confirm: true });
       if (result.id) setTaskId(result.id);
       if (result.verificationUrl) setLogin(result);
-      setConfirm(false);
+      if (action === 'install' || action === 'update') setUpdates(null);
+      setConfirm(null);
       if (action === 'logout') await check();
     } catch (e) {
       setError((e as Error).message);
@@ -779,19 +813,19 @@ function ProviderPanel({
         <div>
           <strong>{providerNames[provider]}</strong>
           <p>
-            {status?.installed
-              ? status.account?.email || status.version || t('Installed')
+            {installed
+              ? updates?.installedVersion || status?.version || t('Installed')
               : t('Agent on this machine')}
           </p>
         </div>
-        <span className={`state-badge ${status?.installed ? 'online' : ''}`}>
-          {status
-            ? status.installed
-              ? t('Installed')
-              : status.error && !status.missing
+        <span className={`state-badge ${installed ? 'online' : ''}`}>
+          {installed
+            ? t('Installed')
+            : status
+              ? status.error && !status.missing
                 ? t('Check failed')
                 : t('Not found')
-            : t('Not checked')}
+              : t('Not checked')}
         </span>
       </div>
       <AccountSelect
@@ -819,18 +853,22 @@ function ProviderPanel({
           onClick={() => void check()}
         >
           <RefreshCw size={14} className={busy ? 'spin' : ''} />{t('Check')}</button>
-        <button
-          className="hub-button"
-          disabled={busy || !!taskId || !available(machine)}
-          onClick={() => setConfirm(true)}
-        >
-          <Download size={14} />
-          {status?.installed
-            ? provider === 'opencode'
-              ? t('Check installation')
-              : t('Refresh')
-            : t('Install')}
+        <button className="hub-button" disabled={busy || !!taskId || !available(machine)}
+          onClick={() => void checkUpdates()}>
+          <RefreshCw size={14} />{t('Check for updates')}
         </button>
+        {(!installed || (provider === 'claude' && status && !status.adapterVersion)) && (
+          <button className="hub-button" disabled={busy || !!taskId || !available(machine)}
+            onClick={() => setConfirm('install')}>
+            <Download size={14} />{t(installed ? 'Repair installation' : 'Install')}
+          </button>
+        )}
+        {installed && (
+          <button className="hub-button" disabled={busy || !!taskId || !available(machine) || updates?.updateAvailable === false}
+            onClick={() => setConfirm('update')}>
+            <Download size={14} />{t('Update')}
+          </button>
+        )}
         <button
           className="hub-button"
           disabled={busy || !!taskId || !available(machine)}
@@ -857,6 +895,12 @@ function ProviderPanel({
             </button>
           )}
       </div>
+      {updates && (
+        <p className="hub-note" role="status">{t(
+          updates.updateAvailable ? 'Installed {0} · Latest published {1}' : 'No newer release · Installed {0}',
+          updates.installedVersion, updates.latestVersion,
+        )}</p>
+      )}
       {!machine.agentAccounts?.[provider] &&
         provider === 'opencode' &&
         (!machine.transport || machine.transport === 'ssh') && (
@@ -876,7 +920,7 @@ function ProviderPanel({
       {status?.account && (
         <p className="hub-note">
           <Check size={14} />{t('Account connected')}{' '}
-          {status.account.planType ? `· ${status.account.planType}` : ''}
+          {[status.account.email, status.account.planType].filter(Boolean).map((part) => `· ${part}`).join(' ')}
         </p>
       )}
       {provider === 'codex' &&
@@ -974,7 +1018,11 @@ function ProviderPanel({
       <ErrorText error={error} />
       {confirm && (
         <div className="install-confirm">
-          <p>{t('Install')}{' '}
+          {confirm === 'update' ? (
+            <p>{t('Update {0} on {1}?', providerNames[provider], machine.name)}
+              {provider === 'claude' && machine.platform !== 'win32' && <> {t('Claude Code uses the release channel configured on this machine.')}</>}
+            </p>
+          ) : <p>{t('Install')}{' '}
             <code>
               {provider === 'codex'
                 ? '@openai/codex'
@@ -1002,18 +1050,60 @@ function ProviderPanel({
             ) : (
               <>{t('This machine needs Node.js and npm.')}</>
             )}
-          </p>
+          </p>}
           <div>
-            <button className="hub-button" onClick={() => setConfirm(false)}>{t('Cancel')}</button>
+            <button className="hub-button" onClick={() => setConfirm(null)}>{t('Cancel')}</button>
             <button
               className="hub-button primary"
               disabled={busy}
-              onClick={() => void operate('install')}
-            >{t('Install')}</button>
+              onClick={() => void operate(confirm)}
+            >{t(confirm === 'update' ? 'Update' : 'Install')}</button>
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+function MachineMetadata({ ws, machine, onClose }: {
+  ws: Workspace;
+  machine: Server;
+  onClose: () => void;
+}) {
+  const { t } = useLanguage();
+  const [name, setName] = useState(machine.name);
+  const [notes, setNotes] = useState(machine.notes || '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  return (
+    <Modal title={t('Edit machine details')} onClose={() => { if (!saving) onClose(); }}>
+      <form className="hub-form" onSubmit={async (event) => {
+        event.preventDefault();
+        if (saving || !name.trim()) return;
+        setSaving(true);
+        setError('');
+        try {
+          await ws.action(`/hub/machines/${machine.id}/metadata`, { name, notes }, 'PATCH');
+          onClose();
+        } catch (reason) {
+          setError((reason as Error).message);
+        } finally {
+          setSaving(false);
+        }
+      }}>
+        <Field label={t('Name')}>
+          <input required maxLength={64} value={name} onChange={(event) => setName(event.target.value)} />
+        </Field>
+        <Field label={t('Notes')}>
+          <textarea rows={5} maxLength={4000} value={notes} onChange={(event) => setNotes(event.target.value)} />
+        </Field>
+        <ErrorText error={error} />
+        <div className="form-actions">
+          <button type="button" className="hub-button" disabled={saving} onClick={onClose}>{t('Cancel')}</button>
+          <Submit busy={saving} disabled={!name.trim()}>{t('Save')}</Submit>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -1047,12 +1137,44 @@ export function MachinesPanel({
     [password, setPassword] = useState(''),
     [revoke, setRevoke] = useState(false);
   const [consoleCommand, setConsoleCommand] = useState<string | undefined>();
+  const [metadataId, setMetadataId] = useState<string | null>(null);
+  const [reordering, setReordering] = useState(false);
+  const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
+  const [orderError, setOrderError] = useState('');
+  const [drag, setDrag] = useState<{ id: string; over: string } | null>(null);
+  const dragPointer = useRef<number | null>(null);
+  const machines = ws.data.servers;
+  const cards = pendingOrder
+    ? pendingOrder.flatMap((id) => machines.find((item) => item.id === id) || [])
+    : machines;
   const machine = ws.data.servers.find((s) => s.id === selectedId);
   const sshAddresses = sshAddressFields(machine);
   const isSsh = !machine?.transport || machine.transport === 'ssh';
   const ipv4 = isSsh ? sshAddresses.ipv4 || machine?.ipv4 : machine?.ipv4;
   const ipv6 = isSsh ? sshAddresses.ipv6 || machine?.ipv6 : machine?.ipv6;
   const api = hub.api;
+  function machineUnderPointer(clientX: number, clientY: number) {
+    return document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-machine-order-id]')
+      ?.dataset.machineOrderId;
+  }
+  async function moveMachine(id: string, over: string) {
+    if (pendingOrder || id === over) return;
+    const previousIds = machines.map((item) => item.id);
+    const start = previousIds.indexOf(id), end = previousIds.indexOf(over);
+    if (start < 0 || end < 0) return;
+    const ids = [...previousIds];
+    ids.splice(start, 1);
+    ids.splice(end, 0, id);
+    setPendingOrder(ids);
+    setOrderError('');
+    try {
+      await ws.action('/hub/machines/order', { ids, previousIds }, 'PATCH');
+    } catch (reason) {
+      setOrderError((reason as Error).message);
+    } finally {
+      setPendingOrder(null);
+    }
+  }
   useEffect(() => {
     if (!password) return;
     const timer = setTimeout(() => setPassword(''), 15000);
@@ -1097,12 +1219,16 @@ export function MachinesPanel({
                   <i />
                   {available(machine) ? t('Online') : t('Not online')}
                 </span>
+                <button type="button" className="icon-button" disabled={!ws.connection || !!ws.error}
+                  aria-label={t('Edit machine details')} title={t('Edit machine details')}
+                  onClick={() => setMetadataId(machine.id)}><Pencil size={15} /></button>
               </div>
               <p>
                 {machine.region || t('Your server')}
                 <span className="separator">·</span>
                 {machine.specs}
               </p>
+              {machine.notes && <p className="machine-notes">{machine.notes}</p>}
             </div>
             <div className="heading-actions">
               <button type="button" className="hub-button" disabled={!ws.connection || !!ws.error} onClick={() => onNewChat(machine)}>
@@ -1357,7 +1483,7 @@ export function MachinesPanel({
                 <Plus size={17} />{t('Add a server')}</button>
             </div>}
           </div>
-          {ws.data.servers.length > 0 && <div className="overview-strip">
+          {machines.length > 0 && <div className="overview-strip">
             <div>
               <i className="live-dot" />
               <strong>{ws.data.servers.filter(available).length}</strong>
@@ -1370,83 +1496,136 @@ export function MachinesPanel({
               </strong>
               <span>{t('offline')}</span>
             </div>
+            {machines.length > 1 && (
+              <button type="button" className="hub-button machine-order-toggle" aria-pressed={reordering}
+                disabled={!ws.connection || !!ws.error || !!pendingOrder}
+                onClick={() => { setOrderError(''); setReordering(!reordering); }}>
+                {reordering ? <Check size={15} /> : <GripVertical size={15} />}
+                {t(reordering ? 'Done' : 'Edit order')}
+              </button>
+            )}
             <div>
               <ShieldCheck size={15} />
               <span>{t('Encrypted connections')}</span>
             </div>
           </div>}
+          {reordering && <p className="machine-order-hint">{t('Drag the handles to reorder machines. You can also use the arrow keys.')}</p>}
+          <ErrorText error={orderError} />
           {ws.data.servers.length ? (
-            <div className="machine-grid">
-              {ws.data.servers.map((m) => (
-                <button
-                  className="machine-card"
-                  key={m.id}
-                  onClick={() => onSelect(m.id)}
-                >
-                  <div className="machine-card-top">
-                    <div className="machine-icon">
-                      {m.transport && m.transport !== 'ssh' ? (
-                        <Monitor size={21} />
-                      ) : (
-                        <ServerIcon size={21} />
-                      )}
-                    </div>
-                    <span
-                      className={`state-badge ${available(m) ? 'online' : ''}`}
-                    >
-                      <i />
-                      {available(m) ? t('Online') : t('Not online')}
-                    </span>
-                    <ChevronRight size={17} />
-                  </div>
-                  <h3>{m.name}</h3>
-                  <p>
-                    {m.transport === 'local'
-                      ? t('Panel host')
-                      : m.region || t('Your server')}
-                    <span>·</span>
-                    {m.transport === 'connector'
-                      ? t('Connector')
-                      : m.transport === 'local'
-                        ? t('On the server panel')
-                        : 'SSH'}
-                  </p>
-                  <code className="machine-host">
-                    {m.ipv4 || m.host || t('Outgoing connection')}
-                  </code>
-                  <div className="mini-metrics">
-                    {[
-                      { label: 'CPU', value: m.cpu, kind: 'cpu' as const },
-                      {
-                        label: 'RAM',
-                        value: m.memory,
-                        kind: 'memory' as const,
-                      },
-                      { label: t('Disk'), value: m.disk, kind: 'disk' as const },
-                    ].map((x) => (
-                      <div key={x.label}>
-                        <span>
-                          {x.label}
-                          <b>{pct(x.value)}</b>
-                        </span>
-                        <small className="mini-metric-capacity">
-                          {resourceSummary(m, x.kind, locale)}
-                        </small>
-                        <div>
-                          <i
-                            style={{
-                              width: `${Math.max(0, Math.min(100, x.value || 0))}%`,
-                            }}
-                          />
-                        </div>
+            <div className="machine-grid" data-reordering={reordering}>
+              {cards.map((m, index) => (
+                <div className="machine-card-shell" key={m.id} data-machine-order-id={m.id}
+                  data-dragging={drag?.id === m.id} data-drop-target={drag?.over === m.id && drag.id !== m.id}>
+                  <button
+                    type="button"
+                    className="machine-card"
+                    disabled={reordering}
+                    onClick={() => { setReordering(false); onSelect(m.id); }}
+                  >
+                    <div className="machine-card-top">
+                      <div className="machine-icon">
+                        {m.transport && m.transport !== 'ssh' ? (
+                          <Monitor size={21} />
+                        ) : (
+                          <ServerIcon size={21} />
+                        )}
                       </div>
-                    ))}
-                  </div>
-                  <footer>
-                    {m.specs}
-                    <ArrowUpRight size={14} />
-                  </footer>
-                </button>
+                      <span
+                        className={`state-badge ${available(m) ? 'online' : ''}`}
+                      >
+                        <i />
+                        {available(m) ? t('Online') : t('Not online')}
+                      </span>
+                      {reordering ? <span className="machine-grip-space" /> : <ChevronRight size={17} />}
+                    </div>
+                    <h3>{m.name}</h3>
+                    <p>
+                      {m.transport === 'local'
+                        ? t('Panel host')
+                        : m.region || t('Your server')}
+                      <span>·</span>
+                      {m.transport === 'connector'
+                        ? t('Connector')
+                        : m.transport === 'local'
+                          ? t('On the server panel')
+                          : 'SSH'}
+                    </p>
+                    <code className="machine-host">
+                      {m.ipv4 || m.host || t('Outgoing connection')}
+                    </code>
+                    {m.notes && <span className="machine-notes-preview">{m.notes}</span>}
+                    <div className="mini-metrics">
+                      {[
+                        { label: 'CPU', value: m.cpu, kind: 'cpu' as const },
+                        {
+                          label: 'RAM',
+                          value: m.memory,
+                          kind: 'memory' as const,
+                        },
+                        { label: t('Disk'), value: m.disk, kind: 'disk' as const },
+                      ].map((x) => (
+                        <div key={x.label}>
+                          <span>
+                            {x.label}
+                            <b>{pct(x.value)}</b>
+                          </span>
+                          <small className="mini-metric-capacity">
+                            {resourceSummary(m, x.kind, locale)}
+                          </small>
+                          <div>
+                            <i
+                              style={{
+                                width: `${Math.max(0, Math.min(100, x.value || 0))}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <footer>
+                      {m.specs}
+                      <ArrowUpRight size={14} />
+                    </footer>
+                  </button>
+                  {reordering && (
+                    <button type="button" className="icon-button machine-grip"
+                      aria-disabled={!!pendingOrder} title={t('Reorder {0}', m.name)} aria-label={t('Reorder {0}', m.name)}
+                      onPointerDown={(event) => {
+                        if (event.button !== 0 || dragPointer.current !== null || pendingOrder) return;
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                        dragPointer.current = event.pointerId;
+                        setDrag({ id: m.id, over: m.id });
+                      }}
+                      onPointerMove={(event) => {
+                        if (dragPointer.current !== event.pointerId) return;
+                        const page = event.currentTarget.closest('.machines-page');
+                        const bounds = page?.getBoundingClientRect();
+                        if (page && bounds && event.clientY > bounds.bottom - 42) page.scrollBy(0, 14);
+                        if (page && bounds && event.clientY < bounds.top + 42) page.scrollBy(0, -14);
+                        const over = machineUnderPointer(event.clientX, event.clientY) || m.id;
+                        setDrag((current) => current?.over === over ? current : { id: m.id, over });
+                      }}
+                      onPointerUp={(event) => {
+                        if (dragPointer.current !== event.pointerId) return;
+                        dragPointer.current = null;
+                        setDrag(null);
+                        const over = machineUnderPointer(event.clientX, event.clientY);
+                        if (over) void moveMachine(m.id, over);
+                      }}
+                      onLostPointerCapture={(event) => {
+                        if (dragPointer.current !== event.pointerId) return;
+                        dragPointer.current = null;
+                        setDrag(null);
+                      }}
+                      onKeyDown={(event) => {
+                        if (!['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(event.key)) return;
+                        event.preventDefault();
+                        const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
+                        const over = cards[index + step];
+                        if (over) void moveMachine(m.id, over.id);
+                      }}><GripVertical size={18} /></button>
+                  )}
+                </div>
               ))}
             </div>
           ) : (
@@ -1477,6 +1656,9 @@ export function MachinesPanel({
         initialCommand={consoleCommand}
         onClose={() => setConsoleServer(null)}
       />
+      {machine && metadataId === machine.id && (
+        <MachineMetadata key={machine.id} ws={ws} machine={machine} onClose={() => setMetadataId(null)} />
+      )}
       {revoke && machine && (
         <Modal
           title={t('Revoke computer access?')}

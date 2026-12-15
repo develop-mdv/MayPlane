@@ -41,7 +41,7 @@ import {
 } from './machine-process.mjs';
 import { attachConnectors } from './connectors.mjs';
 import { connect, metrics } from './ssh.mjs';
-import { assert, redact } from './security.mjs';
+import { assert, redact, serverName, serverNotes } from './security.mjs';
 import { machineHome, separateServices } from './workspace-model.mjs';
 import { createWorkspaceInspector } from './workspace-transport.mjs';
 import {
@@ -58,6 +58,7 @@ import {
   compareWorkspaceSnapshots,
 } from './agent-file-changes.mjs';
 import { agentVersion, agentError, claudeStatus } from './agent-status.mjs';
+import { agentUpdateInfo } from './agent-updates.mjs';
 import { createAccounts } from './accounts.mjs';
 import { connectorEndpoint } from '../lib/machine-connection.mjs';
 import { managedServiceUser, scheduleServiceUser } from './service-user.mjs';
@@ -153,6 +154,7 @@ export function createHub(
     publicUrl = '',
     serviceOptions = {},
     notificationOptions,
+    fetchReleases,
   } = {},
 ) {
   const serviceUser = managedServiceUser();
@@ -215,7 +217,7 @@ export function createHub(
   });
   const modelChanges = new Set();
   const extensionChecks = new Map();
-  const openingTasks = new Set();
+  const openingTasks = new Map();
   const workspaceTurns = new Set();
   const records = (kind) =>
     store
@@ -1518,6 +1520,12 @@ export function createHub(
       throw error;
     }
   }
+  async function updatesFor(m, provider) {
+    const installed = await agentVersion(m, provider, openProcess, connectors);
+    assert(installed.installed, installed.missing ? 'Сначала установите агента' :
+      installed.error || 'Не удалось проверить версию агента', installed.missing ? 409 : 502);
+    return agentUpdateInfo(provider, installed.version, fetchReleases);
+  }
   async function task(m, provider, operation) {
     assert(
       !openingTasks.has(m.id) &&
@@ -1529,10 +1537,16 @@ export function createHub(
     );
     if (tasks.size > 40)
       for (const [id, t] of tasks) if (t.status !== 'running') tasks.delete(id);
-    openingTasks.add(m.id);
+    openingTasks.set(m.id, { provider, operation });
     let p;
     try {
-      p = await openProcess(m, { provider, operation }, connectors);
+      const options = { provider, operation };
+      if (operation === 'update' && provider === 'opencode') {
+        const info = await updatesFor(m, provider);
+        assert(info.updateAvailable, 'Новых версий OpenCode нет', 409);
+        options.updateTarget = info.latestVersion;
+      }
+      p = await openProcess(m, options, connectors);
     } finally {
       openingTasks.delete(m.id);
     }
@@ -1552,7 +1566,7 @@ export function createHub(
       if (t.status !== 'running') return;
       clearTimeout(t.timer);
       t.status = code === 0 ? 'success' : 'error';
-      if (code === 0 && ['install', 'login', 'logout'].includes(operation)) {
+      if (code === 0 && ['install', 'update', 'login', 'logout'].includes(operation)) {
         for (const r of runtimes.values())
           if (r.machineId === m.id && r.provider === provider) r.rpc?.close();
         modelCatalog.invalidate(m.id, provider);
@@ -1592,6 +1606,13 @@ export function createHub(
     );
     t.timer.unref();
     return { id: t.id };
+  }
+  function agentMaintenance(machineId, provider) {
+    const opening = openingTasks.get(machineId);
+    return (opening?.provider === provider && ['install', 'update'].includes(opening.operation)) ||
+      [...tasks.values()].some((task) => task.machineId === machineId &&
+        task.provider === provider && task.status === 'running' &&
+        ['install', 'update'].includes(task.operation));
   }
   async function removeObject(plan, body) {
     assert(body.confirm === true, 'Подтвердите удаление из панели');
@@ -2501,6 +2522,8 @@ export function createHub(
         assert(!modelChanges.has(s.id), 'Дождитесь сохранения модели', 409);
         assert(!s.archived, 'Восстановите диалог из архива', 409);
         const sessionMachine = machine(s.machineId);
+        assert(!agentMaintenance(s.machineId, s.provider),
+          'Дождитесь окончания установки или обновления агента на этой машине', 409);
         assert(
           !['running', 'connecting', 'approval'].includes(s.status),
           'Дождитесь ответа или остановите выполнение',
@@ -2890,11 +2913,31 @@ export function createHub(
         return true;
       }
     }
+    if (path === '/api/hub/machines/order' && method === 'PATCH') {
+      const current = store.orderedServers().map(({ id }) => id);
+      assert(Array.isArray(body.previousIds) &&
+        JSON.stringify(body.previousIds) === JSON.stringify(current),
+      'Список серверов изменился. Обновите порядок и повторите.', 409);
+      const requested = new Set(Array.isArray(body.ids) ? body.ids : []);
+      assert(Array.isArray(body.ids) && body.ids.length === current.length &&
+        requested.size === current.length && current.every((id) => requested.has(id)),
+      'Укажите порядок всех серверов');
+      store.save('settings', { id: 'machine-order', ids: body.ids }, {});
+      send({ ok: true });
+      return true;
+    }
     const mm = path.match(
-      /^\/api\/hub\/machines\/([a-f0-9-]+)\/(metrics|credentials|revoke)$/,
+      /^\/api\/hub\/machines\/([a-f0-9-]+)\/(metrics|credentials|revoke|metadata)$/,
     );
     if (mm) {
       const m = machine(mm[1]);
+      if (mm[2] === 'metadata' && method === 'PATCH') {
+        if (body.name !== undefined) m.name = serverName(body.name);
+        if (body.notes !== undefined) m.notes = serverNotes(body.notes);
+        saveMachine(m);
+        send(publicRecord(m));
+        return true;
+      }
       if (mm[2] === 'metrics' && method === 'POST') {
         send(await sample(m.id));
         return true;
@@ -2923,11 +2966,15 @@ export function createHub(
       }
     }
     const am = path.match(
-      /^\/api\/hub\/machines\/([a-f0-9-]+)\/agents\/(codex|opencode|claude)(?:\/(install|login|logout|models|limits|account|subscription))?$/,
+      /^\/api\/hub\/machines\/([a-f0-9-]+)\/agents\/(codex|opencode|claude)(?:\/(install|update|updates|login|logout|models|limits|account|subscription))?$/,
     );
     if (am) {
       const m = machine(am[1]),
         provider = am[2];
+      if (method === 'GET' && am[3] === 'updates') {
+        send(await updatesFor(m, provider));
+        return true;
+      }
       if (am[3] === 'subscription') {
         assert(
           provider === 'claude',
@@ -3090,15 +3137,16 @@ export function createHub(
         send({ ok: true });
         return true;
       }
-      if (method === 'POST' && ['install', 'login'].includes(am[3])) {
+      if (method === 'POST' && ['install', 'update', 'login'].includes(am[3])) {
         assert(body.confirm === true, 'Подтвердите запуск на выбранной машине');
         assert(
           !sessions().some(
             (s) =>
               s.machineId === m.id &&
+              s.provider === provider &&
               ['running', 'connecting', 'approval'].includes(s.status),
           ),
-          'Сначала остановите активные диалоги',
+          'Сначала остановите активные диалоги этого агента на выбранной машине',
           409,
         );
         send(await task(m, provider, am[3]), 202);

@@ -82,6 +82,7 @@ export function posixAgentCommand(
     'Неизвестный агент',
   );
   const prefix = `${agentPathSetup}\n${cwd ? `cd ${q(cwd)} || exit 1\n` : ''}`;
+  if (operation === 'update' && provider === 'codex') return prefix + codexInstall;
   if (operation === 'install')
     return (
       prefix +
@@ -107,5 +108,8 @@ export function posixAgentCommand(
     provider === 'opencode'
       ? `OPENCODE_PERMISSION=${q(JSON.stringify({ '*': 'ask' }))} ${operation === 'agent' ? 'OPENCODE_DISABLE_CLAUDE_CODE=1 ' : ''}exec ${invocation}`
       : `exec ${provider === 'claude' && operation === 'login' ? 'env BROWSER=true ' : ''}${invocation}`;
-  return `${prefix}${profileId ? posixProfileSetup(provider, profileId) : ''}${command}`;
+  const claudeRuntime = provider === 'claude' && operation === 'agent'
+    ? 'if [ -z "${CLAUDE_CODE_EXECUTABLE:-}" ] && claude_cli=$(type -P claude); then export CLAUDE_CODE_EXECUTABLE="$claude_cli"; fi\n'
+    : '';
+  return `${prefix}${profileId ? posixProfileSetup(provider, profileId) : ''}${claudeRuntime}${command}`;
 }

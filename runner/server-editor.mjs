@@ -82,6 +82,7 @@ export function createServerEditor(store, engine, terminals) {
       ...previous,
       ...serverInput({
         name: body.name === undefined ? previous.name : body.name,
+        notes: body.notes,
         host,
         alternateHost,
         port: body.port === undefined ? previous.port : body.port,

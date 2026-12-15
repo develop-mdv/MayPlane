@@ -6,7 +6,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
-import { localClaudeCommand } from '../lib/claude-runtime.mjs';
+import { localClaudeCommand, nativeClaudeExecutable } from '../lib/claude-runtime.mjs';
 import { resourceMetrics } from '../lib/machine-metrics.mjs';
 import { assert } from './security.mjs';
 import { posixAgentCommand } from './agent-launch.mjs';
@@ -94,7 +94,7 @@ export function projectPath(value, platform = 'linux') {
   return value;
 }
 
-export function processSpec(provider, operation, platform = process.platform) {
+export function processSpec(provider, operation, platform = process.platform, updateTarget) {
   const p = providers[provider];
   assert(p, 'Неизвестный агент');
   assert(
@@ -102,6 +102,7 @@ export function processSpec(provider, operation, platform = process.platform) {
       'agent',
       'version',
       'install',
+      'update',
       'login',
       'auth-server',
       'credential-export',
@@ -162,6 +163,23 @@ export function processSpec(provider, operation, platform = process.platform) {
       };
   if (operation === 'install')
     return { executable: 'npm', args: ['install', '--global', p.package] };
+  if (operation === 'update' && platform === 'win32' && provider !== 'opencode') {
+    const url = provider === 'codex' ? 'https://chatgpt.com/codex/install.ps1' : 'https://claude.ai/install.ps1';
+    const command = `$ErrorActionPreference = 'Stop'; $installer = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString() + '.ps1'); ` +
+      `try { Invoke-WebRequest -UseBasicParsing -Uri '${url}' -OutFile $installer -TimeoutSec 90; & $installer; if ($LASTEXITCODE) { exit $LASTEXITCODE } } ` +
+      `finally { Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue }`;
+    return { executable: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command] };
+  }
+  if (operation === 'update')
+    return {
+      executable: p.executable,
+      args: provider === 'opencode' ? [
+        'upgrade',
+        ...(updateTarget === undefined ? [] : [
+          versionTarget(updateTarget),
+        ]),
+      ] : ['update'],
+    };
   if (operation === 'login')
     return {
       executable: p.executable,
@@ -180,6 +198,11 @@ export function processSpec(provider, operation, platform = process.platform) {
     args: operation === 'version' ? ['--version'] : p.args,
   };
 }
+function versionTarget(value) {
+  assert(typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(value),
+    'Некорректная версия для обновления');
+  return value;
+}
 
 export function localProcess({
   provider,
@@ -192,11 +215,12 @@ export function localProcess({
   profileCredential,
   nativeDesktop,
   hostMcp,
+  updateTarget,
 }) {
   if (profileId) {
     validateProfileId(profileId);
     assert(
-      operation !== 'install',
+      !['install', 'update'].includes(operation),
       'Установка агента не поддерживает профиль аккаунта',
     );
   }
@@ -209,7 +233,7 @@ export function localProcess({
         : operation === 'profile-write'
           ? 'credential-import'
           : 'credential-clear';
-  let { executable, args } = processSpec(provider, operation);
+  let { executable, args } = processSpec(provider, operation, process.platform, updateTarget);
   if (hostMcp && provider === 'codex' && operation === 'agent') {
     args = [
       '-c', `mcp_servers.${hostSshMcpName}={url=${JSON.stringify(hostMcp.url)},bearer_token_env_var="${hostSshMcpTokenEnv}",tool_timeout_sec=300}`,
@@ -271,11 +295,11 @@ export function localProcess({
   } else if (
     process.platform === 'win32' &&
     provider === 'claude' &&
-    operation !== 'install'
+    !['install', 'update'].includes(operation)
   ) {
     if (override) executable = override;
     else ({ executable, args } = localClaudeCommand(operation, args));
-  } else if (process.platform === 'win32' && provider !== 'claude') {
+  } else if (process.platform === 'win32' && provider !== 'claude' && executable !== 'powershell.exe') {
     // Resolve npm's .cmd shim to its package's actual executable where possible.
     const roots = [
       process.env.APPDATA && join(process.env.APPDATA, 'npm'),
@@ -325,7 +349,7 @@ export function localProcess({
       args = [script, ...args];
     }
   }
-  if (process.platform === 'win32' && operation !== 'install' && override)
+  if (process.platform === 'win32' && operation !== 'install' && executable !== 'powershell.exe' && override)
     executable = override;
   else if (desktop && process.platform === 'win32') executable = desktop;
   const env = { ...process.env, NO_COLOR: '1' };
@@ -368,6 +392,10 @@ export function localProcess({
     );
     env.OPENCODE_SERVER_PASSWORD = serverPassword;
     env.OPENCODE_SERVER_USERNAME = 'opencode';
+  }
+  if (provider === 'claude' && process.platform === 'win32' && operation === 'agent') {
+    const native = nativeClaudeExecutable();
+    if (native) env.CLAUDE_CODE_EXECUTABLE = native;
   }
   if (process.platform !== 'win32')
     env.PATH =
@@ -477,13 +505,13 @@ export function localProcess({
 
 export async function machineProcess(machine, options, connectors) {
   assert(
-    !(options.profileId && options.operation === 'install'),
+    !(options.profileId && ['install', 'update'].includes(options.operation)),
     'Установка агента не поддерживает профиль аккаунта',
   );
   if (machine.transport === 'connector')
     return connectors.open(machine.id, options);
   if (machine.transport === 'local') return localProcess(options);
-  const spec = processSpec(options.provider, options.operation, 'linux');
+  const spec = processSpec(options.provider, options.operation, 'linux', options.updateTarget);
   const { connect } = await import('./ssh.mjs');
   const ssh = await connect(machine);
   try {

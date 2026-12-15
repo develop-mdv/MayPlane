@@ -102,12 +102,14 @@ function ChatExecutionSwitch({
   hint,
   checked,
   disabled,
+  risky = false,
   onClick,
 }: {
   label: string;
   hint: string;
   checked: boolean;
   disabled: boolean;
+  risky?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -115,11 +117,12 @@ function ChatExecutionSwitch({
       type="button"
       role="switch"
       aria-checked={checked}
-      className="chat-execution-switch"
+      className={`chat-execution-switch${risky ? ' risky' : ''}`}
       title={hint}
       disabled={disabled}
       onClick={onClick}
     >
+      {risky && <ShieldAlert size={13} aria-hidden="true" />}
       {label}
       <span className="chat-execution-track" aria-hidden="true" />
     </button>
@@ -1027,6 +1030,13 @@ export function AgentChat({
       setChangingExecution(false);
     }
   }
+  function chooseAutoApprove(automatic: boolean) {
+    if (!session || automatic === autoApprove) return;
+    if (automatic) {
+      setExecutionError('');
+      setAutoApproveDialog(session.id);
+    } else void changeExecution('autoApprove', false);
+  }
   async function clearSshTargets() {
     if (!session || chatBusy) return;
     setChangingMode(true);
@@ -1764,13 +1774,23 @@ export function AgentChat({
                   {serviceLink && <button type="button" className="chat-service-trigger" onClick={() => onOpenService(serviceLink.id)}>{t('Service card') + ' '}<ArrowUpRight size={13} />
                   </button>}
                   {executionAvailable && (
-                    <ChatExecutionSwitch
-                      label="Harness²"
-                      hint={t('The agent will compare approaches, check the selected option and take into account observations from this chat.')}
-                      checked={harnessEnabled}
-                      disabled={chatBusy}
-                      onClick={() => void changeExecution('harnessEnabled', !harnessEnabled)}
-                    />
+                    <>
+                      <ChatExecutionSwitch
+                        label="Harness²"
+                        hint={t('The agent will compare approaches, check the selected option and take into account observations from this chat.')}
+                        checked={harnessEnabled}
+                        disabled={chatBusy}
+                        onClick={() => void changeExecution('harnessEnabled', !harnessEnabled)}
+                      />
+                      <ChatExecutionSwitch
+                        label={t('Auto-approve')}
+                        hint={t(autoApprove ? 'Disable automatic action resolution' : 'Automatically approve agent actions')}
+                        checked={autoApprove}
+                        disabled={executionDisabled}
+                        risky
+                        onClick={() => chooseAutoApprove(!autoApprove)}
+                      />
+                    </>
                   )}
                   {(drafting || commandAttached) && (
                     <span>
@@ -1854,11 +1874,7 @@ export function AgentChat({
                               aria-pressed={automatic === autoApprove}
                               onClick={() => {
                                 setPermissionsOpen(false);
-                                if (automatic === autoApprove) return;
-                                if (automatic) {
-                                  setExecutionError('');
-                                  setAutoApproveDialog(session.id);
-                                } else void changeExecution('autoApprove', false);
+                                chooseAutoApprove(automatic);
                               }}>
                               {automatic ? <ShieldAlert size={16} /> : <ShieldCheck size={16} />}
                               <span>

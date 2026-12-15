@@ -9,6 +9,7 @@ export type Status =
   | 'offline'
   | 'needs_setup';
 export type Server = {
+  notes?: string;
   cpuCores?: number | null;
   memoryUsedBytes?: number | null;
   memoryTotalBytes?: number | null;
