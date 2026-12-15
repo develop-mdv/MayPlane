@@ -10,6 +10,7 @@ import { notificationPreview, pendingChatRequest } from './chat-notifications.mj
 import { createNotificationPush } from './notification-push.mjs';
 import { automaticApproval, permissionChoices, permissionResponse } from './agent-approvals.mjs';
 import { forkHistory, forkPrompt } from './chat-fork.mjs';
+import { acpModes, availableAgentModes, codexCollaborationMode, setAcpMode } from './chat-agent-modes.mjs';
 import {
   chatTargetsInput,
   unwrapChatTargetsInput,
@@ -698,7 +699,8 @@ export function createHub(
         ? ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
           'item/permissions/requestApproval'].includes(method)
         : method === 'session/request_permission';
-      const input = method === 'item/tool/requestUserInput';
+      const input = runtime.provider === 'codex' &&
+        ['item/tool/requestUserInput', 'tool/requestUserInput'].includes(method);
       const mcpPrompt = method === (runtime.provider === 'codex'
         ? 'mcpServer/elicitation/request' : 'elicitation/create') && p.mode === 'url';
       const authorization = mcpPrompt && mcpAuthorization(p);
@@ -713,7 +715,7 @@ export function createHub(
         noteTurnActivity(runtime);
       const childTitle = runtime.subagents.get(p.sessionId)?.title || p.toolCall?._meta?.['opencode/child-session']?.title;
       const session = load(sid, 'session');
-      if (approval &&
+      if ((approval || input) &&
         (!runtime.turnTimer || session.archived ||
           (!currentTurnEvent(runtime, p) && !runtime.subagents.has(p.sessionId))))
         return runtime.rpc.reject(id);
@@ -900,8 +902,25 @@ export function createHub(
             s.secret.usage = usage;
           });
       }
-      if (u.sessionUpdate === 'config_option_update' && !child && !legacyChild)
-        runtime.modelState = { configOptions: u.configOptions };
+      if (!child && !legacyChild && runtime.provider !== 'codex' &&
+        ['config_option_update', 'current_mode_update'].includes(u.sessionUpdate)) {
+        const previous = acpModes(runtime).current;
+        if (u.sessionUpdate === 'config_option_update' && Array.isArray(u.configOptions))
+          runtime.modelState = { ...runtime.modelState, configOptions: u.configOptions };
+        else if (typeof u.currentModeId === 'string' && u.currentModeId.length <= 160)
+          runtime.modelState = {
+            ...runtime.modelState,
+            modes: { ...runtime.modelState?.modes, currentModeId: u.currentModeId },
+            ...(Array.isArray(runtime.modelState?.configOptions) ? {
+              configOptions: runtime.modelState.configOptions.map((option) =>
+                option?.category === 'mode' && option.type === 'select'
+                  ? { ...option, currentValue: u.currentModeId } : option),
+            } : {}),
+          };
+        const next = acpModes(runtime).current;
+        if (next && next !== previous && runtime.turnTimer && !runtime.cancelled)
+          updateSession(sid, (s) => { s.agentMode = next; });
+      }
       if ((child || legacyChild) && u.sessionUpdate === 'agent_message_chunk' &&
         u.content?.type === 'text' && runtime.turnTimer && !runtime.cancelled) {
         const childId = child ? p.sessionId : legacyChild.id;
@@ -1116,7 +1135,7 @@ export function createHub(
               title: 'mayplane',
               version: '0.2.0',
             },
-            ...(accountId || session?.nativeSource
+            ...(accountId || session
               ? { capabilities: { experimentalApi: true } }
               : {}),
           });
@@ -1168,6 +1187,8 @@ export function createHub(
               ),
             );
             runtime.nativeId = result.thread.id;
+            runtime.codexModel = result.model;
+            runtime.defaultReasoning ??= result.reasoningEffort;
           }
         } else {
           const result = await runtime.rpc.request('initialize', {
@@ -1244,6 +1265,18 @@ export function createHub(
     runtime.cleanupPromise = Promise.resolve().then(() => release?.());
     return runtime.cleanupPromise;
   }
+  async function releaseSessionProbe(runtime, session, existing) {
+    if (!runtime || existing) return;
+    await releaseRuntime(runtime);
+    if (!session.nativeId && session.provider !== 'codex' && !runtime.canLoadSession &&
+      canUpdateSession(session.id)) {
+      const current = load(session.id, 'session');
+      if (current.nativeId === runtime.nativeId) {
+        delete current.nativeId;
+        save(current);
+      }
+    }
+  }
   async function status(m, provider) {
     if (provider === 'claude')
       return claudeStatus(
@@ -1315,6 +1348,7 @@ export function createHub(
         replyPush: true,
         serviceChat: true,
         chatExecution: true,
+        chatAgentModes: true,
         chatEditing: true,
         agentExtensions: true,
         serviceWorkspace: true,
@@ -2191,7 +2225,7 @@ export function createHub(
       return true;
     }
     const sm = path.match(
-      /^\/api\/hub\/sessions\/([a-f0-9-]+)(?:\/(message|stop|approval|execution|extensions|fork))?$/,
+      /^\/api\/hub\/sessions\/([a-f0-9-]+)(?:\/(message|stop|approval|execution|extensions|modes|fork))?$/,
     );
     if (sm) {
       const s = load(sm[1], 'session');
@@ -2286,16 +2320,7 @@ export function createHub(
           extensions = load(s.id, 'session').secret.agentExtensions?.extensions ?? null;
         } finally {
           try {
-            if (runtime && !existing) {
-              await releaseRuntime(runtime);
-              if (!s.nativeId && s.provider !== 'codex' && !runtime.canLoadSession && canUpdateSession(s.id)) {
-                const current = load(s.id, 'session');
-                if (current.nativeId === runtime.nativeId) {
-                  delete current.nativeId;
-                  save(current);
-                }
-              }
-            }
+            await releaseSessionProbe(runtime, s, existing);
           } finally {
             modelChanges.delete(s.id);
             extensionChecks.delete(s.id);
@@ -2303,6 +2328,49 @@ export function createHub(
           }
         }
         send(extensions);
+        return true;
+      }
+      if (sm[2] === 'modes' && method === 'POST') {
+        assert(!s.archived && !s.nativeHandoffPending && !nativeChanges.has(s.id) &&
+          !modelChanges.has(s.id) && !['running', 'connecting', 'approval'].includes(s.status) &&
+          !agentMaintenance(s.machineId, s.provider),
+        'Режим агента можно изменить, когда чат свободен и подключён к MayPlane.', 409);
+        const { modeId } = body;
+        assert(modeId == null || (typeof modeId === 'string' && modeId.length <= 160),
+          'Выберите режим агента');
+        modelChanges.add(s.id);
+        const existing = runtimes.get(s.id);
+        let runtime, modes;
+        try {
+          runtime = await runtimeFor(machine(s.machineId), s.provider, s);
+          await runtime.ready;
+          modes = await availableAgentModes(runtime, s.agentMode);
+          if (modeId !== undefined) {
+            if (modeId === null) {
+              assert(!modes.options.some(({ id }) => id === s.agentMode),
+                'Выберите доступный режим агента');
+            } else {
+              const choice = modes.options.find(({ id }) => id === modeId);
+              assert(choice, 'Этот режим больше недоступен. Обновите список режимов.', 409);
+              assert(!choice.dangerous || body.confirmBypass === true,
+                'Подтвердите режим обхода разрешений');
+              if (s.provider !== 'codex') await setAcpMode(runtime, modeId);
+            }
+            assert(canUpdateSession(s.id) && !runtime.rpc.dead, 'Связь с агентом прервана', 409);
+            updateSession(s.id, (current) => {
+              if (modeId === null) delete current.agentMode;
+              else current.agentMode = modeId;
+            });
+            modes = await availableAgentModes(runtime, modeId);
+          }
+        } finally {
+          try {
+            await releaseSessionProbe(runtime, s, existing);
+          } finally {
+            modelChanges.delete(s.id);
+          }
+        }
+        send(modes);
         return true;
       }
       if (sm[2] === 'execution' && method === 'PATCH') {
@@ -2328,9 +2396,9 @@ export function createHub(
         const onlyRevoking = keys.length === 1 && changes.autoApprove === false;
         if (!onlyRevoking)
           assert(
-            !modelChanges.has(s.id) && !nativeChanges.has(s.id) &&
+            !nativeChanges.has(s.id) &&
               (changes.harnessEnabled === undefined ||
-                !['running', 'connecting', 'approval'].includes(s.status)),
+                (!modelChanges.has(s.id) && !['running', 'connecting', 'approval'].includes(s.status))),
             'Дождитесь завершения хода или остановите чат',
             409,
           );
@@ -2572,7 +2640,7 @@ export function createHub(
         const userMessageId = randomUUID();
         const transfer = files.length ? new AbortController() : null;
         if (transfer) pendingFiles.set(s.id, transfer);
-        let connectingRuntime, staged, sharedFields;
+        let connectingRuntime, staged, sharedFields, collaborationMode;
         try {
           connectingRuntime = await runtimeFor(
               sessionMachine,
@@ -2592,6 +2660,15 @@ export function createHub(
             'Обновите агент на хосте до версии с поддержкой MCP по HTTP для работы через SSH.',
             409,
           );
+          if (s.agentMode && !compact) {
+            if (s.provider === 'codex') {
+              if (!s.model && !ready.codexModel)
+                ready.codexModel = (await codexModels(ready.rpc)).defaultModelId;
+              collaborationMode = await codexCollaborationMode(ready, s);
+            } else await setAcpMode(ready, s.agentMode);
+            assert(canUpdateSession(s.id) && !ready.rpc.dead && load(s.id, 'session').status === 'connecting',
+              'Связь с агентом прервана. Черновик можно отправить снова.', 409);
+          }
           if (!command && message.startsWith('/')) {
             if (s.provider !== 'codex') await waitForAcpCommands(ready);
             agentCommand = await resolveAgentCommand(ready, message);
@@ -2726,6 +2803,7 @@ export function createHub(
                 input: prompt,
                 ...(s.model ? { model: s.model } : {}),
                 effort: s.reasoning || r.defaultReasoning || null,
+                ...(collaborationMode ? { collaborationMode } : {}),
               });
               if (inherited && !r.cancelled && canUpdateSession(s.id))
                 updateSession(s.id, (x) => { delete x.secret.forkContext; });

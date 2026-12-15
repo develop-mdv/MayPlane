@@ -18,9 +18,11 @@ In **Servers → Agents on this machine**, **Check for updates** compares the CL
 
 ## Action approvals
 
+Open the shield in the composer to choose the **Agent mode** advertised by the running CLI. Codex offers **Default** and **Plan**. Claude Code exposes its permission modes, which can include **Plan**, **Accept edits**, and its own **Auto** mode. OpenCode exposes its configured primary agents, such as **Build** and **Plan**. The picker sends the native mode setting between turns. Available choices depend on the CLI version, model, and configuration.
+
 Use the shield in the composer to choose **Ask first** or **Auto-approve** for the current chat. In **Ask first**, review the requested command, file changes, or access and select one of the decisions offered by your agent. Codex can offer a session grant. OpenCode and Claude Code can offer an ongoing rule, which MayPlane asks you to confirm explicitly. Which actions require approval depends on the agent’s permission policy and the selected workspace access.
 
-**Auto-approve** accepts supported one-time tool requests. SSH actions, sign-ins, agent questions, and requests that are already open still need your response.
+MayPlane’s **Auto-approve** accepts supported one-time tool requests that reach the panel. SSH actions, sign-ins, agent questions, and requests that are already open still need your response.
 
 ## Editing a message
 

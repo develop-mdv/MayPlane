@@ -1386,14 +1386,6 @@ a.chat-attachment:hover {
   justify-content: flex-end;
   background: #588466;
 }
-.chat-execution-switch.risky[aria-checked='true'] {
-  border-color: #8b6739;
-  background: #483721;
-  color: #ffda9a;
-}
-.chat-execution-switch.risky[aria-checked='true'] .chat-execution-track {
-  background: #9b6830;
-}
 .hub-modal .hub-button.auto-approve-confirm {
   border-color: #9b6830;
   background: #624320;
@@ -1531,6 +1523,8 @@ a.chat-attachment:hover {
   display: grid;
   gap: 6px;
   width: min(300px, calc(100vw - 24px));
+  max-height: min(540px, 70dvh);
+  overflow: auto;
 }
 .chat-permissions-popup small {
   color: var(--muted-foreground);
@@ -1555,6 +1549,36 @@ a.chat-attachment:hover {
 .chat-permissions-options button span {
   display: grid;
   gap: 3px;
+}
+.chat-native-modes {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding-bottom: 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.chat-native-modes legend {
+  font-weight: 600;
+}
+.chat-native-mode-options {
+  display: grid;
+  gap: 2px;
+}
+.chat-native-mode-options > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: start;
+  padding: 6px 8px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.chat-native-mode-options > button:is(:hover, [aria-pressed='true']) {
+  background: var(--accent);
+}
+.chat-mode-confirm .form-actions {
+  margin-top: 6px;
 }
 .agent-model-selector {
   display: grid;

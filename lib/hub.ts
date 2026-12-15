@@ -74,6 +74,7 @@ export type AgentSession = {
   serviceDrafting?: boolean;
   harnessEnabled?: boolean;
   autoApprove?: boolean;
+  agentMode?: string;
   mode: string;
   status:
     | 'idle'
@@ -355,6 +356,7 @@ export type HubSnapshot = {
     replyPush?: boolean;
     serviceChat?: boolean;
     chatExecution?: boolean;
+    chatAgentModes?: boolean;
     chatEditing?: boolean;
     serviceWorkspace?: boolean;
     serviceFieldSharing?: boolean;
