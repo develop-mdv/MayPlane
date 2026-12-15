@@ -107,6 +107,7 @@ export type AgentMessage = {
 };
 export type AgentApproval = {
   id: string;
+  choices?: { value: string; label: string; primary?: boolean; persistent?: boolean }[];
   subagent?: string;
   version?: number;
   kind: 'permission' | 'input' | 'ssh' | 'authorization';
@@ -115,8 +116,12 @@ export type AgentApproval = {
     command?: string | string[];
     reason?: string;
     grantRoot?: string;
+    cwd?: string;
+    changePreview?: string;
+    permissions?: unknown;
+    additionalPermissions?: unknown;
     networkApprovalContext?: { host?: string; protocol?: string };
-    toolCall?: unknown;
+    toolCall?: { title?: string; rawInput?: unknown };
     changes?: unknown;
     authorization?: { url: string; host: string; reason: string; server: string };
     sshOperation?: {
@@ -350,6 +355,7 @@ export type HubSnapshot = {
     replyPush?: boolean;
     serviceChat?: boolean;
     chatExecution?: boolean;
+    chatEditing?: boolean;
     serviceWorkspace?: boolean;
     serviceFieldSharing?: boolean;
     chatMentions?: boolean;

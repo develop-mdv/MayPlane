@@ -159,10 +159,19 @@ export function openStore(directory, key) {
       )
       .all()
       .map((row) => JSON.parse(row.data));
+  function orderedServers() {
+    const servers = list('servers');
+    const ids = get('settings', 'machine-order')?.ids;
+    if (!ids?.length) return servers;
+    const positions = new Map(ids.map((id, index) => [id, index]));
+    return servers.sort((a, b) =>
+      (positions.get(a.id) ?? ids.length) - (positions.get(b.id) ?? ids.length));
+  }
   return {
     db,
     get,
     list,
+    orderedServers,
     serviceInputFields,
     saveChatAttachment(sessionId, { bytes, ...metadata }) {
       db.prepare('INSERT INTO chat_attachments VALUES (?, ?, ?, ?)')
@@ -206,7 +215,7 @@ export function openStore(directory, key) {
     },
     snapshot() {
       return {
-        servers: list('servers'),
+        servers: orderedServers(),
         gitConnections: list('git_connections'),
         projects: list('projects'),
         jobs: list('jobs'),

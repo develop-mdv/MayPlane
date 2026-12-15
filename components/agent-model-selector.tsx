@@ -9,7 +9,6 @@ import {
   ChevronDown,
   LoaderCircle,
   RefreshCw,
-  UserRound,
 } from 'lucide-react';
 import type {
   AgentProvider,
@@ -279,13 +278,11 @@ export function ChatModelSettings({
   session,
   disabled,
   onAccounts,
-  accountOnly = false,
 }: {
   hub: Hub;
   session: AgentSession;
   disabled: boolean;
   onAccounts: () => void;
-  accountOnly?: boolean;
 }) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false),
@@ -295,10 +292,6 @@ export function ChatModelSettings({
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(false),
     [error, setError] = useState('');
-  const accountName = session.accountId
-    ? (hub.data.accounts || []).find((a) => a.id === session.accountId)?.name ||
-      t('Account unavailable')
-    : t('Machine account');
   return (
     <Popover
       open={open}
@@ -316,21 +309,12 @@ export function ChatModelSettings({
       <PopoverTrigger
         type="button"
         className="chat-model-trigger"
-        aria-label={accountOnly ? t('Chat account') : t('Model and reasoning')}
+        aria-label={t('Model and reasoning')}
         disabled={disabled || busy}
-        title={
-          accountOnly
-            ? accountName
-            : `${session.model || t('Agent settings')}${session.reasoning ? ` · ${t(effortName(session.reasoning))}` : ''}`
-        }
+        title={`${session.model || t('Agent settings')}${session.reasoning ? ` · ${t(effortName(session.reasoning))}` : ''}`}
       >
-        {accountOnly && <UserRound size={12} />}
-        <span>
-          {accountOnly ? accountName : session.model || t('Agent model')}
-        </span>
-        {!accountOnly && session.reasoning && (
-          <small>{t(effortName(session.reasoning))}</small>
-        )}
+        <span>{session.model || t('Agent model')}</span>
+        {session.reasoning && <small>{t(effortName(session.reasoning))}</small>}
         <ChevronDown size={12} />
       </PopoverTrigger>
       <PopoverContent align="start" side="top" className="chat-model-popup">
@@ -368,7 +352,7 @@ export function ChatModelSettings({
             sessionId={session.id}
           />
         )}
-        {open && !accountOnly && (
+        {open && (
           <AgentModelSelector
             key={accountId}
             hub={hub}
@@ -391,12 +375,7 @@ export function ChatModelSettings({
         <button
           type="button"
           className="hub-button primary"
-          disabled={
-            busy ||
-            loading ||
-            disabled ||
-            (accountOnly && accountId === (session.accountId || ''))
-          }
+          disabled={busy || loading || disabled}
           onClick={async () => {
             setBusy(true);
             setError('');
@@ -404,7 +383,8 @@ export function ChatModelSettings({
               await hub.mutate(
                 `/sessions/${session.id}`,
                 {
-                  ...(!accountOnly ? { model, reasoning } : {}),
+                  model,
+                  reasoning,
                   ...(accountId !== (session.accountId || '')
                     ? { accountId: accountId || null }
                     : {}),

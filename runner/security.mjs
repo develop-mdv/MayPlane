@@ -65,12 +65,22 @@ export function redact(text, secrets) {
   // eslint-disable-next-line no-control-regex
   return clean.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
 }
-export function serverInput(body) {
+export function serverName(value) {
   assert(
-    typeof body.name === 'string' &&
-      /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(body.name),
+    typeof value === 'string' && value.trim() && value.length <= 64,
     'Укажите имя сервера, до 64 символов',
   );
+  return value.trim();
+}
+
+export function serverNotes(value) {
+  assert(typeof value === 'string' && value.length <= 4000,
+    'Заметки могут содержать до 4000 символов');
+  return value.trim();
+}
+
+export function serverInput(body) {
+  const name = serverName(body.name);
   assert(
     typeof body.host === 'string' && isIP(body.host),
     'Укажите корректный IPv4 или IPv6 адрес',
@@ -110,7 +120,8 @@ export function serverInput(body) {
     'Укажите корректного SSH-пользователя',
   );
   return {
-    name: body.name,
+    name,
+    ...(body.notes !== undefined ? { notes: serverNotes(body.notes) } : {}),
     host: body.host,
     ...(alternateHost !== undefined ? { alternateHost } : {}),
     port,

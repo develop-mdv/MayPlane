@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Puzzle,
   LockKeyhole,
+  Pencil,
 } from 'lucide-react';
 import { useBrowserDictation } from '@/hooks/use-browser-dictation';
 import type { Server } from '@/lib/domain';
@@ -39,6 +40,7 @@ import {
   type AgentSession,
   type SessionDetail,
   type AgentApproval,
+  type AgentMessage,
   type HubProject,
   type HubService,
   type AgentProvider,
@@ -76,6 +78,7 @@ import { DraftAttachmentChip, SentAttachments, type DraftAttachment } from './ch
 import { chatAttachmentLimit, clipboardFiles } from '@/lib/chat-attachments.mjs';
 import { MentionPicker, mentionOptions } from './chat-mentions';
 import { ChatMarkdown } from './chat-markdown';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import type { WorkspaceFileReference } from '@/lib/workspace-files';
 import {
   isSshMachine,
@@ -496,21 +499,38 @@ function ApprovalCard({
   const [answers, setAnswers] = useState<Record<string, string>>({}),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  const [persisting, setPersisting] = useState<{ value: string; label: string } | null>(null);
   const ssh = a.kind === 'ssh' ? a.params.sshOperation : undefined;
   const authorization = a.params.authorization;
+  const tool = a.params.toolCall;
   const command = ssh?.action === 'exec' ? ssh.command : a.params.command;
+  const permissions = a.params.permissions ?? a.params.additionalPermissions;
+  const fileChange = a.method === 'item/fileChange/requestApproval';
+  const preview = a.params.changePreview ||
+    (a.params.changes ? JSON.stringify(a.params.changes, null, 2) : '');
+  const choices: AgentApproval['choices'] = a.kind === 'ssh' ? [
+    { value: 'decline', label: 'Decline' },
+    { value: 'accept', label: 'Permission once', primary: true },
+  ] : a.choices;
   const title = ssh?.action === 'exec'
     ? t('Execute the command on the {0} server?', ssh.machine)
     : ssh ? `${sshActions[ssh.action]} «${ssh.service}»?`
     : authorization ? t('Sign in to MCP · {0}', providerNames[session.provider])
-    : a.kind === 'input' ? t('The agent needs a reply') : t('Permission request');
-  async function answer(decision?: string) {
+    : a.kind === 'input' ? t('The agent needs a reply')
+    : fileChange ? t('Allow file changes?')
+    : a.params.networkApprovalContext ? t('Allow network access?')
+    : command ? t('Allow this command?')
+    : typeof tool?.title === 'string' && tool.title ? tool.title : t('Permission request');
+  async function answer(decision?: string | null, confirmPersistent = false) {
     setBusy(true);
+    setError('');
     try {
       await hub.mutate(`/sessions/${session.id}/approval`, {
         id: a.id,
+        version: a.version,
         decision,
         answers,
+        ...(confirmPersistent ? { confirmPersistent } : {}),
       });
       await onDone();
     } catch (e) {
@@ -529,6 +549,7 @@ function ApprovalCard({
       {a.subagent && <p>{t('Subagent ·') + ' '}{a.subagent}</p>}
       {ssh && <p>SSH · <code>{ssh.address}</code>{ssh.action !== 'exec' && <> · {ssh.machine} · <code>{ssh.source}</code></>}</p>}
       {a.params.reason && <p>{a.params.reason}</p>}
+      {a.params.cwd && <p><code>{a.params.cwd}</code></p>}
       {a.params.networkApprovalContext && (
         <p>{t('Network access:')}{' '}
           <code>
@@ -537,21 +558,18 @@ function ApprovalCard({
           </code>
         </p>
       )}
-      {!!(
-        command ||
-        a.params.grantRoot ||
-        a.params.toolCall ||
-        a.params.changes
-      ) && (
+      {!!(command || tool?.rawInput) && (
         <pre>
           {command
             ? Array.isArray(command)
               ? command.join(' ')
               : command
-            : a.params.grantRoot ||
-              JSON.stringify(a.params.toolCall || a.params.changes, null, 2)}
+            : typeof tool?.rawInput === 'string' ? tool.rawInput : JSON.stringify(tool?.rawInput, null, 2)}
         </pre>
       )}
+      {a.params.grantRoot && <p>{t('Requested path')}{' · '}<code>{a.params.grantRoot}</code></p>}
+      {!!permissions && <pre>{JSON.stringify(permissions, null, 2)}</pre>}
+      {preview && <pre>{preview}</pre>}
       {authorization ? (
         <>
           <p><strong>{authorization.host}</strong>{authorization.server && ` · ${authorization.server}`}</p>
@@ -607,35 +625,31 @@ function ApprovalCard({
           ))}
           <Submit busy={busy}>{t('Reply')}</Submit>
         </form>
+      ) : persisting ? (
+        <div className="approval-persistent">
+          <p>{t('The agent may remember this choice for future actions of this type.')}</p>
+          <div className="approval-actions">
+            <button type="button" className="hub-button" disabled={busy}
+              onClick={() => { setError(''); setPersisting(null); }}>{t('Back')}</button>
+            <button type="button" className="hub-button primary" disabled={busy}
+              onClick={() => void answer(persisting.value, true)}>{t(persisting.label)}</button>
+          </div>
+        </div>
       ) : (
         <div className="approval-actions">
-          {a.kind === 'ssh' || session.provider === 'codex' ? (
-            <>
-              <button
-                className="hub-button"
-                disabled={busy}
-                onClick={() => void answer('decline')}
-              >{t('Decline')}</button>
-              <button
-                className="hub-button primary"
-                disabled={busy}
-                onClick={() => void answer('accept')}
-              >{t('Permission once')}</button>
-            </>
-          ) : (
-            a.params.options
-              ?.filter((o) => ['allow_once', 'reject_once'].includes(o.kind))
-              .map((o) => (
-                <button
-                  key={o.optionId}
-                  disabled={busy}
-                  className={`hub-button ${o.kind === 'allow_once' ? 'primary' : ''}`}
-                  onClick={() => void answer(o.optionId)}
-                >
-                  {o.name}
-                </button>
-              ))
+          {a.method === 'session/request_permission' && !a.params.options?.some((o) => o.kind === 'reject_once') && (
+            <button type="button" className="hub-button" disabled={busy} onClick={() => void answer(null)}>{t('Cancel')}</button>
           )}
+          {choices?.map(({ value, label, primary, persistent }) => (
+            <button key={value} type="button" disabled={busy}
+              className={`hub-button ${primary ? 'primary' : ''}`}
+              onClick={() => {
+                if (persistent) {
+                  setError('');
+                  setPersisting({ value, label });
+                } else void answer(value);
+              }}>{t(label)}</button>
+          ))}
         </div>
       )}
       <ErrorText error={error} />
@@ -654,6 +668,7 @@ export function AgentChat({
   hub,
   onNewProject,
   onNewSession,
+  onOpenSession,
   onAccounts,
   onOpenService,
   onOpenChanges,
@@ -670,6 +685,7 @@ export function AgentChat({
   hub: Hub;
   onNewProject: () => void;
   onNewSession: () => void;
+  onOpenSession: (session: AgentSession) => void;
   onAccounts: () => void;
   onOpenService: (id: string) => void;
   onOpenChanges: (turnId: string) => void;
@@ -698,6 +714,10 @@ export function AgentChat({
   const [changingExecution, setChangingExecution] = useState(false);
   const [autoApproveDialog, setAutoApproveDialog] = useState<string | null>(null);
   const [executionError, setExecutionError] = useState('');
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [editing, setEditing] = useState<{ message: AgentMessage; text: string; offset: number } | null>(null);
+  const [forking, setForking] = useState(false);
+  const [editError, setEditError] = useState('');
   const [composerFocused, setComposerFocused] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsId = useId();
@@ -837,6 +857,7 @@ export function AgentChat({
   const attachmentsDisabled = !attachmentsAvailable || disabled || sending || !!session?.archived;
   const chatOnHost = session?.machineId === hub.data.localMachineId;
   const executionAvailable = !!hub.data.capabilities?.chatExecution;
+  const canEdit = hub.data.capabilities?.chatEditing && !chatBusy && !live?.nativeHandoffPending;
   const customizationsAvailable = !!hub.data.capabilities?.serviceWorkspace;
   const availableServices = session && customizationsAvailable ? hub.data.services : [];
   const customizeService = availableServices.find((service) => service.id === customizeServiceId);
@@ -1009,6 +1030,13 @@ export function AgentChat({
       setChangingExecution(false);
     }
   }
+  function chooseAutoApprove(automatic: boolean) {
+    if (!session || automatic === autoApprove) return;
+    if (automatic) {
+      setExecutionError('');
+      setAutoApproveDialog(session.id);
+    } else void changeExecution('autoApprove', false);
+  }
   async function clearSshTargets() {
     if (!session || chatBusy) return;
     setChangingMode(true);
@@ -1019,6 +1047,36 @@ export function AgentChat({
       setError((reason as Error).message);
     } finally {
       setChangingMode(false);
+    }
+  }
+  async function forkEditedMessage() {
+    if (!session || !editing || !canEdit || forking ||
+      editing.text.length > 32000 || (!editing.text.trim() && !editing.message.attachments?.length)) return;
+    const { message, text, offset } = editing;
+    setForking(true);
+    setEditError('');
+    try {
+      const attachments = await Promise.all((message.attachments || []).map(async (attachment) => {
+        const response = await fetch(`/api/hub/sessions/${session.id}/attachments/${encodeURIComponent(attachment.id)}`);
+        if (!response.ok) throw new Error(t('Could not reload the original attachments.'));
+        const file = new File([await response.blob()], attachment.name, { type: attachment.imageType || '' });
+        return { id: ++nextAttachmentId, file };
+      }));
+      if (!mounted.current) return;
+      const fork = await hub.mutate<AgentSession>(`/sessions/${session.id}/fork`, { messageId: message.id });
+      const references = (message.mentions || []).flatMap((mention) => {
+        if (mention.start === undefined || mention.end === undefined) return [];
+        const start = mention.start + offset, end = mention.end + offset;
+        return text.slice(start, end) === mention.text ? [{ ...mention, start, end }] : [];
+      });
+      let drafts = chatDrafts.get(api);
+      if (!drafts) chatDrafts.set(api, (drafts = new Map()));
+      drafts.set(fork.id, { text, mentions: references, attachments });
+      if (mounted.current) onOpenSession(fork);
+    } catch (reason) {
+      setEditError((reason as Error).message);
+    } finally {
+      setForking(false);
     }
   }
   function completeDictation(text: string, sendWhenReady: boolean) {
@@ -1135,6 +1193,27 @@ export function AgentChat({
   }
   return (
     <div className="chat-layout">
+      {editing && (
+        <Modal title={t('Edit message')}
+          description={t('Open the edited draft in a new chat. It carries recent text before this message and uses the current project files.')}
+          wide onClose={() => { if (!forking) setEditing(null); }}>
+          <form className="hub-form" onSubmit={(event) => {
+            event.preventDefault();
+            void forkEditedMessage();
+          }}>
+            <Field label={t('Message')}>
+              <textarea rows={5} value={editing.text} maxLength={32000} disabled={forking}
+                onChange={(event) => setEditing({ ...editing, text: event.target.value })} />
+            </Field>
+            <ErrorText error={editError} />
+            <div className="form-actions">
+              <button type="button" className="hub-button" disabled={forking} onClick={() => setEditing(null)}>{t('Cancel')}</button>
+              <Submit busy={forking} disabled={!canEdit || editing.text.length > 32000 ||
+                (!editing.text.trim() && !editing.message.attachments?.length)}>{t('Open edited draft')}</Submit>
+            </div>
+          </form>
+        </Modal>
+      )}
       {session && fieldPickerOpen && (
         <ChatServiceFields api={api} services={availableServices}
           initialServiceId={serviceLink?.id} initial={sharedFields}
@@ -1144,7 +1223,7 @@ export function AgentChat({
       {session && autoApproveDialog === session.id && (
         <Modal
           title={t('Turn on auto-approve?')}
-          description={t('New one-time command requests, file changes, and access extensions will be approved automatically, which can affect data and services that are running, and manually respond to queries that are already open.')}
+          description={t('New eligible tool requests will be approved once per action. Open requests, SSH actions, and sign-ins still need your response.')}
           onClose={() => {
             if (!changingExecution) setAutoApproveDialog(null);
           }}
@@ -1163,7 +1242,7 @@ export function AgentChat({
               disabled={executionDisabled}
               onClick={() => void changeExecution('autoApprove', true)}
             >
-              {changingExecution ? t('Enabling…') : t('Turn on the chat for that')}
+              {changingExecution ? t('Enabling…') : t('Enable auto-approve')}
             </button>
           </div>
         </Modal>
@@ -1412,9 +1491,16 @@ export function AgentChat({
                         .filter((batch) => batch.messageId === m.id)
                         .map(renderServiceBatch)}
                       {customizations.filter((draft) => draft.messageId === m.id).map(renderCustomization)}
-                      {canCopy && copyText && (
+                      {((canCopy && copyText) || (canEdit && m.role === 'user')) && (
                         <div className="message-actions">
-                          <CopyButton value={copyText} />
+                          {canCopy && copyText && <CopyButton value={copyText} />}
+                          {canEdit && m.role === 'user' && (
+                            <button type="button" className="icon-button" aria-label={t('Edit message')} title={t('Edit message')}
+                              onClick={() => {
+                                setEditError('');
+                                setEditing({ message: m, text: copyText, offset: copyText.length - text.length });
+                              }}><Pencil size={15} /></button>
+                          )}
                         </div>
                       )}
                     </>
@@ -1614,7 +1700,7 @@ export function AgentChat({
                   {capture.text}
                 </div>
               )}
-              {!session.archived && (sharedFields || autoApprove || harnessEnabled || drafting || customizeServiceId || sshTargets.length > 0) && (
+              {!session.archived && (sharedFields || harnessEnabled || drafting || customizeServiceId || sshTargets.length > 0) && (
                 <div className="composer-context" aria-label={t('Chat modes')}>
                   {sharedFields && (
                     <>
@@ -1627,7 +1713,6 @@ export function AgentChat({
                       {fieldsNeedRequest && !!draft.trim() && <span>{t('Send a text request to share service fields.')}</span>}
                     </>
                   )}
-                  {autoApprove && <span className="risk"><ShieldAlert size={13} />{t('Auto-approve on')}</span>}
                   {harnessEnabled && <span>Harness²</span>}
                   {drafting && <span>{t('Context of services')}</span>}
                   {customizeService && <span>{t('Card ·') + ' '}{customizeService.name}</span>}
@@ -1688,19 +1773,6 @@ export function AgentChat({
                   )}
                   {serviceLink && <button type="button" className="chat-service-trigger" onClick={() => onOpenService(serviceLink.id)}>{t('Service card') + ' '}<ArrowUpRight size={13} />
                   </button>}
-                  <ChatModelSettings
-                    accountOnly
-                    key={session.id + ':account'}
-                    hub={hub}
-                    session={live || session}
-                    disabled={
-                      disabled ||
-                      sending ||
-                      activeSession(live) ||
-                      session.archived
-                    }
-                    onAccounts={onAccounts}
-                  />
                   {executionAvailable && (
                     <>
                       <ChatExecutionSwitch
@@ -1708,27 +1780,15 @@ export function AgentChat({
                         hint={t('The agent will compare approaches, check the selected option and take into account observations from this chat.')}
                         checked={harnessEnabled}
                         disabled={chatBusy}
-                        onClick={() =>
-                          void changeExecution('harnessEnabled', !harnessEnabled)
-                        }
+                        onClick={() => void changeExecution('harnessEnabled', !harnessEnabled)}
                       />
                       <ChatExecutionSwitch
                         label={t('Auto-approve')}
-                        hint={
-                          autoApprove
-                            ? t('Disable automatic action resolution')
-                            : t('Automatically approve agent actions')
-                        }
+                        hint={t(autoApprove ? 'Disable automatic action resolution' : 'Automatically approve agent actions')}
                         checked={autoApprove}
                         disabled={executionDisabled}
                         risky
-                        onClick={() => {
-                          if (autoApprove) void changeExecution('autoApprove', false);
-                          else {
-                            setExecutionError('');
-                            setAutoApproveDialog(session.id);
-                          }
-                        }}
+                        onClick={() => chooseAutoApprove(!autoApprove)}
                       />
                     </>
                   )}
@@ -1739,7 +1799,7 @@ export function AgentChat({
                 </div>
               )}
               <div className="composer-toolbar">
-                <div>
+                <div className="composer-settings">
                   {attachmentsAvailable && !session.archived && (
                     <>
                       <input
@@ -1778,8 +1838,10 @@ export function AgentChat({
                       <span>{t('Tools')}</span>
                     </button>
                   )}
-                  <AgentIcon provider={session.provider} />
-                  <strong>{providerNames[session.provider]}</strong>
+                  <div className="composer-agent" title={providerNames[session.provider]}>
+                    <AgentIcon provider={session.provider} />
+                    <strong>{providerNames[session.provider]}</strong>
+                  </div>
                   <ChatModelSettings
                     onAccounts={onAccounts}
                     key={session.id}
@@ -1792,14 +1854,44 @@ export function AgentChat({
                       session.archived
                     }
                   />
-                  {(!autoApprove || session.provider === 'codex') && (
-                    <span className="composer-mode">
-                      <ShieldCheck size={13} />
-                      {session.mode === 'read-only'
-                        ? (autoApprove ? t('Read-only sandbox') : t('Read-only'))
-                        : (autoApprove ? t('Project sandbox') : t('Rights on request'))}
-                    </span>
+                  {executionAvailable && !session.archived && (
+                    <Popover open={permissionsOpen} onOpenChange={setPermissionsOpen}>
+                      <PopoverTrigger type="button" className="chat-model-trigger composer-permissions"
+                        data-auto={autoApprove} disabled={executionDisabled}
+                        title={t('Action approvals')} aria-label={t('Action approvals')}>
+                        {autoApprove ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
+                        <span>{autoApprove ? t('Auto-approve') : t('Ask first')}</span>
+                        <ChevronDown size={12} />
+                      </PopoverTrigger>
+                      <PopoverContent align="start" side="top" className="chat-permissions-popup">
+                        <strong>{t('Action approvals')}</strong>
+                        {session.provider === 'codex' && (
+                          <small>{session.mode === 'read-only' ? t('Read-only sandbox') : t('Project sandbox')}</small>
+                        )}
+                        <div className="chat-permissions-options">
+                          {([false, true] as const).map((automatic) => (
+                            <button type="button" key={String(automatic)}
+                              aria-pressed={automatic === autoApprove}
+                              onClick={() => {
+                                setPermissionsOpen(false);
+                                chooseAutoApprove(automatic);
+                              }}>
+                              {automatic ? <ShieldAlert size={16} /> : <ShieldCheck size={16} />}
+                              <span>
+                                <strong>{automatic ? t('Auto-approve') : t('Ask first')}</strong>
+                                <small>{automatic
+                                  ? t('Approve eligible one-time tool requests automatically.')
+                                  : t('Review each action that needs permission.')}</small>
+                              </span>
+                              {automatic === autoApprove && <Check size={15} />}
+                            </button>
+                          ))}
+                        </div>
+                      </PopoverContent>
+                    </Popover>
                   )}
+                </div>
+                <div className="composer-actions">
                   <AgentLimitsControl
                     key={`${session.id}:${live?.accountId || 'native'}`}
                     hub={hub}
@@ -1810,8 +1902,6 @@ export function AgentChat({
                     usage={currentDetail?.usage}
                     disabled={disabled}
                   />
-                </div>
-                <div className="composer-actions">
                   {(!session.archived || capture) && (
                     <button
                       type="button"

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { posixAgentCommand } from '../runner/agent-launch.mjs';
+import { processSpec } from '../runner/machine-process.mjs';
 
 const bash =
   process.platform === 'win32'
@@ -22,6 +23,18 @@ const bash =
         'bash.exe',
       )
     : '/bin/bash';
+test('agent updates resolve to their provider-specific commands and validate version arguments', () => {
+  for (const platform of ['linux', 'win32']) {
+    assert.deepEqual(processSpec('opencode', 'update', platform, '1.19.6'), {
+      executable: 'opencode', args: ['upgrade', '1.19.6'],
+    });
+    assert.throws(() => processSpec('opencode', 'update', platform, '--major'), { status: 400 });
+  }
+  assert.deepEqual(processSpec('claude', 'update', 'linux').args, ['update']);
+  assert.match(posixAgentCommand('codex', 'update', []), /https:\/\/chatgpt\.com\/codex\/install\.sh/);
+  assert.match(processSpec('claude', 'update', 'win32').args.at(-1), /https:\/\/claude\.ai\/install\.ps1/);
+  assert.match(processSpec('codex', 'update', 'win32').args.at(-1), /https:\/\/chatgpt\.com\/codex\/install\.ps1/);
+});
 test(
   'non-interactive native install is found without npm or sourcing a profile; reinstall is idempotent',
   { skip: !existsSync(bash) },

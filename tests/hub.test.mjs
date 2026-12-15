@@ -3399,3 +3399,102 @@ test('machine deletion is blocked while an agent installation is still opening',
   assert.equal((await installing).status, 202);
   assert.ok(f.store.get('servers', f.machineId));
 });
+
+test('machine notes and unrestricted display names persist independently of the connection and list order', async (t) => {
+  const f = await fixture(t);
+  const secondId = randomUUID();
+  const original = f.store.get('servers', f.machineId);
+  f.store.save('servers', { id: secondId, name: 'Offline', transport: 'connector', status: 'offline' }, {});
+  const metadata = '/machines/' + f.machineId + '/metadata';
+  const name = '🛠 Сервер #1 / тест и мониторинг';
+  const notes = 'Первая строка\nВторая строка';
+  assert.equal((await f.request(metadata, 'PATCH', { name, notes })).status, 200);
+  assert.equal((await f.request(metadata, 'PATCH', { name: 'а'.repeat(65) })).status, 400);
+  assert.equal((await f.request(metadata, 'PATCH', { notes: 'а'.repeat(4001) })).status, 400);
+  assert.deepEqual(f.store.get('servers', f.machineId), { ...original, name, notes });
+  const previousIds = [f.machineId, secondId];
+  const ids = [secondId, f.machineId];
+  assert.equal((await f.request('/machines/order', 'PATCH', { previousIds, ids })).status, 200);
+  assert.equal((await f.request('/machines/order', 'PATCH', { previousIds, ids })).status, 409);
+  assert.equal((await f.request('/machines/order', 'PATCH', { previousIds: ids, ids: [secondId, secondId] })).status, 400);
+  const snapshot = await (await fetch(f.base + '/api/state', {
+    headers: { Authorization: 'Bearer ' + f.token },
+  })).json();
+  assert.deepEqual(snapshot.servers.map(({ id }) => id), ids);
+  assert.equal(snapshot.servers[1].notes, notes);
+  assert.equal(snapshot.servers[1].secret, undefined);
+  const newId = randomUUID();
+  f.store.save('servers', { id: newId, name: 'New' }, {});
+  assert.deepEqual(f.store.snapshot().servers.map(({ id }) => id), [...ids, newId]);
+  assert.equal((await f.request(metadata, 'PATCH', { notes: '' })).status, 200);
+  assert.equal(f.store.get('servers', f.machineId).notes, '');
+});
+
+test('release checks use the installed agent release line and never start an installer', async (t) => {
+  const urls = [];
+  const f = await fixture(t, {
+    nativeVersion: '1.19.3',
+    fetchReleases: async (url) => {
+      urls.push(url);
+      return Response.json({ latest: url.includes('opencode-ai') ? '1.19.5' : '1.19.3' });
+    },
+  });
+  const base = '/machines/' + f.machineId + '/agents/';
+  const opencode = await f.request(base + 'opencode/updates');
+  assert.equal(opencode.status, 200);
+  assert.deepEqual(await opencode.json(), { installedVersion: '1.19.3', latestVersion: '1.19.5', updateAvailable: true });
+  assert.equal((await (await f.request(base + 'codex/updates')).json()).updateAvailable, false);
+  assert.deepEqual(urls, [
+    'https://registry.npmjs.org/-/package/opencode-ai/dist-tags',
+    'https://registry.npmjs.org/-/package/%40openai%2Fcodex/dist-tags',
+  ]);
+  assert.deepEqual(f.opened.map(({ operation }) => operation), ['version', 'version']);
+  const task = await f.request(base + 'opencode/update', 'POST', { confirm: true });
+  assert.equal(task.status, 202);
+  assert.equal(f.opened.find(({ operation }) => operation === 'update').updateTarget, '1.19.5');
+});
+
+test('agent maintenance scopes the active-chat check to the chosen agent and machine', async (t) => {
+  let openUpdate;
+  const opening = new Promise((resolve) => { openUpdate = resolve; });
+  let releaseUpdate;
+  const gate = new Promise((resolve) => { releaseUpdate = resolve; });
+  const f = await fixture(t, {
+    openProcess: async (_machine, { provider, operation }) => {
+      if (operation === 'update') {
+        openUpdate();
+        await gate;
+      }
+      return fakeVersion(provider);
+    },
+  });
+  const secondId = randomUUID();
+  f.store.save('servers', { id: secondId, name: 'Second', transport: 'local' }, {});
+  const saveChat = (machineId, provider, status = 'running') => {
+    const id = randomUUID();
+    f.store.save('settings', { id, recordType: 'session', machineId, provider, status, cwd: f.dir, projectId: null },
+      { messages: [], approvals: [] });
+    return id;
+  };
+  saveChat(f.machineId, 'opencode');
+  saveChat(secondId, 'codex');
+  const same = saveChat(f.machineId, 'codex', 'approval');
+  const base = '/machines/' + f.machineId + '/agents/codex/';
+  assert.equal((await f.request(base + 'install', 'POST', { confirm: true })).status, 409);
+  assert.equal((await f.request(base + 'update', 'POST', { confirm: true })).status, 409);
+  const idle = f.store.get('settings', same);
+  f.store.save('settings', { ...idle, status: 'idle' });
+  assert.equal((await f.request(base + 'install', 'POST', {})).status, 400);
+  const installing = await f.request(base + 'install', 'POST', { confirm: true });
+  assert.equal(installing.status, 202);
+  const installTask = await installing.json();
+  await waitFor(async () => (await f.request('/tasks/' + installTask.id)).json(), ({ status }) => status === 'success');
+  const updating = f.request(base + 'update', 'POST', { confirm: true });
+  await opening;
+  try {
+    assert.equal((await f.request('/sessions/' + same + '/message', 'POST', { message: 'Should wait' })).status, 409);
+  } finally {
+    releaseUpdate();
+  }
+  assert.equal((await updating).status, 202);
+});

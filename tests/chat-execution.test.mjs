@@ -557,3 +557,93 @@ test('chat modes work with Codex, OpenCode and Claude and toggle auto approval d
       }
     });
 });
+
+test('manual approvals use advertised choices and keep permission grants turn-scoped', async (t) => {
+  for (const provider of ['codex', 'claude', 'opencode'])
+    await t.test(provider, async (t) => {
+      const { request, session, processes } = await fixture(t, provider);
+      const url = '/sessions/' + session.id;
+      const codex = provider === 'codex';
+      const prompt = codex ? 'turn/start' : 'session/prompt';
+      await request(url + '/message', 'POST', { message: 'Check the project' });
+      const timeout = AbortSignal.timeout(5000);
+      while (!processes[0]?.calls.some(({ method }) => method === prompt)) {
+        timeout.throwIfAborted();
+        await new Promise(setImmediate);
+      }
+      const process = processes[0];
+      process.emit(permission('manual', codex));
+      const [pending] = (await request(url)).data.approvals;
+      const allowed = codex ? 'acceptForSession' : 'always';
+      assert.ok(pending.choices.some(({ value }) => value === allowed));
+      await assert.rejects(request(url + '/approval', 'POST', {
+        id: pending.id, version: pending.version + 1, decision: allowed,
+      }), { status: 409 });
+      await assert.rejects(request(url + '/approval', 'POST', {
+        id: pending.id, version: pending.version, decision: 'not-offered',
+      }), { status: 400 });
+      if (!codex)
+        await assert.rejects(request(url + '/approval', 'POST', {
+          id: pending.id, version: pending.version, decision: allowed,
+        }), { status: 400 });
+      await request(url + '/approval', 'POST', {
+        id: pending.id, version: pending.version, decision: allowed,
+        ...(!codex ? { confirmPersistent: true } : {}),
+      });
+      assert.deepEqual(process.calls.find(({ id }) => id === 'manual').result,
+        codex ? { decision: allowed } : { outcome: { outcome: 'selected', optionId: allowed } });
+      if (codex) {
+        const permissions = { network: { enabled: true } };
+        process.emit({ id: 'grant', method: 'item/permissions/requestApproval',
+          params: { threadId: 'native-chat', turnId: 'native-turn', permissions } });
+        const [grant] = (await request(url)).data.approvals;
+        assert.deepEqual(grant.choices.map(({ value }) => value), ['decline', 'accept']);
+        await request(url + '/approval', 'POST', { id: grant.id, decision: 'accept' });
+        assert.deepEqual(process.calls.find(({ id }) => id === 'grant').result, { permissions, scope: 'turn' });
+      }
+      assert.deepEqual((await request(url)).data.approvals, []);
+      await request(url + '/stop', 'POST');
+    });
+});
+
+test('editing starts a new native chat with text before the selected message', async (t) => {
+  for (const provider of ['codex', 'claude', 'opencode'])
+    await t.test(provider, async (t) => {
+      const { request, session, store, processes } = await fixture(t, provider);
+      const original = store.get('settings', session.id);
+      original.nativeId = 'original-native-session';
+      original.autoApprove = true;
+      original.secret.messages = [
+        { id: 'first', role: 'user', content: 'Earlier question' },
+        { id: 'result', role: 'tool', content: 'Raw tool output' },
+        { id: 'reply', role: 'assistant', content: 'Earlier answer' },
+        { id: 'edited', role: 'user', content: 'Original request' },
+        { id: 'later', role: 'assistant', content: 'Later answer' },
+      ].map((message) => ({ ...message, createdAt: session.createdAt }));
+      store.save('settings', original);
+      await assert.rejects(request('/sessions/' + session.id + '/fork', 'POST', { messageId: 'reply' }), { status: 404 });
+      const { data: fork, status } = await request('/sessions/' + session.id + '/fork', 'POST', { messageId: 'edited' });
+      const url = '/sessions/' + fork.id;
+      assert.equal(status, 201);
+      assert.equal(fork.provider, provider);
+      assert.notEqual(fork.autoApprove, true);
+      assert.deepEqual((await request(url)).data.messages.map(({ content }) => content), ['Earlier question', 'Earlier answer']);
+      assert.deepEqual((await request('/sessions/' + session.id)).data.messages, original.secret.messages);
+      await request(url + '/message', 'POST', { message: 'Revised request' });
+      const codex = provider === 'codex';
+      const promptMethod = codex ? 'turn/start' : 'session/prompt';
+      const timeout = AbortSignal.timeout(5000);
+      let prompt;
+      while (!(prompt = processes[0]?.calls.find(({ method }) => method === promptMethod))) {
+        timeout.throwIfAborted();
+        await new Promise(setImmediate);
+      }
+      assert.ok(processes[0].calls.some(({ method }) => method === (codex ? 'thread/start' : 'session/new')));
+      const input = (prompt.params.input || prompt.params.prompt)[0].text;
+      assert.match(input, /Earlier question.*Earlier answer/s);
+      assert.match(input, /Current request:\s+Revised request/);
+      assert.doesNotMatch(input, /Raw tool output|Original request|Later answer/);
+      assert.equal((await request(url)).data.messages.at(-1).content, 'Revised request');
+      await request(url + '/stop', 'POST');
+    });
+});
