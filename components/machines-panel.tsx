@@ -896,10 +896,10 @@ function ProviderPanel({
           )}
       </div>
       {updates && (
-        <p className="hub-note" role="status">{t(
+        <p className="hub-note"><output>{t(
           updates.updateAvailable ? 'Installed {0} · Latest published {1}' : 'No newer release · Installed {0}',
           updates.installedVersion, updates.latestVersion,
-        )}</p>
+        )}</output></p>
       )}
       {!machine.agentAccounts?.[provider] &&
         provider === 'opencode' &&

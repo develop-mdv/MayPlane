@@ -14,7 +14,7 @@ import { visibleServiceChatInput } from '../lib/service-chat.mjs';
 import { createHub } from '../runner/hub.mjs';
 import { openStore } from '../runner/store.mjs';
 
-function agent(operation) {
+function agent(operation, modeProvider) {
   const input = new PassThrough();
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -22,23 +22,42 @@ function agent(operation) {
   const calls = [];
   const emit = (packet) => stdout.write(JSON.stringify(packet) + '\n');
   const reply = (id, result) => emit({ id, result });
+  const nativeModes = [
+    { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' },
+    ...(modeProvider === 'claude' ? [
+      { id: 'auto', name: 'Auto' }, { id: 'bypassPermissions', name: 'Bypass permissions' },
+    ] : []),
+  ];
+  const configuration = (currentValue) => [{
+    id: 'native-mode', category: 'mode', type: 'select', currentValue,
+    options: nativeModes.map(({ id, name }) => ({ value: id, name })),
+  }];
+  const acpSetup = modeProvider === 'claude' ? { configOptions: configuration('default') }
+    : modeProvider === 'opencode' ? { modes: { currentModeId: 'default', availableModes: nativeModes } }
+    : {};
   const responses = {
     initialize: {
       protocolVersion: 1,
       agentCapabilities: { loadSession: true },
     },
     'account/read': { account: { type: 'chatgpt' } },
-    'thread/start': { thread: { id: 'native-chat' } },
-    'thread/resume': { thread: { id: 'native-chat' } },
-    'session/new': { sessionId: 'native-chat' },
-    'session/load': {},
+    'thread/start': { thread: { id: 'native-chat' }, model: 'native-model' },
+    'thread/resume': { thread: { id: 'native-chat' }, model: 'native-model' },
+    'session/new': { sessionId: 'native-chat', ...acpSetup },
+    'session/load': acpSetup,
+    'session/set_mode': {},
+    'collaborationMode/list': { data: nativeModes.map(({ id, name }) => ({
+      mode: id, name, ...(id === 'plan' ? { reasoning_effort: 'medium' } : {}),
+    })) },
     'turn/start': { turn: { id: 'native-turn' } },
     'turn/interrupt': {},
   };
   input.on('data', (bytes) => {
     const request = JSON.parse(bytes.toString());
     calls.push(request);
-    if (Object.hasOwn(responses, request.method))
+    if (request.method === 'session/set_config_option' && request.params.configId === 'native-mode')
+      reply(request.id, { configOptions: configuration(request.params.value) });
+    else if (Object.hasOwn(responses, request.method))
       reply(request.id, responses[request.method]);
     events.emit('call', request);
   });
@@ -51,7 +70,7 @@ function agent(operation) {
   return { input, stdout, stderr, events, calls, emit, reply, close() {} };
 }
 
-async function fixture(t, provider, notificationOptions) {
+async function fixture(t, provider, notificationOptions, nativeModes = false) {
   const dir = mkdtempSync(join(tmpdir(), 'mayplane-chat-execution-'));
   const store = openStore(dir, randomBytes(32));
   const machineId = randomUUID(),
@@ -66,7 +85,7 @@ async function fixture(t, provider, notificationOptions) {
     notificationOptions,
     resolveHome: async () => dir,
     openProcess: async (_, { operation }) => {
-      const p = agent(operation);
+      const p = agent(operation, nativeModes ? provider : undefined);
       if (operation === 'agent') processes.push(p);
       return p;
     },
@@ -644,6 +663,76 @@ test('editing starts a new native chat with text before the selected message', a
       assert.match(input, /Current request:\s+Revised request/);
       assert.doesNotMatch(input, /Raw tool output|Original request|Later answer/);
       assert.equal((await request(url)).data.messages.at(-1).content, 'Revised request');
+      await request(url + '/stop', 'POST');
+    });
+});
+
+test('native mode selection uses ACP settings or Codex collaboration mode without sending a slash prompt', async (t) => {
+  for (const provider of ['codex', 'claude', 'opencode'])
+    await t.test(provider, async (t) => {
+      const { request, session, processes } = await fixture(t, provider, undefined, true);
+      const url = '/sessions/' + session.id;
+      const discovery = await request(url + '/modes', 'POST');
+      assert.equal(discovery.data.current, 'default');
+      assert.ok(discovery.data.options.some(({ id }) => id === 'plan'));
+      await assert.rejects(request(url + '/modes', 'POST', { modeId: 'made-up' }), { status: 409 });
+      if (provider === 'claude') {
+        assert.ok(discovery.data.options.some(({ id }) => id === 'auto'));
+        assert.equal(discovery.data.options.find(({ id }) => id === 'bypassPermissions').dangerous, true);
+        await assert.rejects(request(url + '/modes', 'POST', { modeId: 'bypassPermissions' }), { status: 400 });
+      }
+      const selected = await request(url + '/modes', 'POST', { modeId: 'plan' });
+      assert.equal(selected.data.current, 'plan');
+      const detail = (await request(url)).data;
+      assert.equal(detail.agentMode, 'plan');
+      assert.equal(detail.autoApprove, undefined);
+      assert.deepEqual(detail.messages, []);
+      await request(url + '/message', 'POST', { message: 'Plan the change' });
+      const codex = provider === 'codex';
+      const method = codex ? 'turn/start' : 'session/prompt';
+      const timeout = AbortSignal.timeout(5000);
+      let prompt;
+      while (!(prompt = processes.at(-1)?.calls.find((call) => call.method === method))) {
+        timeout.throwIfAborted();
+        await new Promise(setImmediate);
+      }
+      if (codex) {
+        assert.deepEqual(prompt.params.collaborationMode, {
+          mode: 'plan',
+          settings: { model: 'native-model', reasoning_effort: 'medium', developer_instructions: null },
+        });
+        assert.equal(prompt.params.input[0].text, 'Plan the change');
+        const last = processes.at(-1);
+        last.emit({ id: 'plan-question', method: 'tool/requestUserInput', params: {
+          threadId: 'native-chat', turnId: 'native-turn',
+          questions: [{ id: 'scope', question: 'Which files should the plan cover?' }],
+        } });
+        const [question] = (await request(url)).data.approvals;
+        assert.equal(question.kind, 'input');
+        await request(url + '/approval', 'POST', { id: question.id, answers: { scope: 'Docs only' } });
+        assert.deepEqual(last.calls.find(({ id }) => id === 'plan-question').result, {
+          answers: { scope: { answers: ['Docs only'] } },
+        });
+      } else {
+        const last = processes.at(-1);
+        const change = last.calls.find(({ method }) => method === (
+          provider === 'claude' ? 'session/set_config_option' : 'session/set_mode'));
+        assert.deepEqual(change.params, {
+          sessionId: 'native-chat',
+          ...(provider === 'claude' ? { configId: 'native-mode', value: 'plan' } : { modeId: 'plan' }),
+        });
+        assert.equal(prompt.params.prompt[0].text, 'Plan the change');
+        last.emit({ method: 'session/update', params: {
+          sessionId: 'native-chat',
+          update: provider === 'claude' ? {
+            sessionUpdate: 'config_option_update',
+            configOptions: [{ id: 'native-mode', type: 'select', category: 'mode',
+              currentValue: 'default', options: [{ value: 'default', name: 'Manual' }] }],
+          } : { sessionUpdate: 'current_mode_update', currentModeId: 'default' },
+        } });
+        assert.equal((await request(url)).data.agentMode, 'default');
+      }
+      await assert.rejects(request(url + '/modes', 'POST', { modeId: 'default' }), { status: 409 });
       await request(url + '/stop', 'POST');
     });
 });

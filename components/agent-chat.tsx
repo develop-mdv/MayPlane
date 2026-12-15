@@ -78,6 +78,7 @@ import { DraftAttachmentChip, SentAttachments, type DraftAttachment } from './ch
 import { chatAttachmentLimit, clipboardFiles } from '@/lib/chat-attachments.mjs';
 import { MentionPicker, mentionOptions } from './chat-mentions';
 import { ChatMarkdown } from './chat-markdown';
+import { ChatAgentModes, agentModeLabel } from './chat-agent-modes';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import type { WorkspaceFileReference } from '@/lib/workspace-files';
 import {
@@ -102,14 +103,12 @@ function ChatExecutionSwitch({
   hint,
   checked,
   disabled,
-  risky = false,
   onClick,
 }: {
   label: string;
   hint: string;
   checked: boolean;
   disabled: boolean;
-  risky?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -117,12 +116,11 @@ function ChatExecutionSwitch({
       type="button"
       role="switch"
       aria-checked={checked}
-      className={`chat-execution-switch${risky ? ' risky' : ''}`}
+      className="chat-execution-switch"
       title={hint}
       disabled={disabled}
       onClick={onClick}
     >
-      {risky && <ShieldAlert size={13} aria-hidden="true" />}
       {label}
       <span className="chat-execution-track" aria-hidden="true" />
     </button>
@@ -1774,23 +1772,13 @@ export function AgentChat({
                   {serviceLink && <button type="button" className="chat-service-trigger" onClick={() => onOpenService(serviceLink.id)}>{t('Service card') + ' '}<ArrowUpRight size={13} />
                   </button>}
                   {executionAvailable && (
-                    <>
-                      <ChatExecutionSwitch
-                        label="Harness²"
-                        hint={t('The agent will compare approaches, check the selected option and take into account observations from this chat.')}
-                        checked={harnessEnabled}
-                        disabled={chatBusy}
-                        onClick={() => void changeExecution('harnessEnabled', !harnessEnabled)}
-                      />
-                      <ChatExecutionSwitch
-                        label={t('Auto-approve')}
-                        hint={t(autoApprove ? 'Disable automatic action resolution' : 'Automatically approve agent actions')}
-                        checked={autoApprove}
-                        disabled={executionDisabled}
-                        risky
-                        onClick={() => chooseAutoApprove(!autoApprove)}
-                      />
-                    </>
+                    <ChatExecutionSwitch
+                      label="Harness²"
+                      hint={t('The agent will compare approaches, check the selected option and take into account observations from this chat.')}
+                      checked={harnessEnabled}
+                      disabled={chatBusy}
+                      onClick={() => void changeExecution('harnessEnabled', !harnessEnabled)}
+                    />
                   )}
                   {(drafting || commandAttached) && (
                     <span>
@@ -1860,10 +1848,15 @@ export function AgentChat({
                         data-auto={autoApprove} disabled={executionDisabled}
                         title={t('Action approvals')} aria-label={t('Action approvals')}>
                         {autoApprove ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
-                        <span>{autoApprove ? t('Auto-approve') : t('Ask first')}</span>
+                        <span>{live?.agentMode ? t(agentModeLabel(live.agentMode))
+                          : autoApprove ? t('Auto-approve') : t('Ask first')}</span>
                         <ChevronDown size={12} />
                       </PopoverTrigger>
-                      <PopoverContent align="start" side="top" className="chat-permissions-popup">
+                      <PopoverContent align="start" side="top" className="chat-permissions-popup" aria-label={t('Action approvals')}>
+                        {permissionsOpen && hub.data.capabilities?.chatAgentModes && (
+                          <ChatAgentModes api={api} sessionId={session.id}
+                            disabled={chatBusy || !!live?.nativeHandoffPending} onChange={reload} />
+                        )}
                         <strong>{t('Action approvals')}</strong>
                         {session.provider === 'codex' && (
                           <small>{session.mode === 'read-only' ? t('Read-only sandbox') : t('Project sandbox')}</small>
