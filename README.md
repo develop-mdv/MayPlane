@@ -8,7 +8,7 @@ English · [Русский](README.ru.md)
 
 **MayPlane is a self-hosted workspace for developing and running software.** Work with Codex, Claude Code, or OpenCode in your projects, inspect files and Git changes, and keep service dashboards, logs, and machine metrics in the same workspace.
 
-[Quick start](#quick-start) · [Demo and screenshots](docs/demo.md) · [Releases](https://github.com/develop-mdv/MayPlane/releases) · [Contributing](CONTRIBUTING.md)
+[Website](https://mayplane.com/) · [Interactive demo](https://mayplane.com/demo/#sandbox) · [Quick start](#quick-start) · [Video and screenshots](docs/demo.md) · [Releases](https://github.com/develop-mdv/MayPlane/releases) · [Contributing](CONTRIBUTING.md)
 
 [![MayPlane workspace with a Codex project chat, a custom Checkout API dashboard, and live server metrics](docs/media/workspace-overview.webp)](docs/demo.md)
 

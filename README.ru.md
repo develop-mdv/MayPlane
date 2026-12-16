@@ -8,7 +8,7 @@
 
 **MayPlane — рабочее пространство для разработки и эксплуатации, которое можно развернуть у себя.** Работайте с Codex, Claude Code или OpenCode в своих проектах, просматривайте файлы и изменения Git, открывайте дашборды сервисов, логи и метрики машин в той же панели.
 
-[Быстрый старт](#быстрый-старт) · [Видео и скриншоты](docs/demo.md) · [Релизы](https://github.com/develop-mdv/MayPlane/releases) · [Участие в проекте](CONTRIBUTING.md)
+[Сайт проекта](https://mayplane.com/ru/) · [Интерактивное демо](https://mayplane.com/ru/demo/#sandbox) · [Быстрый старт](#быстрый-старт) · [Видео и скриншоты](docs/demo.md) · [Релизы](https://github.com/develop-mdv/MayPlane/releases) · [Участие в проекте](CONTRIBUTING.md)
 
 [![Рабочее пространство MayPlane с чатом Codex, дашбордом Checkout API и метриками сервера](docs/media/workspace-overview.webp)](docs/demo.md)
 
