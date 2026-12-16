@@ -15,8 +15,11 @@ LEGACY_ROUTE_SCRIPT="$CONFIG/ensure-local-ai-route.py"
 CADDY_VERSION=2.11.8
 CADDY="$PREFIX/tools/caddy-$CADDY_VERSION/caddy"
 REPO=https://github.com/develop-mdv/MayPlane.git
-MODE='' ADDRESS='' EMAIL='' LOGIN=admin PLAN=0 PRINT_CADDY=0 UPDATE=0 REVISION='' PROXY_ONLY=0
+LATEST_RELEASE_API=https://api.github.com/repos/develop-mdv/MayPlane/releases/latest
+RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+MODE='' ADDRESS='' EMAIL='' LOGIN=admin PLAN=0 PRINT_CADDY=0 UPDATE=0 REVISION='' VERSION='' PROXY_ONLY=0
 fail() { printf 'MayPlane: %s\n' "$*" >&2; exit 1; }
+valid_version() { [[ "$1" == latest || "$1" == main || "$1" =~ $RELEASE_TAG_PATTERN ]]; }
 while (($#)); do
   case "$1" in
     --mode|--address|--email|--username) (($# >= 2)) || fail "Missing value for $1"; case "$1" in --mode) MODE=$2;; --address) ADDRESS=$2;; --email) EMAIL=$2;; --username) LOGIN=$2;; esac; shift 2;;
@@ -24,17 +27,19 @@ while (($#)); do
     --print-caddy) PRINT_CADDY=1; shift;;
     --apply-proxy) PROXY_ONLY=1; shift;;
     --update) UPDATE=1; shift;;
+    --version) (($# >= 2)) && valid_version "$2" || fail '--version requires latest, main, or a release tag such as v0.2.0'; VERSION=$2; shift 2;;
     --revision) (($# >= 2)) && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || fail '--revision requires a full commit SHA'; REVISION=$2; shift 2;;
-    --help) printf 'sudo bash scripts/install.sh [--mode local|ip|domain] [--address ADDRESS] [--email EMAIL] [--username LOGIN] [--update [--revision SHA]]\n--plan / --print-caddy: show the configuration without installing\n--apply-proxy: validate and apply routes for the installed HTTPS proxy\n'; exit 0;;
+    --help) printf 'sudo bash scripts/install.sh [--mode local|ip|domain] [--address ADDRESS] [--email EMAIL] [--username LOGIN] [--version latest|main|vX.Y.Z] [--update]\n--version: choose the latest stable release (default on fresh installs), a release tag, or the main branch\n--update: reuse the saved version selection unless --version is given\n--revision SHA: with --update, require the tested main commit for CI deployment\n--plan / --print-caddy: show the configuration without installing\n--apply-proxy: validate and apply routes for the installed HTTPS proxy\n'; exit 0;;
     *) fail "Unknown option: $1";;
   esac
 done
 if ((PROXY_ONLY)); then
-  [[ -z "$MODE$ADDRESS$EMAIL$REVISION" && $LOGIN = admin && $UPDATE = 0 && $PLAN = 0 && $PRINT_CADDY = 0 ]] || fail 'Use --apply-proxy on its own'
+  [[ -z "$MODE$ADDRESS$EMAIL$REVISION$VERSION" && $LOGIN = admin && $UPDATE = 0 && $PLAN = 0 && $PRINT_CADDY = 0 ]] || fail 'Use --apply-proxy on its own'
   [[ -s "$CONFIG/mayplane.env" ]] || fail '--apply-proxy requires an existing HTTPS installation'
   UPDATE=1
 fi
 [[ -z "$REVISION" || $UPDATE = 1 ]] || fail '--revision requires --update'
+[[ -z "$REVISION" || -z "$VERSION" ]] || fail '--revision and --version cannot be combined'
 [[ -z "$REVISION" || -s "$CONFIG/mayplane.env" ]] || fail 'CI updates require an existing MayPlane installation'
 has_terminal() { (: </dev/tty) 2>/dev/null; }
 prompt() { has_terminal || fail 'Supply --mode and, where required, --address for unattended installation'; read -r -p "$1" "$2" </dev/tty; }
@@ -395,7 +400,12 @@ apply_proxy() (
   fi
 )
 if ((PRINT_CADDY)); then caddyfile; exit 0; fi
-if ((PLAN)); then printf '{"mode":"%s","address":"%s","url":"%s","bind":"127.0.0.1","port":8788,"frontendPort":8789,"automaticTls":%s,"service":"mayplane.service","data":"%s"}\n' "$MODE" "$ADDRESS" "$PUBLIC_URL" "$([[ "$MODE" = local ]] && echo false || echo true)" "$DATA"; exit 0; fi
+if ((PLAN)); then
+  planned_version=${VERSION:-latest}
+  if [[ -n "$REVISION" ]]; then planned_version=$REVISION; elif ((UPDATE)) && [[ -z "$VERSION" ]]; then planned_version=saved; fi
+  printf '{"mode":"%s","address":"%s","url":"%s","bind":"127.0.0.1","port":8788,"frontendPort":8789,"automaticTls":%s,"service":"mayplane.service","data":"%s","version":"%s"}\n' "$MODE" "$ADDRESS" "$PUBLIC_URL" "$([[ "$MODE" = local ]] && echo false || echo true)" "$DATA" "$planned_version"
+  exit 0
+fi
 [[ $(uname -s) = Linux && -d /run/systemd/system ]] || fail 'The installer requires Linux with systemd. For a local checkout, run npm ci && npm run runner:setup && npm run build && npm start.'
 [[ $EUID = 0 ]] || fail 'Run the installer with sudo'
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -451,6 +461,15 @@ if [[ -f "$CONFIG/mayplane.env" ]] && grep -qx 'MAYPLANE_DATA_DIR=/var/lib/maypl
   fi
 fi
 [[ -z "$REVISION" || -f "$STATE/mayplane.sqlite" ]] || fail 'CI updates require an existing MayPlane database'
+if [[ -z "$VERSION" ]]; then
+  VERSION=latest
+  if ((UPDATE)) && [[ -r "$CONFIG/mayplane.env" ]]; then
+    VERSION=$(sed -n 's/^MAYPLANE_INSTALL_VERSION=//p' "$CONFIG/mayplane.env")
+    # Older installs tracked main when updating.
+    VERSION=${VERSION:-main}
+    valid_version "$VERSION" || fail 'Invalid saved installation version. Select one with --version.'
+  fi
+fi
 check_port() {
   if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$1") ]]; then
     systemctl is-active --quiet "$2" && [[ -f "/etc/systemd/system/$2.service" ]] && grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$2.service" || fail "Port $1 is already in use. Free the port or choose local mode with your existing HTTPS proxy."
@@ -491,6 +510,21 @@ if [[ ! -x "$NODE_DIR/bin/node" ]]; then
 fi
 NODE="$NODE_DIR/bin/node"
 export PATH="$NODE_DIR/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+release_version=$VERSION
+if [[ -n "$REVISION" ]]; then
+  release_version=main
+elif [[ "$VERSION" == latest ]]; then
+  fetch "$LATEST_RELEASE_API" "$WORK/latest-release.json" || fail 'Could not find the latest stable MayPlane release on GitHub'
+  release_version=$("$NODE" --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const release = JSON.parse(readFileSync(process.argv[1], "utf8"));
+    if (release.draft !== false || release.prerelease !== false || typeof release.tag_name !== "string") process.exit(1);
+    process.stdout.write(release.tag_name);
+  ' "$WORK/latest-release.json") && [[ "$release_version" =~ $RELEASE_TAG_PATTERN ]] ||
+    fail 'GitHub did not return a valid stable MayPlane release tag'
+fi
+release_ref="refs/tags/$release_version"
+if [[ "$release_version" == main ]]; then release_ref=refs/heads/main; fi
 if [[ "$MODE" != local ]]; then
   "$NODE" --input-type=module -e '
     import {isIP} from "node:net"; import {lookup} from "node:dns/promises";
@@ -516,19 +550,15 @@ if [[ "$STATE_USER" == root ]]; then
 fi
 release="$PREFIX/releases/$(date -u +%Y%m%dT%H%M%S)-$RANDOM"
 install -d -o "$BUILD_USER" -g "$BUILD_USER" -m 0755 "$release"
-source_root=''
-if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then source_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); fi
-if [[ -n "$source_root" && -d "$source_root/.git" && $UPDATE = 0 ]]; then
-  git -c safe.directory="$source_root" -c core.fsmonitor=false -C "$source_root" archive --format=tar HEAD | runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" tar -xf - --no-same-owner -C "$release"
-else
-  release_git=(runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null)
-  "${release_git[@]}" clone --depth 1 --branch main -- "$REPO" "$release"
-  if [[ -n "$REVISION" ]]; then
-    main_sha=$("${release_git[@]}" -C "$release" rev-parse HEAD)
-    [[ "$main_sha" == "$REVISION" ]] || fail "main now points to $main_sha instead of the tested commit $REVISION"
-    printf 'Updating MayPlane to %s\n' "$REVISION"
-  fi
-fi
+release_git=(runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null -C "$release")
+"${release_git[@]}" init --quiet
+"${release_git[@]}" fetch --quiet --depth 1 --no-tags "$REPO" "$release_ref" ||
+  fail "Could not download MayPlane $release_version from GitHub"
+release_sha=$("${release_git[@]}" rev-parse 'FETCH_HEAD^{commit}')
+[[ -z "$REVISION" || "$release_sha" == "$REVISION" ]] ||
+  fail "main now points to $release_sha instead of the tested commit $REVISION"
+"${release_git[@]}" checkout --quiet --detach "$release_sha"
+printf 'Building MayPlane %s (%s).\n' "$release_version" "$release_sha"
 [[ -f "$release/runner/owner-auth.mjs" && -f "$release/runner/start.mjs" ]] || fail 'This revision does not support self-hosted installation'
 runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" XDG_CACHE_HOME="$BUILD_CACHE" npm --prefix "$release" ci --include=dev --no-audit --no-fund
 (cd "$release"; runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" XDG_CACHE_HOME="$BUILD_CACHE" npm run build)
@@ -581,12 +611,13 @@ if [[ -e "$STATE/mayplane.sqlite" ]]; then
   runuser -u "$STATE_USER" -- "$NODE" --input-type=module -e 'import {DatabaseSync,backup} from "node:sqlite";import {chmodSync} from "node:fs";const db=new DatabaseSync(process.argv[1],{readOnly:true});const out=process.argv[2];await backup(db,out);db.close();chmodSync(out,0o600);' "$STATE/mayplane.sqlite" "$BACKUPS/before-install-$(date -u +%Y%m%dT%H%M%S).sqlite"
 fi
 if [[ -f "$CONFIG/mayplane.env" ]]; then
-  sed -E '/^(MAYPLANE_(ENCRYPTION_KEY|DATA_DIR|ACCESS_MODE|PUBLIC_URL|ACME_EMAIL|TLS_MANAGED|TRUST_PROXY)|HOST|PORT|MAYPLANE_WEB_PORT)=/d' "$CONFIG/mayplane.env" > "$WORK/mayplane.env"
+  sed -E '/^(MAYPLANE_(ENCRYPTION_KEY|DATA_DIR|ACCESS_MODE|INSTALL_VERSION|PUBLIC_URL|ACME_EMAIL|TLS_MANAGED|TRUST_PROXY)|HOST|PORT|MAYPLANE_WEB_PORT)=/d' "$CONFIG/mayplane.env" > "$WORK/mayplane.env"
 fi
 cat >> "$WORK/mayplane.env" <<EOF
 MAYPLANE_ENCRYPTION_KEY=$key
 MAYPLANE_DATA_DIR=$STATE
 MAYPLANE_ACCESS_MODE=$MODE
+MAYPLANE_INSTALL_VERSION=$VERSION
 MAYPLANE_PUBLIC_URL=$PUBLIC_URL
 MAYPLANE_ACME_EMAIL=$EMAIL
 MAYPLANE_TLS_MANAGED=$([[ "$MODE" = local ]] && echo false || echo true)
@@ -658,4 +689,5 @@ elif [[ -f "$PROXY_UNIT" ]]; then
 fi
 printf '\nMayPlane is ready: %s\n' "$PUBLIC_URL"
 [[ "$MODE" = local ]] || printf 'Caddy automatically obtains and renews certificates. Storage: /var/lib/mayplane-proxy.\n'
-printf 'Update: sudo bash %s/current/scripts/install.sh --update\nDiagnostics: sudo -u %s env MAYPLANE_ENV_FILE=%s/mayplane.env %s/node/bin/node %s/current/runner/doctor.mjs\n' "$PREFIX" "$STATE_USER" "$CONFIG" "$PREFIX" "$PREFIX"
+printf 'Installation and updates: https://github.com/develop-mdv/MayPlane/blob/main/docs/self-hosting.md#updates-and-diagnostics\n'
+printf 'Diagnostics: sudo -u %s env MAYPLANE_ENV_FILE=%s/mayplane.env %s/node/bin/node %s/current/runner/doctor.mjs\n' "$STATE_USER" "$CONFIG" "$PREFIX" "$PREFIX"

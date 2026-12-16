@@ -105,6 +105,17 @@ const install = (...args) =>
     encoding: 'utf8',
     timeout: 10000,
   });
+test('installer previews the selected version without contacting GitHub', { skip: !hasBash }, () => {
+  const planVersion = (...args) =>
+    JSON.parse(install('--mode', 'local', '--plan', ...args)).version;
+
+  assert.equal(planVersion(), 'latest');
+  assert.equal(planVersion('--version', 'latest'), 'latest');
+  assert.equal(planVersion('--version', 'v0.2.0'), 'v0.2.0');
+  assert.equal(planVersion('--version', 'main'), 'main');
+  assert.equal(planVersion('--update'), 'saved');
+  assert.equal(planVersion('--update', '--version', 'v0.2.0'), 'v0.2.0');
+});
 test(
   'installer plans are read-only, loopback-bound, with automatic TLS only for public modes',
   { skip: !hasBash },
@@ -171,6 +182,12 @@ test(
       ['--update', '--revision', 'main'],
       ['--update', '--revision', 'a'.repeat(39)],
       ['--revision', 'a'.repeat(40)],
+      ['--version'],
+      ['--version', '--help'],
+      ['--version', 'refs/heads/main'],
+      ['--version', 'v0.2.0;id'],
+      ['--update', '--revision', 'a'.repeat(40), '--version', 'main'],
+      ['--apply-proxy', '--version', 'main'],
       ['--email', 'evil@example.com\nadmin off'],
     ]) {
       const result = spawnSync(

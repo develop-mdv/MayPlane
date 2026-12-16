@@ -2,27 +2,33 @@
 
 English · [Русский](self-hosting.ru.md)
 
-MayPlane runs as a single-owner panel. The system installer targets Ubuntu and Debian with systemd on amd64 and arm64. For a local checkout with Node.js 24 LTS, follow the [README](../README.md#run-from-a-checkout).
+MayPlane runs as a single-owner panel. The system installer targets Ubuntu and Debian with systemd on amd64 and arm64.
 
-## Install from main in one command
+## Install in one command
 
-Run this on an Ubuntu or Debian computer or VPS. The command downloads the installer, which fetches the current upstream `main` branch:
+Run this on an Ubuntu or Debian computer or VPS. The installer uses the [latest stable release](https://github.com/develop-mdv/MayPlane/releases/latest), installs Node.js 24, and sets up the `mayplane.service` systemd service.
 
 ```sh
 ( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" )
 ```
 
-## Install a release
+Save the owner username and generated password printed on first install. Change them under **Settings → Panel access**. The installer also registers a loopback SSH connection for the panel host.
+
+### Choose a version
+
+Add a flag after `sudo bash "$installer"`, before the closing parenthesis in the command above.
+
+| Flag | Version installed |
+| --- | --- |
+| Omitted or `--version latest` | Latest stable GitHub release |
+| `--version v0.2.0` | Exact Git tag, here `v0.2.0` |
+| `--version main` | Latest commit from the development branch |
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
-cd MayPlane
-bash scripts/install.sh --help
-bash scripts/install.sh --mode local --plan
-sudo bash scripts/install.sh
+( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" --version v0.2.0 )
 ```
 
-The installer builds the committed revision you checked out. It installs a Node.js 24 runtime and creates the `mayplane.service` systemd service. Save the owner username and generated password printed on first install. Change them under **Settings → Panel access**. The installer also registers a loopback SSH connection for the panel host.
+### Access modes
 
 | Mode | Browser URL | Requirements |
 | --- | --- | --- |
@@ -46,13 +52,33 @@ ssh -N -L 8788:127.0.0.1:8788 admin@panel.example.com
 
 ## Updates and diagnostics
 
-Read the [release notes](https://github.com/develop-mdv/MayPlane/releases) before updating. The system installer's update command tracks the current upstream `main` branch. It snapshots the database, retains the encryption key and account, and restarts the running services. Schedule the update around active chats and terminals.
+Read the [release notes](https://github.com/develop-mdv/MayPlane/releases) before updating. The installer snapshots the database, retains the encryption key and account, and restarts the running services. Schedule the update around active chats and terminals.
 
 ```sh
-sudo bash /opt/mayplane/panel/current/scripts/install.sh --update
+( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" --update )
+```
+
+With `--update`, the installer reuses the saved selection. A stable install follows new stable releases, a pinned tag stays pinned, and `main` tracks the development branch. Older installs without a saved selection keep their previous update behavior of following `main`. Add `--version latest` to the update command to switch to stable, or pass a specific tag. Review database compatibility before moving to an older version.
+
+```sh
 systemctl status mayplane
 sudo journalctl -u mayplane -u mayplane-proxy -n 80
 ```
+
+## Run from a checkout
+
+Install **Node.js 24 LTS** and Git. Clone the release with the first two lines, or open your existing checkout and start with `npm ci`.
+
+```sh
+git clone --branch v0.2.2 --depth 1 https://github.com/develop-mdv/MayPlane.git
+cd MayPlane
+npm ci --include=dev
+npm run runner:setup
+npm run build
+npm start
+```
+
+Open [http://127.0.0.1:8788](http://127.0.0.1:8788) and sign in with the credentials printed by setup. For hot reload, see the [contribution guide](../CONTRIBUTING.md#development).
 
 ### Update a checkout
 
@@ -60,7 +86,7 @@ Stop the running panel and [back up its data and configuration](#data-backup-and
 
 ```sh
 git fetch --tags origin
-git switch --detach v0.2.1
+git switch --detach v0.2.2
 npm ci --include=dev
 npm run build
 npm start

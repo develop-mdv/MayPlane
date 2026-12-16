@@ -12,18 +12,25 @@
 ( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" )
 ```
 
-Этот способ устанавливает текущую версию ветки `main`.
+Команда устанавливает [последний стабильный релиз](https://github.com/develop-mdv/MayPlane/releases/latest).
 
-### Установка по тегу
+### Выбор версии
+
+Добавьте флаг после `sudo bash "$installer"` перед закрывающей скобкой в команде выше.
+
+| Флаг | Что установится |
+| --- | --- |
+| Без флага или `--version latest` | Последний стабильный релиз GitHub |
+| `--version v0.2.0` | Точный тег, в этом примере `v0.2.0` |
+| `--version main` | Последний коммит ветки разработки |
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
-cd MayPlane
-bash scripts/install.sh --help
-sudo bash scripts/install.sh
+( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" --version v0.2.0 )
 ```
 
-Установщик использует коммит из клона. Обновление через `--update` берёт текущую версию ветки `main`.
+### Режим доступа
+
+Если установщик уже скачан, его можно запустить с параметрами режима доступа.
 
 Режим можно передать сразу:
 
@@ -144,8 +151,13 @@ sudo bash -c 'set -eu; umask 077; out=/root/mayplane-backup-$(date -u +%Y%m%dT%H
 
 ## Обновления и диагностика
 
+При запуске с `--update` установщик использует сохранённый выбор. Стабильная установка получает новые стабильные релизы, установка по тегу остаётся на нём, а `main` обновляется из ветки разработки. Старые установки без сохранённого выбора продолжают обновляться из `main`. Добавьте `--version latest`, чтобы перейти на стабильные релизы, или укажите нужный тег. Перед переходом на более раннюю версию проверьте совместимость базы.
+
 ```sh
-sudo bash /opt/mayplane/panel/current/scripts/install.sh --update
+( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" --update )
+```
+
+```sh
 sudo systemctl status mayplane mayplane-proxy
 sudo journalctl -u mayplane -u mayplane-proxy -n 100
 sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/panel/node/bin/node /opt/mayplane/panel/current/runner/doctor.mjs
@@ -153,7 +165,22 @@ sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/
 
 Обновление сохраняет login/password, ключ базы и хранилище TLS, собирает отдельный release и переключает ссылку после сборки. Перед обновлением завершите активные ходы и консоли: перезапуск прерывает процессы агентов, самоповтора запросов нет. Коннекторы обновляйте из той же версии отдельно. Изменить режим можно повторным запуском с `--mode ... --address ...`; хранилище данных остаётся прежним.
 
-Локальная установка на Windows/macOS/Linux: `npm ci`, `npm run runner:setup`, `npm run build`, `npm start`. Веб-панель слушает loopback. Чтобы добавить компьютер из общей локальной сети, откройте **Серверы → Подключить компьютер** и выберите IP хоста. При создании первой команды MayPlane открывает отдельный TLS-порт 8790 на этом адресе для установки и WSS-коннекторов. Настройка сохраняется после перезапуска панели. Отключить локальный доступ можно в том же окне. Режим разработки — отдельные `npm run runner` и `npm run dev -- --port 3000`; публикуйте production-сборку.
+## Запуск из репозитория
+
+Установите **Node.js 24 LTS** и Git. Первые две строки скачивают релиз. Если клон уже есть, откройте его каталог и начните с `npm ci`.
+
+```sh
+git clone --branch v0.2.2 --depth 1 https://github.com/develop-mdv/MayPlane.git
+cd MayPlane
+npm ci --include=dev
+npm run runner:setup
+npm run build
+npm start
+```
+
+Откройте [http://127.0.0.1:8788](http://127.0.0.1:8788) и войдите с данными, которые покажет команда настройки. Горячая перезагрузка описана в [руководстве для разработчиков](../CONTRIBUTING.md#development).
+
+Чтобы подключить компьютер из той же локальной сети, откройте **Серверы → Подключить компьютер** и выберите IP хоста. При создании первой команды MayPlane открывает отдельный TLS-порт 8790 на этом адресе для установки коннекторов и WSS. Отключить локальный доступ можно в том же окне.
 
 ### Обновление из репозитория
 
@@ -161,7 +188,7 @@ sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/
 
 ```sh
 git fetch --tags origin
-git switch --detach v0.2.1
+git switch --detach v0.2.2
 npm ci --include=dev
 npm run build
 npm start
