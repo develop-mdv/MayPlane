@@ -4,15 +4,13 @@
 
 The demo follows **Checkout API**, a service in the fictional **Orbit Store** project.
 
-## Watch the walkthrough
+## Watch the demo
 
-[Desktop walkthrough (MP4)](https://github.com/develop-mdv/MayPlane/releases/download/v0.2.0/mayplane-walkthrough-voiced-en.mp4) · [Mobile clip (MP4)](https://github.com/develop-mdv/MayPlane/releases/download/v0.2.0/mayplane-mobile-voiced-en.mp4)
+[Full walkthrough · 40 seconds](media/mayplane-demo.mp4?raw=true) · [Vertical short · 16 seconds](media/mayplane-short.mp4?raw=true) · [Watch on the website](https://mayplane.com/demo/)
 
-The walkthrough follows an HTTP 503 from the server’s resource charts to a Docker Compose service’s logs. In the linked project, an agent summarizes the connection pool timeouts and suggests a read-only follow-up. The desktop walkthrough also shows the custom Checkout API dashboard.
+The full walkthrough follows a sample Checkout API returning HTTP 503: inspect the server and service dashboards, read the Docker Compose logs, and see what Codex suggests checking next. The vertical short focuses on the connection-pool bottleneck. Both have English narration and on-screen captions.
 
-[![Demo chat showing Codex's explanation of the Checkout API's 503 responses](media/agent-diagnosis.webp)](https://github.com/develop-mdv/MayPlane/releases/download/v0.2.0/mayplane-walkthrough-voiced-en.mp4)
-
-[Desktop subtitles (WebVTT)](https://github.com/develop-mdv/MayPlane/releases/download/v0.2.0/mayplane-walkthrough-voiced-en.vtt) · [Mobile subtitles (WebVTT)](https://github.com/develop-mdv/MayPlane/releases/download/v0.2.0/mayplane-mobile-voiced-en.vtt)
+[![Demo chat showing Codex's explanation of the Checkout API's 503 responses](media/agent-diagnosis.webp)](media/mayplane-demo.mp4?raw=true)
 
 ## Install and start locally
 
