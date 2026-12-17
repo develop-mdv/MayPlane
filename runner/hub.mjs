@@ -91,7 +91,9 @@ import {
 } from '../lib/service-chat.mjs';
 import {
   addServiceConversationBatch,
+  inspectConversationTargets,
   serviceConversationInput,
+  serviceConversationTargets,
 } from './service-conversation.mjs';
 import {
   removalPlan,
@@ -578,7 +580,13 @@ export function createHub(
     if (complete && session.secret.messages.some((message) => turn.messages.has(message.id) && message.content.trim())) {
       if (turn.customization) addCustomizationDraft(session, turn);
       else {
-        addServiceConversationBatch(session, turn.messages, (fields) => services.chatDraft(fields, session));
+        addServiceConversationBatch(session, turn.messages, (fields, requestedMachineId) => {
+          if (!turn.panelTargets) return services.chatDraft(fields, session);
+          const target = turn.panelTargets.get(requestedMachineId ?? session.machineId);
+          assert(target && findMachine(target.machineId),
+            'Выберите сервер для карточки через @ и запросите новый черновик.');
+          return services.chatDraft(fields, session, target.machineId, target);
+        });
       }
       return;
     }
@@ -1258,6 +1266,7 @@ export function createHub(
   }
   async function releaseRuntime(runtime) {
     if (runtime.cleanupPromise) return runtime.cleanupPromise;
+    runtime.serviceTurn?.inventory?.abort();
     const release = runtime.releaseAccount;
     runtime.releaseAccount = null;
     runtime.managedClose = true;
@@ -2191,6 +2200,7 @@ export function createHub(
         assert(typeof body?.active === 'boolean', 'Укажите режим оформления');
         send(publicRecord(updateSession(s.id, (x) => {
           x.serviceDrafting = body.active;
+          if (!body.active) delete x.secret.serviceDraftTargets;
         })));
         return true;
       }
@@ -2218,7 +2228,10 @@ export function createHub(
           const saved = x.secret.serviceBatches.find((entry) => entry.id === batchId);
           for (const { id, ...result } of receipts)
             saved.cards.find((card) => card.id === id).result = result;
-          if (saved.cards.every((card) => card.result)) x.serviceDrafting = false;
+          if (saved.cards.every((card) => card.result)) {
+            x.serviceDrafting = false;
+            delete x.secret.serviceDraftTargets;
+          }
         });
       });
       send({ results });
@@ -2768,6 +2781,20 @@ export function createHub(
             const serviceTurn = drafting || (customization && !acpCommand) ? { messages: new Set() } : null;
             if (serviceTurn && customization) serviceTurn.customization = customization;
             r.serviceTurn = serviceTurn;
+            if (drafting && sessionMachine.transport === 'local') {
+              const eligible = store.list('servers').filter(({ id }) => !deletingMachines.has(id));
+              const selected = serviceConversationTargets(
+                message, s, eligible, rawMentions, defaultTargets,
+              );
+              updateSession(s.id, (x) => { x.secret.serviceDraftTargets = selected; });
+              const inventory = new AbortController();
+              serviceTurn.inventory = inventory;
+              serviceTurn.panelTargets = await inspectConversationTargets(
+                selected, sessionMachine, findMachine, services.discover, inventory.signal,
+              );
+              delete serviceTurn.inventory;
+              if (r.cancelled || r.rpc.dead || r.serviceTurn !== serviceTurn || !canUpdateSession(s.id)) return;
+            }
             const task = acpCommand
               ? agentCommand.text
               : customization
@@ -2778,6 +2805,7 @@ export function createHub(
                   s.projectId ? load(s.projectId, 'workspace') : null,
                   services.list(),
                   command,
+                  serviceTurn.panelTargets,
                 )
                 : agentCommand?.text ?? message;
             const input = !acpCommand && (mentions.length || defaultTargets.length)
@@ -2909,6 +2937,7 @@ export function createHub(
           r?.autoApproved > 0 || s.autoApprove === true;
         if (r) {
           r.cancelled = true;
+          r.serviceTurn?.inventory?.abort();
           r.serviceTurn = null;
           clearTurnTimer(r);
         }

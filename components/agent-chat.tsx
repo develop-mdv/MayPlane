@@ -1166,6 +1166,7 @@ export function AgentChat({
           batch={batch}
           sessionId={session.id}
           hub={hub}
+          machines={machines}
           disabled={chatBusy}
           onRefresh={reload}
           onOpen={onOpenService}
@@ -1782,7 +1783,10 @@ export function AgentChat({
                   )}
                   {(drafting || commandAttached) && (
                     <span>
-                      {providerNames[session.provider]}{' ' + t('it uses the context of this chat, and you can also send a link to the repository.')}</span>
+                      {chatOnHost
+                        ? t('Name the server or select it with @. You can also send a repository link.')
+                        : providerNames[session.provider] + ' ' + t('it uses the context of this chat, and you can also send a link to the repository.')}
+                    </span>
                   )}
                 </div>
               )}

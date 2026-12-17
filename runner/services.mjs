@@ -475,13 +475,33 @@ export function createServices({
     refreshAfterChange(previous, updated);
   }
 
-  function chatDraft(body, session) {
-    const selected = machine(session.machineId);
+  function chatDraft(body, session, machineId = session.machineId, target) {
+    const selected = machine(machineId);
     const service = serviceInput(body, selected);
+    if (target && selected.id !== session.machineId) {
+      const candidates = new Map(
+        (target.candidates || []).map((candidate) => [sourceKey(candidate.source), candidate]),
+      );
+      const sources = serviceSources(service);
+      assert(
+        sources.every((source) => candidates.has(sourceKey(source))),
+        'Источник мониторинга не найден на выбранном сервере.',
+      );
+      const directories = new Set(
+        sources.map((source) => candidates.get(sourceKey(source)).directory),
+      );
+      if (!service.directory && directories.size === 1)
+        service.directory = directories.values().next().value;
+    }
     const projects = store
       .list('settings')
       .filter((entry) => entry.recordType === 'workspace');
-    const explicit = projects.find((entry) => entry.id === session.projectId);
+    const projectId = target?.projects.size === 1
+      ? target.projects.values().next().value
+      : session.projectId;
+    const explicit = projects.find(
+      (entry) => entry.id === projectId && entry.machineId === selected.id,
+    );
     const sameDirectory =
       service.directory &&
       projects.find(
@@ -495,7 +515,11 @@ export function createServices({
       );
     const key = repoKey(service.repo);
     const sameRepo = key
-      ? projects.filter((entry) => repoKey(entry.repo) === key)
+      ? projects.filter(
+          (entry) =>
+            (selected.id === session.machineId || entry.machineId === selected.id) &&
+            repoKey(entry.repo) === key,
+        )
       : [];
     const { id: _id, recordType: _type, createdAt: _at, ...fields } = service;
     return {
@@ -508,18 +532,17 @@ export function createServices({
     };
   }
 
-  function saveChatDrafts(machineId, cards, finish) {
-    const selected = machine(machineId);
-    const existing = listServices(store).filter(
-      (service) => service.machineId === machineId,
-    );
+  function saveChatDrafts(sessionMachineId, cards, finish) {
+    const existing = listServices(store);
     const created = [];
     const fieldAdditions = [];
     const receipts = cards.map((card) => {
       if (card.result) return { id: card.id, ...card.result };
+      const selected = machine(card.fields.machineId ?? sessionMachineId);
       const service = input(card.fields, selected);
+      const onMachine = existing.filter((item) => item.machineId === selected.id);
       const keys = sourceKeys(service);
-      const conflicts = existing.filter((item) => sharesSource(item, service));
+      const conflicts = onMachine.filter((item) => sharesSource(item, service));
       const sameManual = (item) =>
         !serviceSources(item).length &&
         !keys.length &&
@@ -528,7 +551,7 @@ export function createServices({
       const match =
         conflicts.find((item) =>
           keys.every((key) => sourceKeys(item).includes(key)),
-        ) || existing.find(sameManual);
+        ) || onMachine.find(sameManual);
       assert(
         match || !conflicts.length,
         'Часть компонентов уже привязана к «' +
@@ -542,7 +565,9 @@ export function createServices({
       }
       assert(
         !created.some(
-          (item) => sharesSource(item, service) || sameManual(item),
+          (item) =>
+            item.machineId === selected.id &&
+            (sharesSource(item, service) || sameManual(item)),
         ),
         'В выбранных карточках повторяются компоненты или названия ручных сервисов.',
         409,
@@ -557,13 +582,12 @@ export function createServices({
         inputFields.addProposed(serviceId, definitions);
       finish(receipts);
     });
-    if (created.some(watches))
-      void refreshMachine(selected.id, { force: true, repeat: true });
+    for (const id of new Set(created.filter(watches).map((service) => service.machineId)))
+      void refreshMachine(id, { force: true, repeat: true });
     return receipts;
   }
 
-  async function discover(body) {
-    const selected = machine(body.machineId);
+  async function discover(selected, signal = controller.signal) {
     const services = new Map(
       listServices(store)
         .filter((s) => s.machineId === selected.id)
@@ -587,7 +611,7 @@ export function createServices({
         );
         return { candidates, warnings: inventory.warnings };
       },
-      controller.signal,
+      signal,
     );
   }
 
@@ -606,7 +630,7 @@ export function createServices({
         return true;
       }
       if (path === root + '/discover') {
-        send(await discover(body));
+        send(await discover(machine(body.machineId)));
         return true;
       }
       if (path === root + '/refresh') {
@@ -673,6 +697,7 @@ export function createServices({
     saveCustomization,
     chatDraft,
     saveChatDrafts,
+    discover,
     refreshMachine,
     list: () => listServices(store).map(snapshotOf),
     forgetServices(ids) {

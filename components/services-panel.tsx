@@ -333,10 +333,11 @@ function ServiceWorkspaceLinks({ projects, chats, onProject, onChat }: {
   );
 }
 
-function ServiceExtraDetails({ service, canCustomize, onCustomize }: {
+function ServiceExtraDetails({ service, api, onCustomize, canCustomize }: {
   service: HubService;
+  api: Hub['api'];
   canCustomize: boolean;
-  onCustomize: () => void;
+  onCustomize?: () => void;
 }) {
   const { t } = useLanguage();
   const { customization } = service;
@@ -347,17 +348,20 @@ function ServiceExtraDetails({ service, canCustomize, onCustomize }: {
     <section className="detail-card service-detail-card service-extra-details">
       <div className="service-related-heading">
         <h2>{customization?.design ? t('Service card design') : t('Fields and metrics')}</h2>
-        <button type="button" className="hub-button" disabled={!canCustomize} onClick={onCustomize}>
-          <Settings2 size={15} /> {customization?.design ? t('Change the design') : t('Put it in a chat')}
-        </button>
+        {onCustomize && (
+          <button type="button" className="hub-button" disabled={!canCustomize} onClick={onCustomize}>
+            <Settings2 size={15} /> {customization?.design ? t('Change the design') : t('Put it in a chat')}
+          </button>
+        )}
       </div>
-      {!hasWidgets && (
+      {!hasWidgets && onCustomize && (
         <p className="hub-note">{t('Add your design, information and app indicators.')}</p>
       )}
       {hasWidgets && <ServiceDashboard configuration={customization} subject={service} values={service.customMetricValues} />}
       {hasMetrics && (customization?.metricsMachineId !== service.machineId ? (
         <p className="hub-note">{t('Update the metrics source after switching machines.')}</p>
       ) : service.customMetricError && <p className="hub-note">{service.customMetricError}</p>)}
+      <ServiceInputFields key={service.id} serviceId={service.id} api={api} />
     </section>
   );
 }
@@ -456,13 +460,13 @@ function ServiceDetails({
         service.memoryBytes != null ? formatBytes(service.memoryBytes, locale) : null,
     },
   ].filter((metric) => metric.value != null);
-  const extraDetails = workspaceAvailable && (
-    <ServiceExtraDetails service={service} canCustomize={connected} onCustomize={() => {
+  const extraDetails = (
+    <ServiceExtraDetails service={service} api={api} canCustomize={connected} onCustomize={workspaceAvailable ? () => {
       const available = chats.filter((chat) => !chat.archived && !activeSession(chat));
       const chat = available.find((entry) => entry.serviceId === service.id) || available[0];
       if (chat) onOpenChat(chat, service.id);
       else onNewChat(true);
-    }} />
+    } : undefined} />
   );
   return (
     <>
@@ -528,7 +532,7 @@ function ServiceDetails({
         />
       ) : (
         <div className="service-details-grid">
-          {service.customization?.design && extraDetails}
+          {extraDetails}
           <section className="detail-card service-detail-card">
             <h2>{t('Location')}</h2>
             <dl className="service-details">
@@ -767,8 +771,6 @@ function ServiceDetails({
             )}
             <ErrorText error={error} />
           </section>
-          {!service.customization?.design && extraDetails}
-          <ServiceInputFields key={service.id} serviceId={service.id} api={api} />
         </div>
       )}
     </>

@@ -124,6 +124,7 @@ function fixture(t, provider = 'opencode') {
   const store = openStore(directory, randomBytes(32));
   const machineId = randomUUID(),
     projectId = randomUUID(),
+    host = randomUUID(),
     dev = randomUUID();
   const messages = [],
     calls = [],
@@ -137,6 +138,11 @@ function fixture(t, provider = 'opencode') {
   store.save(
     'servers',
     { id: machineId, name: 'Test VPS', transport: 'ssh', platform: 'linux' },
+    {},
+  );
+  store.save(
+    'servers',
+    { id: host, name: 'Panel Host', transport: 'local', platform: 'linux' },
     {},
   );
   store.save(
@@ -159,7 +165,7 @@ function fixture(t, provider = 'opencode') {
   const hub = createHub(new EventEmitter(), store, {
     resolveHome: async () => '/home/owner',
     openProcess: async (machine, options) => {
-      assert([machineId, dev].includes(machine.id));
+      assert([machineId, dev, host].includes(machine.id));
       assert.equal(options.provider, provider);
       return fakeAgent(
         () => {
@@ -172,7 +178,7 @@ function fixture(t, provider = 'opencode') {
     },
     serviceOptions: {
       withMachine: async (machine, work) => {
-        assert.equal(machine.id, machineId);
+        assert([machineId, host].includes(machine.id));
         return work(async (file, args) => {
           calls.push([file, ...args]);
           if (file === 'curl') {
@@ -239,6 +245,7 @@ function fixture(t, provider = 'opencode') {
   }
   return {
     machineId,
+    host,
     dev,
     projectId,
     provider,
@@ -248,6 +255,58 @@ function fixture(t, provider = 'opencode') {
     request,
   };
 }
+
+test('panel chat discovers named servers and preserves bindings across replies and mixed saves', async (t) => {
+  const f = fixture(t, 'codex');
+  const path = await chat(f, { machineId: f.host });
+  const local = { name: 'Локальный сайт', machineId: f.host, sources: [web] };
+  const remote = { name: 'Удалённый сайт', machineId: f.machineId, sources: [web], repo };
+  await turn(f, path, '/services Оформи сайт на Test VPS и Panel Host', 'Уточни название.');
+  const ready = await turn(f, path, 'Назови его сайтом.', format([
+    local,
+    remote,
+    { name: 'Невыбранная машина', machineId: f.dev },
+    { ...remote, sources: [{ type: 'systemd', unit: 'wrong.service' }] },
+  ]));
+  const prompt = f.messages.findLast(({ method }) => method === 'turn/start').params.input[0].text;
+  assert(prompt.includes('"name":"Test VPS"'));
+  assert(prompt.includes(JSON.stringify(web)));
+  const [batch] = ready.serviceBatches;
+  assert.deepEqual(batch.cards.map(({ fields }) => fields.machineId), [f.host, f.machineId]);
+  assert.equal(batch.cards[1].fields.projectId, null);
+  assert.equal(batch.warnings.length, 2);
+  const save = path + '/service-drafts/' + batch.id + '/save';
+  const ids = batch.cards.map(({ id }) => id);
+  const saved = await f.request(save, 'POST', { ids });
+  assert.equal(saved.status, 200, saved.data.error);
+  assert.deepEqual(await f.request(save, 'POST', { ids }), saved);
+  assert.deepEqual(
+    new Set((await f.request()).data.services.map(({ machineId }) => machineId)),
+    new Set([f.host, f.machineId]),
+  );
+  const monitored = await waitFor(
+    () => f.request('/services/' + saved.data.results[1].serviceId),
+    (service) => service.status === 'running',
+  );
+  assert.deepEqual(monitored.source, web);
+  assert.equal(monitored.machineId, f.machineId);
+});
+
+test('panel chat uses a structured server mention even if the message uses an alias', async (t) => {
+  const f = fixture(t);
+  const path = await chat(f, { machineId: f.host });
+  const message = '/services Оформи приложение на @dev';
+  const ready = await turn(f, path, message, format([
+    { name: 'Черновик без нужного сервера' },
+    { name: 'Приложение', machineId: f.dev },
+  ]), {
+    mentions: [{ kind: 'machine', id: f.dev, start: message.indexOf('@'), end: message.length }],
+  });
+  const [batch] = ready.serviceBatches;
+  assert.equal(batch.warnings.length, 1);
+  assert.equal(batch.cards[0].fields.machineId, f.dev);
+  assert.equal(batch.cards[0].fields.source.type, 'manual');
+});
 
 async function waitFor(read, condition) {
   for (let i = 0; i < 100; i++) {
