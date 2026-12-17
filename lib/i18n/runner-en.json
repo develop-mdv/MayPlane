@@ -1,4 +1,6 @@
 {
+  "Выберите сервер для карточки через @ и запросите новый черновик.": "Select the server with @ and ask for a new draft.",
+  "Источник мониторинга не найден на выбранном сервере.": "The monitoring source was not found on the selected server.",
   "Укажите название поля": "Enter a field name",
   "Выберите поля карточки для передачи агенту": "Select service fields to share with the agent",
   "Выбранное поле изменилось. Выберите поля для передачи ещё раз.": "A selected field changed. Select the fields to share again.",

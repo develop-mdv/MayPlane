@@ -20,6 +20,7 @@ import {
   type ServiceConversationBatch,
 } from '@/lib/hub';
 import { serviceChatCommand } from '@/lib/service-chat.mjs';
+import type { Server } from '@/lib/domain';
 import { ErrorText } from './hub-ui';
 import { AgentIcon } from './agent-icon';
 import { ServiceDashboard } from './service-customization';
@@ -130,6 +131,7 @@ export function ChatCommandPicker({
 export function ServiceChatBatch({
   batch,
   hub,
+  machines,
   sessionId,
   disabled,
   onRefresh,
@@ -139,6 +141,7 @@ export function ServiceChatBatch({
 }: {
   batch: ServiceConversationBatch;
   hub: Hub;
+  machines: Server[];
   sessionId: string;
   disabled: boolean;
   onRefresh: () => Promise<void>;
@@ -190,6 +193,7 @@ export function ServiceChatBatch({
         </p>
       ))}
       {batch.cards.map(({ id, fields, result }) => {
+        const machine = machines.find((item) => item.id === fields.machineId);
         const project = hub.data.projects.find(
           (item) => item.id === fields.projectId,
         );
@@ -248,6 +252,7 @@ export function ServiceChatBatch({
             </div>
             {fields.description && <p>{fields.description}</p>}
             <div className="chat-service-card-meta">
+              <span>{t('Machine')} · {machine?.name || '—'}</span>
               <span>{project?.name || t('No project')}</span>
               {fields.environment && <span>{fields.environment}</span>}
               {fields.directory && <code>{fields.directory}</code>}

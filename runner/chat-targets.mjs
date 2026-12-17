@@ -76,6 +76,7 @@ export function createChatTargets({ findMachine, getService, getProject }) {
         kind,
         id,
         name: entity?.name || machine.name,
+        machineId: machine.id,
         ...(entity ? { machineName: machine.name } : {}),
         ...(kind === 'project' ? { path: entity.path } : {}),
         ...(service?.directory ? { path: service.directory } : {}),

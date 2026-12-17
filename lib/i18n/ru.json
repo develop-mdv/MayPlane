@@ -853,6 +853,7 @@
   "Service card setup canceled.": "Оформление отменено.",
   "Service cards": "Карточки сервисов",
   "Service drafts": "Черновики сервисов",
+  "Name the server or select it with @. You can also send a repository link.": "Назовите сервер или выберите его через @. Можно также отправить ссылку на репозиторий.",
   "Service logs": "Логи сервиса",
   "Service source management requires confirmation. For shell commands, select the server via @.": "Управление источниками сервиса требует подтверждения. Для shell-команд выберите сервер через @.",
   "Services": "Сервисы",

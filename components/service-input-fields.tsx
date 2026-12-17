@@ -378,9 +378,9 @@ export function ServiceInputFields({
     };
   }, [api, path, refresh]);
   return (
-    <section className="detail-card service-detail-card service-extra-details service-input-fields">
+    <section className="service-input-fields" aria-label={t('Interactive fields')}>
       <div className="service-related-heading">
-        <h2>{t('Interactive fields')}</h2>
+        <h3>{t('Interactive fields')}</h3>
         <div className="service-input-field-actions">
           <button
             type="button"
