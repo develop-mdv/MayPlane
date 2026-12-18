@@ -13,11 +13,12 @@ export class AgentRpc extends EventEmitter {
     this.dead = false;
     const decoder = new StringDecoder('utf8');
     process.stdout.on('data', (chunk) => {
+      if (this.dead) return;
       this.buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
       if (this.buffer.length > 8 * 1024 * 1024)
         return this.close(new Error('Превышен размер события агента'));
       let end;
-      while ((end = this.buffer.indexOf('\n')) >= 0) {
+      while (!this.dead && (end = this.buffer.indexOf('\n')) >= 0) {
         const line = this.buffer.slice(0, end);
         this.buffer = this.buffer.slice(end + 1);
         if (!line.trim()) continue;
@@ -88,6 +89,7 @@ export class AgentRpc extends EventEmitter {
   close(error = new Error('Агент отключён')) {
     if (this.dead) return;
     this.dead = true;
+    this.buffer = '';
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
       p.reject(error);
