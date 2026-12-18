@@ -52,8 +52,8 @@ export type ChatCommand = AgentCommand & { source: 'mayplane' | AgentProvider };
 export const chatCommands: ChatCommand[] = [
   {
     name: serviceChatCommand,
-    title: 'Set up service cards',
-    description: 'Draft service cards and discuss them in one chat.',
+    title: 'Manage service cards',
+    description: 'Create and edit service cards in chat.',
     source: 'mayplane',
   },
 ];
@@ -192,7 +192,7 @@ export function ServiceChatBatch({
           {warning}
         </p>
       ))}
-      {batch.cards.map(({ id, fields, result }) => {
+      {batch.cards.map(({ id, fields, edit, result }) => {
         const machine = machines.find((item) => item.id === fields.machineId);
         const project = hub.data.projects.find(
           (item) => item.id === fields.projectId,
@@ -227,6 +227,7 @@ export function ServiceChatBatch({
               ) : (
                 <strong>{fields.name}</strong>
               )}
+              {edit && !result && <span>{t('Update service card')}</span>}
               {result && (
                 <div className="chat-service-actions">
                   {canCustomize && (
@@ -236,7 +237,7 @@ export function ServiceChatBatch({
                       disabled={disabled}
                       onClick={() => onCustomize(result.serviceId)}
                     >
-                      <Settings2 size={13} />{' ' + t('Change the design')}</button>
+                      <Settings2 size={13} />{' ' + t('Edit card in chat')}</button>
                   )}
                   <button
                     type="button"
@@ -244,7 +245,7 @@ export function ServiceChatBatch({
                     onClick={() => onOpen(result.serviceId)}
                   >
                     <Check size={13} />{' '}
-                    {result.existing ? t('Already in service') : t('Open the service')}{' '}
+                    {result.existing && !result.updated ? t('Already in service') : t('Open the service')}{' '}
                     <ArrowUpRight size={12} />
                   </button>
                 </div>
@@ -256,6 +257,7 @@ export function ServiceChatBatch({
               <span>{project?.name || t('No project')}</span>
               {fields.environment && <span>{fields.environment}</span>}
               {fields.directory && <code>{fields.directory}</code>}
+              {fields.healthUrl && <code>{t('HTTP check')} · {fields.healthUrl}</code>}
               {!sources.length && <span>{t('Manual')}</span>}
             </div>
             {!!sources.length && (

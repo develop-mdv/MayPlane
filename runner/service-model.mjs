@@ -37,6 +37,25 @@ export function serviceSource(value = { type: 'manual' }) {
   return { type: 'compose', stack: value.stack, component: value.component };
 }
 
+export function proposedSources(value) {
+  if (!Object.hasOwn(value, 'sources')) {
+    if (!Object.hasOwn(value, 'source')) return {};
+    return { source: value.source, additionalSources: value.additionalSources ?? [] };
+  }
+  const { sources } = value;
+  assert(
+    Array.isArray(sources) && sources.length <= 8,
+    'некорректный список компонентов',
+  );
+  const [source = { type: 'manual' }, ...additionalSources] = sources;
+  assert(
+    !additionalSources.some((entry) => entry?.type === 'manual') &&
+      (source?.type !== 'manual' || !additionalSources.length),
+    'некорректный список компонентов',
+  );
+  return { source, additionalSources };
+}
+
 function text(value, max, label, required = false) {
   assert(
     typeof value === 'string' && value.length <= max,
@@ -358,14 +377,12 @@ export function serviceInput(
     'HTTP-проверка доступна для SSH-машин и хоста панели',
   );
   const directory = text(values.directory ?? '', 1024, 'Каталог');
-  const customization = Object.hasOwn(body, 'customization')
-    ? serviceCustomization(
-        body.customization,
-        machine,
-        healthUrl,
-        preserveMetricBinding ? previous?.customization : undefined,
-      )
-    : previous?.customization;
+  let customization = previous?.customization;
+  if (Object.hasOwn(body, 'customization'))
+    customization = body.customization === null
+      ? undefined
+      : serviceCustomization(body.customization, machine, healthUrl,
+          preserveMetricBinding ? previous?.customization : undefined);
   const service = {
     id: previous?.id || randomUUID(),
     recordType: 'service',

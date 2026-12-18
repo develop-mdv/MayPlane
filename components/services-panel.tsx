@@ -350,7 +350,7 @@ function ServiceExtraDetails({ service, api, onCustomize, canCustomize }: {
         <h2>{customization?.design ? t('Service card design') : t('Fields and metrics')}</h2>
         {onCustomize && (
           <button type="button" className="hub-button" disabled={!canCustomize} onClick={onCustomize}>
-            <Settings2 size={15} /> {customization?.design ? t('Change the design') : t('Put it in a chat')}
+            <Settings2 size={15} /> {t('Edit card in chat')}
           </button>
         )}
       </div>

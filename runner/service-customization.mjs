@@ -7,9 +7,11 @@ import {
   serviceCustomizationBlock,
 } from '../lib/service-customization.mjs';
 import {
+  proposedSources,
   serviceBinding,
   serviceInput,
   serviceRuntimeMetricPaths,
+  serviceSource,
   serviceSources,
 } from './service-model.mjs';
 
@@ -25,11 +27,12 @@ export const serviceWidgetsGuide = [
   'Если пользователь просит использовать сохранённые значения и не передал их с запросом, предложи открыть инструменты чата → «Передать поля сервиса» и выбрать нужные поля. Подключение карточки само по себе передаёт только её обычное описание и названия интерактивных полей.',
   `У числовой метрики есть label, path и необязательные unit, warningAt, criticalAt, alertWhen ("above" или "below"). Для системного измерения укажи source "runtime" и один из ключей ${serviceRuntimeMetricPaths.join(', ')}. Для JSON укажи путь через точки, например queue.waiting. Весь дашборд может использовать общий metricsUrl, а отдельная метрика — свой url. Такие адреса должны быть HTTP на 127.0.0.1 или [::1] именно на машине сервиса. Если источник пока неизвестен, уточни его. Для коннекторов доступны поля и разделы без живых метрик.`,
 ];
+const cardTextKeys = [...serviceCardDetailKeys, 'directory', 'healthUrl'];
 const editableKeys = ['fields', 'metrics', 'metricsUrl', 'sections', 'design'];
 
 function cardDetails(value) {
   return Object.fromEntries(
-    serviceCardDetailKeys
+    cardTextKeys
       .filter((key) => Object.hasOwn(value, key))
       .map((key) => [key, value[key]]),
   );
@@ -66,8 +69,7 @@ export function customizationRevision(service, withCard = false) {
 export function customizeServiceInput(message, service, machine, session, inputFields) {
   const context = {
     ...cardDetails(service),
-    directory: service.directory,
-    healthUrl: service.healthUrl,
+    projectId: service.projectId,
     sources: serviceSources(service),
     customization: service.customization || {},
     inputFields,
@@ -80,99 +82,123 @@ export function customizeServiceInput(message, service, machine, session, inputF
       serviceRequestGuide,
       'Данные ниже относятся к выбранной карточке. Панель применяет подтверждённый черновик независимо от машины чата. Если нужно изменить сам сервис, работай на его машине через доступные инструменты или уточни цель. Если машины различаются, localhost чата не относится к целевому сервису.',
       ...serviceWidgetsGuide,
-      'Только при изменении карточки добавь после объяснения один блок ```mayplane-service-config с JSON-объектом. Передай изменяемые ключи fields, metrics, metricsUrl, sections, design, card или inputFields. В card можно изменить name, description, environment, notes, url и repo. Массив inputFields добавляет новые поля, остальные массивы заменяют соответствующие группы целиком. Переданный design заменяет весь HTML и CSS, поэтому включи сохраняемые части. design: null возвращает стандартный вид. Пропущенные ключи сохраняются. Панель покажет пользователю предпросмотр и кнопку применения.',
+      'Только при изменении карточки добавь после объяснения один блок ```mayplane-service-config с JSON-объектом. Передай изменяемые ключи fields, metrics, metricsUrl, sections, design, card или inputFields. В card можно изменить name, description, environment, notes, url, repo, directory, healthUrl, projectId и sources. Передай sources в формате [{"type":"systemd","unit":"app.service"}], [{"type":"docker","container":"app"}] или [{"type":"compose","stack":"shop","component":"web"}]. Пустой sources переводит карточку в ручной режим. healthUrl — HTTP на 127.0.0.1 или [::1] на машине сервиса. Для отвязки проекта используй projectId: null. Для переноса на другую машину используй /services с указанием обеих машин. Массив inputFields добавляет новые поля, остальные массивы заменяют соответствующие группы целиком. Переданный design заменяет весь HTML и CSS, поэтому включи сохраняемые части. design: null возвращает стандартный вид. Пропущенные ключи сохраняются. Панель покажет пользователю предпросмотр и кнопку применения.',
       'Карточка сервиса\n' + JSON.stringify(context),
     ].join('\n\n'),
     message,
   );
 }
 
-export function addCustomizationDraft(session, turn) {
-  const results = session.secret.serviceCustomizations || [];
-  let draft;
+function customizationProposal(session, turn) {
   for (const message of [...session.secret.messages].reverse()) {
-    if (message.role !== 'assistant' || !turn.messages.has(message.id))
-      continue;
+    if (message.role !== 'assistant' || !turn.messages.has(message.id)) continue;
     const block = serviceCustomizationBlock(message.content);
-    if (!block) continue;
-    message.content = block.text || 'Предложение по карточке сервиса.';
-    const { service, selected } = turn.customization;
-    draft = {
-      id: randomUUID(),
-      messageId: message.id,
-      serviceId: service.id,
-      serviceName: service.name,
-      revision: customizationRevision(service),
-    };
-    try {
-      if (!block.json)
-        throw new Error(
-          'Блок настройки не завершён. Попросите агента повторить предложение.',
-        );
-      let payload;
-      try {
-        payload = JSON.parse(block.json);
-      } catch {
-        throw new Error(
-          'Агент вернул некорректный JSON. Попросите его повторить предложение.',
-        );
-      }
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload))
-        throw new Error('Укажите изменения карточки в виде JSON-объекта.');
-      const keys = editableKeys.filter((key) => Object.hasOwn(payload, key));
-      const card = payload.card;
-      if (
-        card !== undefined &&
-        (!card || typeof card !== 'object' || Array.isArray(card))
-      )
-        throw new Error('Укажите основные поля карточки в объекте card.');
-      const details = cardDetails(card ?? {});
-      const detailKeys = Object.keys(details);
-      const inputFields = Object.hasOwn(payload, 'inputFields')
-        ? proposedInputFields(payload.inputFields)
-        : [];
-      if (!keys.length && !detailKeys.length && !inputFields.length)
-        throw new Error(
-          'Укажите, что изменить в содержании или оформлении карточки.',
-        );
-      const previous = service.customization || {};
-      const patch = Object.fromEntries(keys.map((key) => [key, payload[key]]));
-      const keepMetricBinding =
-        !keys.includes('metricsUrl') && !keys.includes('metrics');
-      const normalized = serviceInput(
-        { ...details, customization: { ...previous, ...patch } },
-        selected,
-        { previous: service, preserveMetricBinding: keepMetricBinding },
-      );
-      draft.configuration = normalized.customization;
-      if (inputFields.length) draft.inputFields = inputFields;
-      if (detailKeys.length) {
-        draft.card = Object.fromEntries(
-          detailKeys.map((key) => [key, normalized[key]]),
-        );
-        draft.revision = customizationRevision(service, true);
-      }
-      if (previous.design && !draft.configuration.design)
-        draft.removedDesign = true;
-      draft.removedFields = removedNames(
-        fieldsIn(previous),
-        fieldsIn(draft.configuration),
-      );
-      draft.removedMetrics = removedNames(
-        allServiceMetrics(previous),
-        allServiceMetrics(draft.configuration),
-      );
-      draft.removedSections = removedNames(
-        previous.sections,
-        draft.configuration.sections,
-        'title',
-      );
-    } catch (error) {
-      draft.warning = error.message;
-    }
-    break;
+    if (block) return { block, message };
   }
-  if (!draft) return;
+  return null;
+}
+
+export function customizationSources(session, turn) {
+  try {
+    const proposal = customizationProposal(session, turn);
+    const patch = proposedSources(JSON.parse(proposal?.block.json)?.card ?? {});
+    return patch.source ? serviceSources(patch).map(serviceSource) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function addCustomizationDraft(session, turn, sourceDirectory) {
+  const results = session.secret.serviceCustomizations || [];
+  const proposal = customizationProposal(session, turn);
+  if (!proposal) return;
+  const { block, message } = proposal;
+  message.content = block.text || 'Предложение по карточке сервиса.';
+  const { service, selected } = turn.customization;
+  const draft = {
+    id: randomUUID(),
+    messageId: message.id,
+    serviceId: service.id,
+    serviceName: service.name,
+    revision: customizationRevision(service),
+  };
+  try {
+    if (!block.json)
+      throw new Error(
+        'Блок настройки не завершён. Попросите агента повторить предложение.',
+      );
+    let payload;
+    try {
+      payload = JSON.parse(block.json);
+    } catch {
+      throw new Error(
+        'Агент вернул некорректный JSON. Попросите его повторить предложение.',
+      );
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+      throw new Error('Укажите изменения карточки в виде JSON-объекта.');
+    const keys = editableKeys.filter((key) => Object.hasOwn(payload, key));
+    const card = payload.card;
+    if (
+      card !== undefined &&
+      (!card || typeof card !== 'object' || Array.isArray(card))
+    )
+      throw new Error('Укажите основные поля карточки в объекте card.');
+    const details = {
+      ...cardDetails(card ?? {}),
+      ...proposedSources(card ?? {}),
+      ...(Object.hasOwn(card ?? {}, 'projectId') ? { projectId: card.projectId } : {}),
+    };
+    const detailKeys = Object.keys(details);
+    const inputFields = Object.hasOwn(payload, 'inputFields')
+      ? proposedInputFields(payload.inputFields)
+      : [];
+    if (!keys.length && !detailKeys.length && !inputFields.length)
+      throw new Error(
+        'Укажите, что изменить в содержании или оформлении карточки.',
+      );
+    const previous = service.customization || {};
+    const patch = Object.fromEntries(keys.map((key) => [key, payload[key]]));
+    const keepMetricBinding =
+      !keys.includes('metricsUrl') && !keys.includes('metrics');
+    const normalized = serviceInput(
+      { ...details, customization: { ...previous, ...patch } },
+      selected,
+      { previous: service, preserveMetricBinding: keepMetricBinding },
+    );
+    if (details.source && turn.customization.target) {
+      const directory = sourceDirectory(normalized, service, selected, turn.customization.target);
+      if (!Object.hasOwn(details, 'directory') && !normalized.directory && directory) {
+        details.directory = normalized.directory = directory;
+        detailKeys.push('directory');
+      }
+    }
+    draft.configuration = normalized.customization;
+    if (inputFields.length) draft.inputFields = inputFields;
+    if (detailKeys.length) {
+      draft.card = Object.fromEntries(
+        detailKeys.map((key) => [key, key === 'additionalSources' ? normalized[key] || [] : normalized[key]]),
+      );
+      draft.revision = customizationRevision(service, true);
+    }
+    if (previous.design && !draft.configuration.design)
+      draft.removedDesign = true;
+    draft.removedFields = removedNames(
+      fieldsIn(previous),
+      fieldsIn(draft.configuration),
+    );
+    draft.removedMetrics = removedNames(
+      allServiceMetrics(previous),
+      allServiceMetrics(draft.configuration),
+    );
+    draft.removedSections = removedNames(
+      previous.sections,
+      draft.configuration.sections,
+      'title',
+    );
+  } catch (error) {
+    draft.warning = error.message;
+  }
   if (draft.configuration)
     for (const previous of results)
       if (previous.serviceId === draft.serviceId && !previous.appliedAt)

@@ -467,6 +467,9 @@ export function createServices({
       previous,
       preserveMetricBinding: configuration.metricsMachineId !== selected.id,
     });
+    assert(!listServices(store).some((entry) =>
+      entry.id !== updated.id && entry.machineId === updated.machineId && sharesSource(entry, updated)),
+    'Этот источник уже привязан к другому сервису на машине', 409);
     saveServiceChanges(() => {
       saveRecord(updated);
       inputFields.addProposed(updated.id, definitions);
@@ -475,28 +478,54 @@ export function createServices({
     refreshAfterChange(previous, updated);
   }
 
-  function chatDraft(body, session, machineId = session.machineId, target) {
+  function chatSourceDirectory(service, previous, selected, target) {
+    const sources = serviceSources(service);
+    const candidates = new Map(
+      (target.candidates || []).map((candidate) => [sourceKey(candidate.source), candidate]),
+    );
+    const missing = sources.find((source) =>
+      !candidates.has(sourceKey(source)) &&
+      (previous?.machineId !== selected.id || !sourceKeys(previous).includes(sourceKey(source))));
+    assert(!missing, 'Источник мониторинга не найден на сервере «' + selected.name +
+      '»: ' + (missing?.unit || missing?.container || [missing?.stack, missing?.component].join('/')) + '.');
+    const directories = new Set(sources.map((source) => candidates.get(sourceKey(source))?.directory));
+    return directories.size === 1 ? directories.values().next().value : '';
+  }
+
+  function chatDraft(body, session, machineId = session.machineId, target, previous) {
     const selected = machine(machineId);
-    const service = serviceInput(body, selected);
-    if (target && selected.id !== session.machineId) {
-      const candidates = new Map(
-        (target.candidates || []).map((candidate) => [sourceKey(candidate.source), candidate]),
-      );
-      const sources = serviceSources(service);
-      assert(
-        sources.every((source) => candidates.has(sourceKey(source))),
-        'Источник мониторинга не найден на выбранном сервере.',
-      );
-      const directories = new Set(
-        sources.map((source) => candidates.get(sourceKey(source)).directory),
-      );
-      if (!service.directory && directories.size === 1)
-        service.directory = directories.values().next().value;
+    const moved = previous && previous.machineId !== selected.id;
+    assert(!moved || !previous.legacy,
+      'Машина прежнего развёртывания определяется его настройками', 409);
+    const patch = moved ? {
+      directory: '', healthUrl: '', projectId: null,
+      source: { type: 'manual' }, additionalSources: [],
+      ...body,
+    } : body;
+    const service = input(patch, selected, { previous });
+    if (target) {
+      const directory = chatSourceDirectory(service, previous, selected, target);
+      if (directory && (!previous || !Object.hasOwn(body, 'directory')) && !service.directory)
+        service.directory = directory;
     }
+    const fields = {
+      ...Object.fromEntries(Object.entries(service).filter(([key]) =>
+        !['id', 'recordType', 'createdAt', 'history'].includes(key))),
+      ...(body.inputFields === undefined ? {} : { inputFields: proposedInputFields(body.inputFields) }),
+    };
+    if (previous) return {
+      fields,
+      edit: {
+        serviceId: previous.id,
+        revision: customizationRevision(previous, true),
+        clearCustomization: body.customization === null,
+      },
+    };
+    if (Object.hasOwn(body, 'projectId')) return { fields };
     const projects = store
       .list('settings')
       .filter((entry) => entry.recordType === 'workspace');
-    const projectId = target?.projects.size === 1
+    const projectId = target?.projects?.size === 1
       ? target.projects.values().next().value
       : session.projectId;
     const explicit = projects.find(
@@ -521,26 +550,51 @@ export function createServices({
             repoKey(entry.repo) === key,
         )
       : [];
-    const { id: _id, recordType: _type, createdAt: _at, ...fields } = service;
-    return {
-      ...fields,
-      ...(body.inputFields === undefined ? {} : { inputFields: proposedInputFields(body.inputFields) }),
-      projectId:
-        explicit?.id ||
-        sameDirectory?.id ||
-        (sameRepo.length === 1 ? sameRepo[0].id : null),
-    };
+    fields.projectId =
+      explicit?.id ||
+      sameDirectory?.id ||
+      (sameRepo.length === 1 ? sameRepo[0].id : null);
+    return { fields };
   }
 
   function saveChatDrafts(sessionMachineId, cards, finish) {
     const existing = listServices(store);
+    const edited = new Map();
+    for (const card of cards) {
+      if (!card.edit || card.result) continue;
+      const { serviceId, revision, clearCustomization } = card.edit;
+      const previous = get(serviceId);
+      assert(!edited.has(serviceId), 'В выбранных карточках повторяются правки одного сервиса.', 409);
+      assert(customizationRevision(previous, true) === revision,
+        'Карточка изменилась. Попросите агента подготовить новое предложение.', 409);
+      const selected = machine(card.fields.machineId);
+      const service = input({
+        ...card.fields,
+        additionalSources: card.fields.additionalSources || [],
+        ...(clearCustomization ? { customization: null } : {}),
+      }, selected, {
+        previous,
+        preserveMetricBinding: card.fields.customization?.metricsMachineId !== selected.id,
+      });
+      edited.set(serviceId, { previous, service });
+    }
+    const finalRegistry = existing.map((entry) => edited.get(entry.id)?.service || entry);
+    for (const { service } of edited.values())
+      assert(!finalRegistry.some((entry) =>
+        entry.id !== service.id && entry.machineId === service.machineId && sharesSource(entry, service)),
+      'Этот источник уже привязан к другому сервису на машине', 409);
+
     const created = [];
     const fieldAdditions = [];
     const receipts = cards.map((card) => {
       if (card.result) return { id: card.id, ...card.result };
+      if (card.edit) {
+        fieldAdditions.push([card.edit.serviceId, card.fields.inputFields]);
+        return { id: card.id, serviceId: card.edit.serviceId, existing: true, updated: true };
+      }
       const selected = machine(card.fields.machineId ?? sessionMachineId);
       const service = input(card.fields, selected);
-      const onMachine = existing.filter((item) => item.machineId === selected.id);
+      const onMachine = finalRegistry.filter((item) => item.machineId === selected.id);
       const keys = sourceKeys(service);
       const conflicts = onMachine.filter((item) => sharesSource(item, service));
       const sameManual = (item) =>
@@ -578,16 +632,18 @@ export function createServices({
     });
     saveServiceChanges(() => {
       for (const service of created) saveRecord(service);
+      for (const { service } of edited.values()) saveRecord(service);
       for (const [serviceId, definitions] of fieldAdditions)
         inputFields.addProposed(serviceId, definitions);
       finish(receipts);
     });
     for (const id of new Set(created.filter(watches).map((service) => service.machineId)))
       void refreshMachine(id, { force: true, repeat: true });
+    for (const { previous, service } of edited.values()) refreshAfterChange(previous, service);
     return receipts;
   }
 
-  async function discover(selected, signal = controller.signal) {
+  async function discover(selected, signal = controller.signal, sources) {
     const services = new Map(
       listServices(store)
         .filter((s) => s.machineId === selected.id)
@@ -596,7 +652,7 @@ export function createServices({
     return withMachine(
       selected,
       async (execute) => {
-        const inventory = await inspectServices(execute, selected);
+        const inventory = await inspectServices(execute, selected, sources);
         const candidates = Array.from(inventory.records, ([key, entry]) => ({
           source: entry.source,
           name: entry.name,
@@ -696,6 +752,7 @@ export function createServices({
     readInputFieldSelection: inputFields.readSelection,
     saveCustomization,
     chatDraft,
+    chatSourceDirectory,
     saveChatDrafts,
     discover,
     refreshMachine,

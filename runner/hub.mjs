@@ -76,8 +76,8 @@ import {
 } from './agent-extensions.mjs';
 import { createServices } from './services.mjs';
 import { serviceFieldContext, unwrapServiceFieldContext } from '../lib/service-field-context.mjs';
-import { addCustomizationDraft, customizeServiceInput } from './service-customization.mjs';
-import { serviceCustomizationBlock, unwrapServiceCustomizationInput } from '../lib/service-customization.mjs';
+import { addCustomizationDraft, customizationSources, customizeServiceInput } from './service-customization.mjs';
+import { maxServiceProposalSize, serviceCustomizationBlock, unwrapServiceCustomizationInput } from '../lib/service-customization.mjs';
 import {
   overlappingWorkspaceDirectories,
   sameWorkspaceDirectory,
@@ -89,8 +89,11 @@ import {
   serviceChatRequest,
   visibleServiceChatInput,
 } from '../lib/service-chat.mjs';
+import { serviceSources, sourceKey } from './service-model.mjs';
 import {
   addServiceConversationBatch,
+  conversationSources,
+  serviceConversationProposal,
   inspectConversationTargets,
   serviceConversationInput,
   serviceConversationTargets,
@@ -392,7 +395,10 @@ export function createHub(
         old.push(...s.secret.messages.splice(0, s.secret.messages.length - 2000));
       const last = s.secret.messages.find((m) => m.id === itemId);
       if (last) {
-        last.content = last.content.slice(-262144);
+        const limit = metadata?.serviceOutput || metadata?.serviceCustomizationOutput
+          ? maxServiceProposalSize + 16384
+          : 262144;
+        last.content = last.content.slice(-limit);
         if (metadata) Object.assign(last, metadata);
       }
     });
@@ -573,19 +579,72 @@ export function createHub(
     );
     runtime.harnessTurn = null;
   }
+  function resolveConversationCard(session, turn, machineId, serviceId) {
+    const previous = serviceId === undefined ? undefined : turn.registry.get(serviceId);
+    assert(serviceId === undefined || previous, 'Сохранённая карточка не найдена среди целей чата.', 404);
+    const targets = turn.panelTargets;
+    const inferred = targets?.size === 1 ? targets.keys().next().value : session.machineId;
+    assert(
+      machineId !== undefined || previous || !targets || targets.size === 1,
+      'Выберите один сервер для каждой карточки.',
+    );
+    const selected = machineId ?? previous?.machineId ?? inferred;
+    const target = targets?.get(selected) || turn.sessionTarget;
+    assert(
+      target?.machineId === selected && findMachine(selected),
+      'Выберите сервер для карточки через @ и запросите новый черновик.',
+    );
+    return { selected, target, previous };
+  }
+  async function checkConversationSources(runtime, turn) {
+    if (!turn || runtime.serviceTurn !== turn || runtime.cancelled ||
+        !canUpdateSession(runtime.sessionId)) return;
+    const session = load(runtime.sessionId, 'session');
+    let groups;
+    if (turn.customization) {
+      const { service, selected } = turn.customization;
+      const current = new Set(serviceSources(service).map(sourceKey));
+      const sources = customizationSources(session, turn).filter(
+        (source) => !current.has(sourceKey(source)),
+      );
+      const target = { machineId: selected.id, manualOnly: selected.transport === 'connector' };
+      turn.customization.target = target;
+      groups = new Map([[target, sources]]);
+    } else {
+      const proposal = serviceConversationProposal(session, turn.messages);
+      groups = conversationSources(proposal?.values, (machineId, serviceId) =>
+        resolveConversationCard(session, turn, machineId, serviceId).target);
+    }
+    const controller = new AbortController();
+    turn.inventory = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
+    await Promise.all([...groups].map(async ([target, sources]) => {
+      if (target.manualOnly) return;
+      const candidates = new Map((target.candidates || []).map((entry) => [sourceKey(entry.source), entry]));
+      const missing = new Map(sources.filter((source) => !candidates.has(sourceKey(source)))
+        .map((source) => [sourceKey(source), source]));
+      if (!missing.size) return;
+      const selected = findMachine(target.machineId);
+      if (!selected) return;
+      try {
+        const discovered = await services.discover(selected, signal, [...missing.values()]);
+        target.candidates = [...candidates.values(), ...discovered.candidates];
+      } catch {
+        // The card validator will report sources that could not be verified.
+      }
+    }));
+    delete turn.inventory;
+  }
   function finishServiceTurn(runtime, session, turn, complete, notice) {
     if (!turn || runtime.serviceTurn !== turn) return;
     runtime.serviceTurn = null;
     if (session.status === 'interrupted' || runtime.cancelled) return;
     if (complete && session.secret.messages.some((message) => turn.messages.has(message.id) && message.content.trim())) {
-      if (turn.customization) addCustomizationDraft(session, turn);
+      if (turn.customization) addCustomizationDraft(session, turn, services.chatSourceDirectory);
       else {
-        addServiceConversationBatch(session, turn.messages, (fields, requestedMachineId) => {
-          if (!turn.panelTargets) return services.chatDraft(fields, session);
-          const target = turn.panelTargets.get(requestedMachineId ?? session.machineId);
-          assert(target && findMachine(target.machineId),
-            'Выберите сервер для карточки через @ и запросите новый черновик.');
-          return services.chatDraft(fields, session, target.machineId, target);
+        addServiceConversationBatch(session, turn.messages, (fields, machineId, serviceId) => {
+          const { selected, target, previous } = resolveConversationCard(session, turn, machineId, serviceId);
+          return services.chatDraft(fields, session, selected, target, previous);
         });
       }
       return;
@@ -835,7 +894,9 @@ export function createHub(
       const turn = runtime.changeTurn;
       runtime.turnId = null;
       const recording = startTurnCompletion(runtime);
-      const finish = () => {
+      const serviceTurn = serviceTurnFor(runtime, p, p.turn?.id);
+      const finish = async () => {
+        if (p.turn?.status === 'completed') await checkConversationSources(runtime, serviceTurn);
         runtime.finishingTurn = false;
         if (!canUpdateSession(sid) || runtime.cancelled || runtime.changeTurn !== turn) return;
         runtime.changeTurn = null;
@@ -845,7 +906,7 @@ export function createHub(
           finishServiceTurn(
             runtime,
             s,
-            serviceTurnFor(runtime, p, p.turn?.id),
+            serviceTurn,
             outcome === 'completed',
             outcome !== 'interrupted' && !p.turn?.error?.message
               ? 'Агент не завершил оформление. Продолжите в этом чате.'
@@ -860,7 +921,7 @@ export function createHub(
           addMessage(sid, 'system', authorizationError(p.turn.error.message) ? signInHelp : p.turn.error.message);
       };
       if (recording) void recording.then(finish);
-      else finish();
+      else void finish();
     }
     if (method === 'serverRequest/resolved')
       updateSession(sid, (s) => {
@@ -2795,6 +2856,16 @@ export function createHub(
               delete serviceTurn.inventory;
               if (r.cancelled || r.rpc.dead || r.serviceTurn !== serviceTurn || !canUpdateSession(s.id)) return;
             }
+            const registry = drafting ? services.list().filter((service) =>
+              service.machineId === sessionMachine.id || serviceTurn.panelTargets?.has(service.machineId)) : [];
+            if (drafting) {
+              serviceTurn.registry = new Map(registry.map((service) => [service.id, service]));
+              if (!serviceTurn.panelTargets)
+                serviceTurn.sessionTarget = {
+                  machineId: sessionMachine.id,
+                  manualOnly: sessionMachine.transport === 'connector',
+                };
+            }
             const task = acpCommand
               ? agentCommand.text
               : customization
@@ -2803,9 +2874,10 @@ export function createHub(
               : drafting ? serviceConversationInput(
                   message, s, sessionMachine,
                   s.projectId ? load(s.projectId, 'workspace') : null,
-                  services.list(),
+                  registry,
                   command,
                   serviceTurn.panelTargets,
+                  records('workspace'),
                 )
                 : agentCommand?.text ?? message;
             const input = !acpCommand && (mentions.length || defaultTargets.length)
@@ -2855,6 +2927,7 @@ export function createHub(
               if (r.messageId !== messageId) return;
               const recording = startTurnCompletion(r);
               if (recording) await recording;
+              if (result.stopReason === 'end_turn') await checkConversationSources(r, serviceTurn);
               r.finishingTurn = false;
               if (r.changeTurn === changeTurn) r.changeTurn = null;
               if (r.accountId) await releaseRuntime(r);
