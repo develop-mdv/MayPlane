@@ -1547,6 +1547,25 @@ test('RPC streams fragmented lines, handles timeouts and rejects pending work wh
   await assert.rejects(pending, /отключён/);
 });
 
+test('RPC drops buffered and late agent notifications once the transport closes', () => {
+  const process = {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    input: new PassThrough(),
+    events: new EventEmitter(),
+    close() {},
+  };
+  const rpc = new AgentRpc(process);
+  const received = [];
+  rpc.on('message', ({ method }) => {
+    received.push(method);
+    if (method === 'turn/completed') rpc.close();
+  });
+  process.stdout.write('{"method":"turn/completed"}\n{"method":"thread/status/changed"}\n');
+  process.stdout.write('{"method":"account/updated"}\n');
+  assert.deepEqual(received, ['turn/completed']);
+});
+
 test('live model catalogs paginate, cache, refresh and validate machine context without inference or secrets', async (t) => {
   const f = await fixture(t);
   const path = '/machines/' + f.machineId + '/agents/codex/models';
