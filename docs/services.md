@@ -4,6 +4,13 @@
 
 Open **Services → Add service**. Use **Discover on server** to find a Docker container, Docker Compose component, or systemd unit, or create a card manually. Link the service to its project folder, add related components, and set an HTTP readiness check if the app exposes one. Open **Logs** to inspect and filter output for an individual component. The service’s chat opens in its linked workspace when available.
 
+
+## Create and edit cards in chat
+
+Use `/services` in an agent chat to request a new card or edit a saved one. Name the card when editing. From a panel-host chat, select the target with **@** or give its registered server name. For example, `/services Set the Quantum VPN card on QVPGermany to use omega-server.service`. Review the machine, sources, directory, and other fields before saving your selection.
+
+From a service card, **Edit card in chat** opens the same service context for changes to its details, monitoring sources, project, health check, and dashboard. MayPlane verifies new monitoring sources on the service machine and uses the discovered working directory when the proposal omits it.
+
 ## Design a dashboard for one service
 
 From the service card, open **New chat** or a linked chat and ask the agent to customize the card. Start with a concrete request such as:

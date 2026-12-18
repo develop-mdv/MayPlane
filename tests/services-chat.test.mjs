@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,6 +30,7 @@ import {
 
 const web = { type: 'compose', stack: 'intranet', component: 'web' };
 const api = { type: 'compose', stack: 'intranet', component: 'api' };
+const omega = { type: 'systemd', unit: 'omega-server.service' };
 const tracker = { type: 'compose', stack: 'tasks', component: 'app' };
 const repo = 'https://github.com/example/intranet';
 const format = (services) =>
@@ -119,7 +122,7 @@ function fakeAgent(reply, messages, factoryState) {
   };
 }
 
-function fixture(t, provider = 'opencode') {
+function fixture(t, provider = 'opencode', openAgent) {
   const directory = mkdtempSync(join(tmpdir(), 'mayplane-service-chat-'));
   const store = openStore(directory, randomBytes(32));
   const machineId = randomUUID(),
@@ -163,10 +166,11 @@ function fixture(t, provider = 'opencode') {
     {},
   );
   const hub = createHub(new EventEmitter(), store, {
-    resolveHome: async () => '/home/owner',
+    resolveHome: async () => openAgent ? directory : '/home/owner',
     openProcess: async (machine, options) => {
       assert([machineId, dev, host].includes(machine.id));
       assert.equal(options.provider, provider);
+      if (openAgent) return openAgent(directory, options);
       return fakeAgent(
         () => {
           assert(replies.length, 'Unexpected agent turn');
@@ -181,6 +185,17 @@ function fixture(t, provider = 'opencode') {
         assert([machineId, host].includes(machine.id));
         return work(async (file, args) => {
           calls.push([file, ...args]);
+          if (file === 'systemctl') {
+            if (args[0] === 'list-units') return '';
+            return machine.id === machineId && args.includes(omega.unit)
+              ? 'Id=' + omega.unit + '\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/opt/omega\n'
+              : '';
+          }
+          if (file === 'journalctl') {
+            assert.equal(machine.id, machineId);
+            assert(args.includes('--unit=' + omega.unit));
+            return '2026-10-01T11:00:00Z omega started';
+          }
           if (file === 'curl') {
             return args.at(-1).endsWith('/other.json')
               ? '{"queue":{"waiting":7}}\n200'
@@ -297,8 +312,8 @@ test('panel chat uses a structured server mention even if the message uses an al
   const path = await chat(f, { machineId: f.host });
   const message = '/services Оформи приложение на @dev';
   const ready = await turn(f, path, message, format([
-    { name: 'Черновик без нужного сервера' },
-    { name: 'Приложение', machineId: f.dev },
+    { name: 'Черновик на невыбранном сервере', machineId: f.host },
+    { name: 'Приложение' },
   ]), {
     mentions: [{ kind: 'machine', id: f.dev, start: message.indexOf('@'), end: message.length }],
   });
@@ -308,8 +323,184 @@ test('panel chat uses a structured server mention even if the message uses an al
   assert.equal(batch.cards[0].fields.source.type, 'manual');
 });
 
-async function waitFor(read, condition) {
-  for (let i = 0; i < 100; i++) {
+test('a remote systemd unit missing from discovery is verified by name and uses its target directory', async (t) => {
+  const f = fixture(t);
+  const path = await chat(f, { machineId: f.host });
+  const result = await turn(f, path, '/services Карточка Omega на Test VPS',
+    format([{ name: 'Omega', directory: '', source: omega }]).slice(0, -4));
+  const [batch] = result.serviceBatches;
+  assert.deepEqual(batch.warnings, []);
+  const [card] = batch.cards;
+  assert.equal(card.fields.machineId, f.machineId);
+  assert.equal(card.fields.directory, '/opt/omega');
+  const saved = await f.request(path + '/service-drafts/' + batch.id + '/save', 'POST', { ids: [card.id] });
+  assert.equal(saved.status, 200, saved.data.error);
+  const url = '/services/' + saved.data.results[0].serviceId;
+  assert.equal((await waitFor(() => f.request(url), (data) => data.status === 'running')).directory, '/opt/omega');
+  assert.match((await f.request(url + '/logs')).data.lines[0].text, /omega started/);
+});
+
+test('real OpenCode streams a remote card through ACP and MayPlane saves and monitors it', {
+  skip: process.env.MAYPLANE_TEST_OPENCODE !== '1',
+  timeout: 30000,
+}, async (t) => {
+  const requests = [];
+  const inputFields = [{ label: 'Password', type: 'secret' }];
+  const reply = 'Готов черновик.\n\n```json\n' +
+    JSON.stringify({ services: [{ name: 'Omega VPN', sources: [omega], inputFields }] }) +
+    '\n```';
+  // This drives the installed OpenCode binary and its ACP transport without a paid model or external account.
+  const model = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({ path: req.url, body: JSON.parse(Buffer.concat(chunks).toString()) });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const send = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
+      id: 'chatcmpl-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
+      choices: [{ index: 0, delta, finish_reason }],
+    }) + '\n\n');
+    send({ role: 'assistant' });
+    send({ content: reply.slice(0, 40) });
+    send({ content: reply.slice(40) });
+    send({}, 'stop');
+    res.end('data: [DONE]\n\n');
+  });
+  model.listen(0, '127.0.0.1');
+  await once(model, 'listening');
+  t.after(() => { model.closeAllConnections(); model.close(); });
+  let diagnostics = '';
+  const f = fixture(t, 'opencode', (directory) => {
+    const child = spawn('opencode', ['acp', '--pure', '--cwd', directory], {
+      cwd: directory,
+      env: {
+        PATH: process.env.PATH,
+        XDG_CONFIG_HOME: join(directory, 'config'),
+        XDG_CACHE_HOME: join(directory, 'cache'),
+        XDG_DATA_HOME: join(directory, 'data'),
+        XDG_STATE_HOME: join(directory, 'state'),
+        OPENCODE_DISABLE_MODELS_FETCH: '1',
+        OPENCODE_DISABLE_AUTOUPDATE: '1',
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({
+          model: 'fixture/fixture',
+          provider: {
+            fixture: {
+              npm: '@ai-sdk/openai-compatible',
+              options: { baseURL: 'http://127.0.0.1:' + model.address().port + '/v1', apiKey: 'fixture' },
+              models: { fixture: { name: 'Fixture model' } },
+            },
+          },
+        }),
+      },
+    });
+    child.stderr.on('data', (data) => { diagnostics += data; });
+    return { input: child.stdin, stdout: child.stdout, stderr: child.stderr, events: child, close: () => child.kill() };
+  });
+  const path = await chat(f, { machineId: f.host });
+  const started = await f.request(path + '/message', 'POST', {
+    message: '/services Создай карточку Omega на Test VPS для omega-server.service.',
+  });
+  assert.equal(started.status, 202, started.data.error || diagnostics);
+  const ready = await waitFor(() => f.request(path),
+    (data) => !['connecting', 'running'].includes(data.status), 2200);
+  assert.equal(requests[0]?.path, '/v1/chat/completions', JSON.stringify(ready.messages) + diagnostics);
+  assert.match(JSON.stringify(requests[0].body.messages), /MAYPLANE_SERVICE_CHAT/);
+  const [batch] = ready.serviceBatches;
+  assert(batch, JSON.stringify(ready.messages) + diagnostics);
+  assert.deepEqual(batch.warnings, []);
+  const [card] = batch.cards;
+  assert.equal(card.fields.directory, '/opt/omega');
+  assert.equal(card.fields.machineId, f.machineId);
+  assert.deepEqual(card.fields.source, omega);
+  const saved = await f.request(path + '/service-drafts/' + batch.id + '/save', 'POST', { ids: [card.id] });
+  assert.equal(saved.status, 200, saved.data.error);
+  const servicePath = '/services/' + saved.data.results[0].serviceId;
+  assert.equal((await waitFor(() => f.request(servicePath), (data) => data.status === 'running')).name, 'Omega VPN');
+  assert.match((await f.request(servicePath + '/logs')).data.lines[0].text, /omega started/);
+  const { data: fields } = await f.request(servicePath + '/input-fields');
+  assert.deepEqual(fields.fields.map(({ label, type, hasValue }) => ({ label, type, hasValue })),
+    [{ ...inputFields[0], hasValue: false }]);
+});
+
+test('chat edits update saved services transactionally and reject stale suggestions', async (t) => {
+  const f = fixture(t, 'codex');
+  const path = await chat(f, { machineId: f.host });
+  const { data: original } = await f.request('/services', 'POST', {
+    machineId: f.machineId, name: 'Quantum VPN', notes: 'Keep', description: 'Original',
+    customization: { fields: [{ label: 'Test', value: 'Demo' }] },
+  });
+  const servicePath = '/services/' + original.id;
+  const makeProposal = () => turn(f, path,
+    '/services Подключи systemd к Quantum VPN на Test VPS',
+    format([{ serviceId: original.id, sources: [omega], description: 'Updated', customization: null }]));
+  const save = ({ id, cards }) => f.request(path + '/service-drafts/' + id + '/save', 'POST', {
+    ids: cards.map((card) => card.id),
+  });
+  const first = (await makeProposal()).serviceBatches.at(-1);
+  assert.deepEqual(first.warnings, []);
+  assert.equal(first.cards[0].fields.directory, '/opt/omega');
+  assert.equal((await f.request(servicePath)).data.source.type, 'manual');
+  await f.request(servicePath, 'PATCH', { notes: 'Concurrent change' });
+  assert.equal((await save(first)).status, 409);
+  const batch = (await makeProposal()).serviceBatches.at(-1);
+  const saved = await save(batch);
+  assert.equal(saved.status, 200, saved.data.error);
+  assert.deepEqual(await save(batch), saved);
+  assert.equal(saved.data.results[0].serviceId, original.id);
+  assert.equal(saved.data.results[0].updated, true);
+  const { data: updated } = await f.request(servicePath);
+  assert.deepEqual(updated.source, omega);
+  assert.equal(updated.description, 'Updated');
+  assert.equal(updated.notes, 'Concurrent change');
+  assert.equal(updated.customization, undefined);
+  assert.equal((await f.request()).data.services.length, 1);
+});
+
+test('moving a card verifies the new source and clears the old machine bindings', async (t) => {
+  const f = fixture(t);
+  const path = await chat(f, { machineId: f.host });
+  const { data: original } = await f.request('/services', 'POST', {
+    name: 'Omega', machineId: f.host, directory: '/old/path', projectId: f.projectId,
+    source: web, healthUrl: 'http://127.0.0.1:50',
+  });
+  const result = await turn(f, path,
+    '/services Перенеси карточку Omega с Panel Host на Test VPS',
+    format([{ serviceId: original.id, machineId: f.machineId, sources: [omega] }]));
+  const [batch] = result.serviceBatches;
+  assert.deepEqual(batch.warnings, []);
+  const [card] = batch.cards;
+  assert.equal(card.fields.directory, '/opt/omega');
+  assert.equal(card.fields.projectId, null);
+  assert.equal(card.fields.healthUrl, '');
+  const saved = await f.request(path + '/service-drafts/' + batch.id + '/save', 'POST', { ids: [card.id] });
+  assert.equal(saved.status, 200, saved.data.error);
+  const { data: updated } = await f.request('/services/' + original.id);
+  assert.equal(updated.machineId, f.machineId);
+  assert.deepEqual(updated.source, omega);
+  assert.equal(updated.directory, '/opt/omega');
+});
+
+test('selected-card chat changes monitoring and paths on the service machine', async (t) => {
+  const f = fixture(t);
+  const path = await chat(f, { machineId: f.host });
+  const { data: original } = await f.request('/services', 'POST', {
+    name: 'Omega', machineId: f.machineId,
+  });
+  const ready = await turn(f, path, 'Подключи логи и укажи каталог', formatCustomization({
+    card: { sources: [omega], directory: '/opt/omega', healthUrl: 'http://127.0.0.1:50' },
+  }), { customizeServiceId: original.id });
+  const [draft] = ready.serviceCustomizations;
+  assert.deepEqual(draft.card.source, omega);
+  const apply = path + '/service-customizations/' + draft.id + '/apply';
+  const applied = await f.request(apply, 'POST');
+  assert.equal(applied.status, 200, applied.data.error);
+  const { data: service } = await f.request('/services/' + original.id);
+  assert.deepEqual(service.source, omega);
+  assert.equal(service.directory, '/opt/omega');
+  assert.equal(service.healthUrl, 'http://127.0.0.1:50/');
+});
+
+async function waitFor(read, condition, attempts = 100) {
+  for (let i = 0; i < attempts; i++) {
     const { data } = await read();
     if (condition(data)) return data;
     await pause(10);
@@ -723,7 +914,6 @@ test('OpenCode chat asks for a repository, then drafts two services and follows 
         directory: '/srv/intranet',
         sources: [web, api],
         notes: 'Сайт и API',
-        machineId: 'wrong',
         healthUrl: 'http://127.0.0.1:50',
         customization: { sections: [{ title: 'Доступ', fields: [badge] }] },
       },
@@ -734,7 +924,7 @@ test('OpenCode chat asks for a repository, then drafts two services and follows 
   const [batch] = ready.serviceBatches;
   assert.equal(batch.cards.length, 2);
   assert.equal(batch.cards[0].fields.machineId, f.machineId);
-  assert.equal(batch.cards[0].fields.healthUrl, '');
+  assert.equal(batch.cards[0].fields.healthUrl, 'http://127.0.0.1:50/');
   assert.equal(batch.cards[0].fields.projectId, f.projectId);
   assert.deepEqual(batch.cards[0].fields.additionalSources, [api]);
   const wire = f.messages.filter(

@@ -264,7 +264,9 @@ export type ServiceCustomizationDraft = {
   serviceName: string;
   configuration?: ServiceCustomization;
   inputFields?: ServiceInputFieldDefinition[];
-  card?: ServiceCardDetails;
+  card?: ServiceCardDetails & Partial<Pick<ServiceFields,
+    'directory' | 'healthUrl' | 'projectId' | 'source' | 'additionalSources'
+  >>;
   removedDesign?: boolean;
   removedFields?: string[];
   removedMetrics?: string[];
@@ -322,7 +324,8 @@ export type HubService = ServiceFields & {
 export type ServiceConversationCard = {
   id: string;
   fields: ServiceFields & { inputFields?: ServiceInputFieldDefinition[] };
-  result?: { serviceId: string; existing: boolean };
+  edit?: { serviceId: string };
+  result?: { serviceId: string; existing: boolean; updated?: boolean };
 };
 export type ServiceConversationBatch = {
   id: string;

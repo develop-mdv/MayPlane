@@ -2,6 +2,7 @@
 
 import { ServiceInputFieldPreview } from './service-input-fields';
 
+import { serviceSourceLabel } from './service-form';
 import { useLanguage } from '@/components/language';
 
 import { useState } from 'react';
@@ -217,14 +218,16 @@ export function ServiceDashboard({
   );
 }
 
-const cardDetailLabels: Record<keyof ServiceCardDetails, string> = {
+const cardDetailLabels = {
+  directory: 'Directory',
+  healthUrl: 'HTTP check',
   name: 'Name',
   description: 'Description',
   environment: 'Environment',
   notes: 'Notes',
   url: 'Application URL',
   repo: 'Repository',
-};
+} satisfies Record<keyof ServiceCardDetails | 'directory' | 'healthUrl', string>;
 
 export function ServiceCustomizationCard({
   draft,
@@ -254,6 +257,8 @@ export function ServiceCustomizationCard({
     (service) => service.id === draft.serviceId,
   );
   const subject = { ...service, name: draft.serviceName, ...draft.card };
+  const sources = draft.card?.source?.type === 'manual' ? []
+    : draft.card?.source ? [draft.card.source, ...(draft.card.additionalSources || [])] : null;
   async function apply() {
     setSaving(true);
     setError('');
@@ -288,7 +293,7 @@ export function ServiceCustomizationCard({
         <>
           {draft.card && (
             <dl className="service-widget-list rows">
-              {serviceCardDetailKeys.map((key) => {
+              {([...serviceCardDetailKeys, 'directory', 'healthUrl'] as const).map((key) => {
                 const value = draft.card?.[key];
                 if (value === undefined) return null;
                 const label = cardDetailLabels[key];
@@ -307,6 +312,18 @@ export function ServiceCustomizationCard({
                   </div>
                 );
               })}
+              {sources && (
+                <div>
+                  <dt>{t('Status and log source')}</dt>
+                  <dd>{sources.map(serviceSourceLabel).join(', ') || t('Manual')}</dd>
+                </div>
+              )}
+              {draft.card.projectId !== undefined && (
+                <div>
+                  <dt>{t('Project')}</dt>
+                  <dd>{hub.data.projects.find(({ id }) => id === draft.card?.projectId)?.name || t('No project')}</dd>
+                </div>
+              )}
             </dl>
           )}
           {draft.removedDesign && (
