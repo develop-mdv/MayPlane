@@ -284,7 +284,10 @@ export function ServiceChatBatch({
                 {fields.notes && <p>{fields.notes}</p>}
               </details>
             )}
-            {fields.customization && (
+            {edit?.clearCustomization && (
+              <p className="hub-note">{t('The standard design will be restored.')}</p>
+            )}
+            {fields.customization && edit?.configurationChanged !== false && (
               <ServiceDashboard
                 configuration={fields.customization}
                 subject={fields}
@@ -316,7 +319,7 @@ export function ServiceChatBatch({
                 <LoaderCircle size={14} className="spin" />
               ) : (
                 <Check size={14} />
-              )}{t('Save your choice')}</button>
+              )}{t(selected.every((card) => card.edit) ? 'Save changes' : 'Save your choice')}</button>
           )}
         </div>
       )}

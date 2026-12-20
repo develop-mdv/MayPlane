@@ -37,6 +37,12 @@ export function serviceSource(value = { type: 'manual' }) {
   return { type: 'compose', stack: value.stack, component: value.component };
 }
 
+export function sourceLabel(source) {
+  if (source.type === 'systemd') return source.unit;
+  if (source.type === 'docker') return source.container;
+  return `${source.stack} / ${source.component}`;
+}
+
 export function proposedSources(value) {
   if (!Object.hasOwn(value, 'sources')) {
     if (!Object.hasOwn(value, 'source')) return {};

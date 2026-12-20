@@ -858,9 +858,11 @@ export function AgentChat({
   const canEdit = hub.data.capabilities?.chatEditing && !chatBusy && !live?.nativeHandoffPending;
   const customizationsAvailable = !!hub.data.capabilities?.serviceWorkspace;
   const availableServices = session && customizationsAvailable ? hub.data.services : [];
-  const customizeService = availableServices.find((service) => service.id === customizeServiceId);
-  const missingCustomization = !!customizeServiceId && !customizeService;
   const pinned = session?.sshTarget;
+  const contextualCardId = customizeServiceId || (live?.serviceCardId === null ? '' :
+    live?.serviceCardId || session?.serviceId || (pinned?.kind === 'service' ? pinned.id : ''));
+  const customizeService = availableServices.find((service) => service.id === contextualCardId);
+  const missingCustomization = !!customizeServiceId && !customizeService;
   const serviceLink = customizeService || (session && availableServices.find((service) =>
     (service.id === session.serviceId || (pinned?.kind === 'service' && pinned.id === service.id)) &&
     serviceHasChat(service, session, hub.data.projects, machines.find((item) => item.id === service.machineId)?.platform)));
@@ -1035,6 +1037,20 @@ export function AgentChat({
       setAutoApproveDialog(session.id);
     } else void changeExecution('autoApprove', false);
   }
+  async function clearServiceCard() {
+    if (!session || chatBusy) return;
+    setChangingMode(true);
+    setError('');
+    try {
+      await api('/hub/sessions/' + session.id + '/service-drafts', 'PATCH', { serviceCardId: null });
+      setCustomizeServiceId('');
+      await reload();
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setChangingMode(false);
+    }
+  }
   async function clearSshTargets() {
     if (!session || chatBusy) return;
     setChangingMode(true);
@@ -1121,7 +1137,7 @@ export function AgentChat({
         ...(mentionsAvailable && sent.mentions.length ? {
           mentions: sent.mentions.map(({ kind, id, start, end }) => ({ kind, id, start, end })),
         } : {}),
-        ...(customizeService ? { customizeServiceId: customizeService.id } : {}),
+        ...(customizeServiceId && !splitServiceChatCommand(sent.text) ? { customizeServiceId } : {}),
         ...(sharedFields ? { serviceFields: {
           serviceId: sharedFields.serviceId,
           fields: sharedFields.fields.map(({ id, revision }) => ({ id, revision })),
@@ -1135,6 +1151,7 @@ export function AgentChat({
         payload = form;
       }
       await api(`/hub/sessions/${session.id}/message`, 'POST', payload);
+      if (customizeServiceId) setCustomizeServiceId('');
       const drafts = chatDrafts.get(api);
       const latest = drafts?.get(session.id);
       if (latest === savedDraft) rememberComposition(emptyChatDraft);
@@ -1187,6 +1204,7 @@ export function AgentChat({
       hub={hub}
       disabled={chatBusy}
       onOpen={onOpenService}
+      onRefine={() => customizeCard(draft.serviceId)}
       onRefresh={reload}
     />;
   }
@@ -1434,7 +1452,7 @@ export function AgentChat({
                 ? (harnessReport(m.content)?.text ?? m.content)
                 : m.content;
               const text = m.serviceCustomizationOutput
-                ? (serviceCustomizationBlock(content)?.text ?? content)
+                ? (serviceCustomizationBlock(content)?.text ?? serviceChatBlock(content)?.text ?? content)
                 : m.serviceOutput
                 ? (serviceChatBlock(content)?.text ?? content)
                 : content;
@@ -1699,7 +1717,7 @@ export function AgentChat({
                   {capture.text}
                 </div>
               )}
-              {!session.archived && (sharedFields || harnessEnabled || drafting || customizeServiceId || sshTargets.length > 0) && (
+              {!session.archived && (sharedFields || harnessEnabled || drafting || contextualCardId || sshTargets.length > 0) && (
                 <div className="composer-context" aria-label={t('Chat modes')}>
                   {sharedFields && (
                     <>
@@ -1715,8 +1733,10 @@ export function AgentChat({
                   {harnessEnabled && <span>Harness²</span>}
                   {drafting && <span>{t('Context of services')}</span>}
                   {customizeService && <span>{t('Card ·') + ' '}{customizeService.name}</span>}
-                  {customizeServiceId && (
-                    <button type="button" className="text-button" onClick={() => setCustomizeServiceId('')}>{t('Remove the card from context')}</button>
+                  {contextualCardId && (
+                    <button type="button" className="text-button" disabled={chatBusy} onClick={() => void clearServiceCard()}>
+                      {t('Remove the card from context')}
+                    </button>
                   )}
                   {sshTargets.map((target) => (
                     <span key={`${target.kind}:${target.id}`} className="chat-ssh-target">

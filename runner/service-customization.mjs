@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { proposedInputFields } from './service-input-fields.mjs';
 import {
   allServiceMetrics,
+  hasServiceCustomizationChanges,
   serviceCardDetailKeys,
   serviceCustomizationInput,
   serviceCustomizationBlock,
@@ -9,7 +10,6 @@ import {
 import {
   proposedSources,
   serviceBinding,
-  serviceInput,
   serviceRuntimeMetricPaths,
   serviceSource,
   serviceSources,
@@ -66,10 +66,13 @@ export function customizationRevision(service, withCard = false) {
     .digest('hex');
 }
 
-export function customizeServiceInput(message, service, machine, session, inputFields) {
+export function customizeServiceInput(message, service, machine, session, inputFields, projects = []) {
   const context = {
     ...cardDetails(service),
+    serviceId: service.id,
+    machineId: machine.id,
     projectId: service.projectId,
+    projects: projects.map(({ id, name, path }) => ({ id, name, path })),
     sources: serviceSources(service),
     customization: service.customization || {},
     inputFields,
@@ -82,7 +85,8 @@ export function customizeServiceInput(message, service, machine, session, inputF
       serviceRequestGuide,
       'Данные ниже относятся к выбранной карточке. Панель применяет подтверждённый черновик независимо от машины чата. Если нужно изменить сам сервис, работай на его машине через доступные инструменты или уточни цель. Если машины различаются, localhost чата не относится к целевому сервису.',
       ...serviceWidgetsGuide,
-      'Только при изменении карточки добавь после объяснения один блок ```mayplane-service-config с JSON-объектом. Передай изменяемые ключи fields, metrics, metricsUrl, sections, design, card или inputFields. В card можно изменить name, description, environment, notes, url, repo, directory, healthUrl, projectId и sources. Передай sources в формате [{"type":"systemd","unit":"app.service"}], [{"type":"docker","container":"app"}] или [{"type":"compose","stack":"shop","component":"web"}]. Пустой sources переводит карточку в ручной режим. healthUrl — HTTP на 127.0.0.1 или [::1] на машине сервиса. Для отвязки проекта используй projectId: null. Для переноса на другую машину используй /services с указанием обеих машин. Массив inputFields добавляет новые поля, остальные массивы заменяют соответствующие группы целиком. Переданный design заменяет весь HTML и CSS, поэтому включи сохраняемые части. design: null возвращает стандартный вид. Пропущенные ключи сохраняются. Панель покажет пользователю предпросмотр и кнопку применения.',
+      'Эта карточка задаёт цель для правок. Если пользователь просит создать другую карточку, ответь блоком mayplane-services с JSON {"services":[{"name":"Новая карточка","machineId":"ID целевой машины","sources":[]}]}. Для нескольких карточек и смены машины той же карточки также подходит этот блок. У сохраняемой карточки обязательно укажи её serviceId. Используй идентификаторы из данных панели и @-упоминаний.',
+      'Только при изменении карточки добавь после объяснения один блок ```mayplane-service-config с JSON-объектом. Передай изменяемые ключи fields, metrics, metricsUrl, sections, design, card или inputFields. В card можно изменить name, description, environment, notes, url, repo, directory, healthUrl, projectId и sources. Передай sources в формате [{"type":"systemd","unit":"app.service"}], [{"type":"docker","container":"app"}] или [{"type":"compose","stack":"shop","component":"web"}]. Пустой sources переводит карточку в ручной режим. healthUrl — HTTP на 127.0.0.1 или [::1] на машине сервиса. Для отвязки проекта используй projectId: null. Для переноса на другую машину используй /services с указанием обеих машин. Массив inputFields добавляет новые поля, остальные массивы заменяют соответствующие группы целиком. Переданный design заменяет весь HTML и CSS, поэтому включи сохраняемые части. design: null возвращает стандартный вид. Пропущенные ключи сохраняются. Панель покажет пользователю предпросмотр и кнопку применения. Если меняется только источник логов, достаточно {"card":{"sources":[{"type":"systemd","unit":"app.service"}]}}. Изменение дизайна для этого не нужно. Если точный источник известен из диалога или проверки на сервере, укажи его, панель сама его проверит. Для сохранения правки не проси пользователя открыть настройки карточки.',
       'Карточка сервиса\n' + JSON.stringify(context),
     ].join('\n\n'),
     message,
@@ -98,17 +102,31 @@ function customizationProposal(session, turn) {
   return null;
 }
 
+function readProposal(proposal) {
+  if (!proposal.block.json)
+    throw new Error('Блок настройки не завершён или содержит некорректный JSON.');
+  let payload;
+  try {
+    payload = JSON.parse(proposal.block.json);
+  } catch {
+    throw new Error('Агент вернул некорректный JSON. Попросите его повторить предложение.');
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+    throw new Error('Укажите изменения карточки в виде JSON-объекта.');
+  return payload;
+}
+
 export function customizationSources(session, turn) {
   try {
     const proposal = customizationProposal(session, turn);
-    const patch = proposedSources(JSON.parse(proposal?.block.json)?.card ?? {});
+    const patch = proposedSources(readProposal(proposal).card ?? {});
     return patch.source ? serviceSources(patch).map(serviceSource) : [];
   } catch {
     return [];
   }
 }
 
-export function addCustomizationDraft(session, turn, sourceDirectory) {
+export function addCustomizationDraft(session, turn, { normalizeCard, verifyChatSources }) {
   const results = session.secret.serviceCustomizations || [];
   const proposal = customizationProposal(session, turn);
   if (!proposal) return;
@@ -123,20 +141,7 @@ export function addCustomizationDraft(session, turn, sourceDirectory) {
     revision: customizationRevision(service),
   };
   try {
-    if (!block.json)
-      throw new Error(
-        'Блок настройки не завершён. Попросите агента повторить предложение.',
-      );
-    let payload;
-    try {
-      payload = JSON.parse(block.json);
-    } catch {
-      throw new Error(
-        'Агент вернул некорректный JSON. Попросите его повторить предложение.',
-      );
-    }
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload))
-      throw new Error('Укажите изменения карточки в виде JSON-объекта.');
+    const payload = readProposal(proposal);
     const keys = editableKeys.filter((key) => Object.hasOwn(payload, key));
     const card = payload.card;
     if (
@@ -159,21 +164,22 @@ export function addCustomizationDraft(session, turn, sourceDirectory) {
       );
     const previous = service.customization || {};
     const patch = Object.fromEntries(keys.map((key) => [key, payload[key]]));
-    const keepMetricBinding =
-      !keys.includes('metricsUrl') && !keys.includes('metrics');
-    const normalized = serviceInput(
-      { ...details, customization: { ...previous, ...patch } },
+    const normalized = normalizeCard(
+      {
+        ...details,
+        ...(keys.length ? { customization: { ...previous, ...patch } } : {}),
+      },
       selected,
-      { previous: service, preserveMetricBinding: keepMetricBinding },
+      { previous: service, preserveMetricBinding: !keys.includes('metricsUrl') && !keys.includes('metrics') },
     );
     if (details.source && turn.customization.target) {
-      const directory = sourceDirectory(normalized, service, selected, turn.customization.target);
+      const directory = verifyChatSources(normalized, service, selected, turn.customization.target);
       if (!Object.hasOwn(details, 'directory') && !normalized.directory && directory) {
-        details.directory = normalized.directory = directory;
+        normalized.directory = directory;
         detailKeys.push('directory');
       }
     }
-    draft.configuration = normalized.customization;
+    if (keys.length) draft.configuration = normalized.customization;
     if (inputFields.length) draft.inputFields = inputFields;
     if (detailKeys.length) {
       draft.card = Object.fromEntries(
@@ -181,25 +187,16 @@ export function addCustomizationDraft(session, turn, sourceDirectory) {
       );
       draft.revision = customizationRevision(service, true);
     }
-    if (previous.design && !draft.configuration.design)
-      draft.removedDesign = true;
-    draft.removedFields = removedNames(
-      fieldsIn(previous),
-      fieldsIn(draft.configuration),
-    );
-    draft.removedMetrics = removedNames(
-      allServiceMetrics(previous),
-      allServiceMetrics(draft.configuration),
-    );
-    draft.removedSections = removedNames(
-      previous.sections,
-      draft.configuration.sections,
-      'title',
-    );
+    if (draft.configuration) {
+      if (previous.design && !draft.configuration.design) draft.removedDesign = true;
+      draft.removedFields = removedNames(fieldsIn(previous), fieldsIn(draft.configuration));
+      draft.removedMetrics = removedNames(allServiceMetrics(previous), allServiceMetrics(draft.configuration));
+      draft.removedSections = removedNames(previous.sections, draft.configuration.sections, 'title');
+    }
   } catch (error) {
     draft.warning = error.message;
   }
-  if (draft.configuration)
+  if (hasServiceCustomizationChanges(draft))
     for (const previous of results)
       if (previous.serviceId === draft.serviceId && !previous.appliedAt)
         previous.replaced = true;

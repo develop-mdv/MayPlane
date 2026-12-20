@@ -14,6 +14,7 @@ import { openStore } from '../runner/store.mjs';
 import { serviceHasChat } from '../lib/service-workspace.mjs';
 import { serviceFieldContext, unwrapServiceFieldContext } from '../lib/service-field-context.mjs';
 import {
+  hasServiceCustomizationChanges,
   serviceFieldLink,
   serviceMetricKey,
   unwrapServiceCustomizationInput,
@@ -340,20 +341,26 @@ test('a remote systemd unit missing from discovery is verified by name and uses 
   assert.match((await f.request(url + '/logs')).data.lines[0].text, /omega started/);
 });
 
-test('real OpenCode streams a remote card through ACP and MayPlane saves and monitors it', {
+test('real OpenCode creates and edits a remote card through ACP', {
   skip: process.env.MAYPLANE_TEST_OPENCODE !== '1',
-  timeout: 30000,
+  timeout: 45000,
 }, async (t) => {
   const requests = [];
   const inputFields = [{ label: 'Password', type: 'secret' }];
-  const reply = 'Готов черновик.\n\n```json\n' +
+  const creationReply = 'Готов черновик.\n\n```json\n' +
     JSON.stringify({ services: [{ name: 'Omega VPN', sources: [omega], inputFields }] }) +
     '\n```';
   // This drives the installed OpenCode binary and its ACP transport without a paid model or external account.
   const model = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    requests.push({ path: req.url, body: JSON.parse(Buffer.concat(chunks).toString()) });
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    requests.push({ path: req.url, body });
+    const settings = JSON.stringify(body.messages.findLast(({ role }) => role === 'user'));
+    const reply = settings.includes('MAYPLANE_SERVICE_CUSTOMIZATION')
+      ? 'Предлагаю обновить настройки.\n\n```json\n' +
+        JSON.stringify({ card: { notes: 'Maintained from chat', healthUrl: 'http://127.0.0.1:8080' } })
+      : creationReply;
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
       id: 'chatcmpl-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
@@ -419,6 +426,26 @@ test('real OpenCode streams a remote card through ACP and MayPlane saves and mon
   const { data: fields } = await f.request(servicePath + '/input-fields');
   assert.deepEqual(fields.fields.map(({ label, type, hasValue }) => ({ label, type, hasValue })),
     [{ ...inputFields[0], hasValue: false }]);
+
+  const edit = await f.request(path + '/message', 'POST', {
+    message: 'Укажи HTTP-проверку для @"Omega VPN".',
+  });
+  assert.equal(edit.status, 202, edit.data.error);
+  const updatedChat = await waitFor(() => f.request(path),
+    (data) => !['connecting', 'running'].includes(data.status), 2200);
+  assert.match(JSON.stringify(requests.at(-1).body.messages.at(-1)), /MAYPLANE_SERVICE_CUSTOMIZATION/);
+  const [settings] = updatedChat.serviceCustomizations;
+  assert.equal(settings?.warning, undefined);
+  assert.equal(settings?.configuration, undefined);
+  assert(hasServiceCustomizationChanges(settings), JSON.stringify(updatedChat.messages) + diagnostics);
+  assert.equal((await f.request(servicePath)).data.healthUrl, '');
+  const applied = await f.request(path + '/service-customizations/' + settings.id + '/apply', 'POST');
+  assert.equal(applied.status, 200, applied.data.error);
+  const { data: updated } = await f.request(servicePath);
+  assert.equal(updated.healthUrl, 'http://127.0.0.1:8080/');
+  assert.equal(updated.notes, 'Maintained from chat');
+  assert.deepEqual(updated.source, omega);
+  assert.equal(updated.customization, undefined);
 });
 
 test('chat edits update saved services transactionally and reject stale suggestions', async (t) => {
@@ -530,6 +557,68 @@ async function turn(f, path, message, reply, options = {}) {
     (detail) => detail.status === 'idle',
   );
 }
+
+test('settings-only drafts keep the dashboard, reject stale changes and can be retried in the same chat', async (t) => {
+  const f = fixture(t, 'codex');
+  const path = await chat(f, { machineId: f.host });
+  const { data: original } = await f.request('/services', 'POST', {
+    name: 'Omega VPN', machineId: f.machineId, source: omega, projectId: f.projectId,
+    customization: { design: { html: '<section>Saved design</section>' } },
+  });
+  const servicePath = '/services/' + original.id;
+  const patch = {
+    card: { name: 'Omega', projectId: null, healthUrl: 'http://127.0.0.1:8080', directory: '/opt/new-omega' },
+  };
+  const draftReply = 'Готовы настройки.\n\n```json\n' + JSON.stringify(patch) + '\n```';
+  const first = await turn(f, path, 'Обнови настройки для @"Omega VPN".', draftReply);
+  const oldDraft = first.serviceCustomizations.at(-1);
+  assert(hasServiceCustomizationChanges(oldDraft));
+  assert.equal(first.serviceCardId, original.id);
+  assert.equal(oldDraft.configuration, undefined);
+  const apply = ({ id }) => f.request(path + '/service-customizations/' + id + '/apply', 'POST');
+  assert.equal((await f.request(servicePath, 'PATCH', { notes: 'Concurrent owner edit' })).status, 200);
+  assert.equal((await apply(oldDraft)).status, 409);
+
+  const corrected = await turn(f, path, 'Повтори с актуальной карточкой', formatCustomization(patch));
+  const revised = corrected.serviceCustomizations.at(-1);
+  assert.equal(corrected.serviceCustomizations[0].replaced, true);
+  assert.equal((await apply(revised)).status, 200);
+  const { data: updated } = await f.request(servicePath);
+  assert.equal(updated.name, 'Omega');
+  assert.equal(updated.projectId, null);
+  assert.equal(updated.healthUrl, 'http://127.0.0.1:8080/');
+  assert.equal(updated.directory, '/opt/new-omega');
+  assert.equal(updated.notes, 'Concurrent owner edit');
+  assert.deepEqual(updated.customization, original.customization);
+  assert.equal((await f.request(path + '/service-drafts', 'PATCH', { serviceCardId: null })).status, 200);
+  await turn(f, path, 'Спасибо', 'Пожалуйста');
+  const last = f.messages.findLast(({ method }) => method === 'turn/start');
+  assert.equal(last.params.input[0].text, 'Спасибо');
+});
+
+test('two explicitly mentioned cards can be edited in one batch without changing unrelated cards', async (t) => {
+  const f = fixture(t, 'codex');
+  const path = await chat(f, { machineId: f.host });
+  const a = (await f.request('/services', 'POST', { name: 'Alpha', machineId: f.machineId })).data;
+  const b = (await f.request('/services', 'POST', { name: 'Beta', machineId: f.host })).data;
+  const message = 'Обнови описания @Alpha и @Beta';
+  const result = await turn(f, path, message, format([
+    { serviceId: a.id, description: 'First service' },
+    { serviceId: b.id, description: 'Second service' },
+  ]), { mentions: [a, b].map(({ id, name }) => {
+    const start = message.indexOf('@' + name);
+    return { kind: 'service', id, start, end: start + 1 + name.length };
+  }) });
+  const [batch] = result.serviceBatches;
+  assert.deepEqual(batch.warnings, []);
+  assert.equal(result.serviceCardId, null);
+  const saved = await f.request(path + '/service-drafts/' + batch.id + '/save', 'POST', {
+    ids: batch.cards.map(({ id }) => id),
+  });
+  assert.equal(saved.status, 200, saved.data.error);
+  assert.deepEqual(Object.fromEntries((await f.request()).data.services.map(({ id, description }) =>
+    [id, description])), { [a.id]: 'First service', [b.id]: 'Second service' });
+});
 
 test('agents can propose empty text and secret fields when creating or customizing a card', async (t) => {
   const f = fixture(t, 'codex');

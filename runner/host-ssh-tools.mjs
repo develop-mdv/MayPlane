@@ -1,8 +1,8 @@
 import { stripVTControlCharacters } from 'node:util';
 import { sshActions, sshCommandOutcome } from '../lib/chat-references.mjs';
-import { sourceLabel } from './chat-targets.mjs';
+import { sameWorkspaceDirectory } from '../lib/service-workspace.mjs';
 import { assert, redact } from './security.mjs';
-import { serviceUrl, sourceKey } from './service-model.mjs';
+import { serviceUrl, sourceKey, sourceLabel } from './service-model.mjs';
 import {
   checkServiceHttp,
   controlServiceSource,
@@ -74,7 +74,7 @@ export const hostSshTools = [
   ),
   tool(
     'server_services',
-    'List detected Docker, Compose, and systemd services on a mentioned server.',
+    'List Docker, Compose, and systemd sources on a mentioned server, or sources in the working directory of a mentioned service card.',
   ),
   tool(
     'server_exec',
@@ -246,7 +246,7 @@ export function createHostSshTools({
         'Выберите карточку сервиса через @',
       );
       assert(
-        !['server_services', 'server_exec'].includes(name) || !service,
+        name !== 'server_exec' || !service,
         'Для этой операции выберите через @ сам SSH-сервер',
       );
       const sourceIndex = args.source ?? (sources.length === 1 ? 1 : null);
@@ -362,6 +362,11 @@ export function createHostSshTools({
         }
       }
 
+      if (name === 'server_services' && service && !service.directory)
+        return result({
+          services: [],
+          message: 'У карточки нет рабочего каталога. Для поиска по всему серверу выберите его через @.',
+        });
       if (name === 'service_status' && !sources.length && !service.healthUrl)
         return result({
           status: 'unconfigured',
@@ -378,14 +383,17 @@ export function createHostSshTools({
               execute,
               selected,
             );
+            const matches = [...records.values()].filter((entry) => !service ||
+              (entry.directory && sameWorkspaceDirectory(service.directory, entry.directory, selected.platform)));
             return {
-              services: [...records.values()].slice(0, 80).map((entry) => ({
+              services: matches.slice(0, 80).map((entry) => ({
                 source: entry.source,
                 name: entry.name,
+                directory: entry.directory,
                 ...statusEntry(entry),
               })),
               warnings,
-              limited: records.size > 80,
+              limited: matches.length > 80,
             };
           }
           if (name === 'service_logs') {

@@ -21,7 +21,7 @@ const dockerInspect = [
 const dockerStats =
   '{"id":{{json .ID}},"cpu":{{json .CPUPerc}},"memory":{{json .MemUsage}}}';
 const unitFields =
-  'Id,LoadState,ActiveState,SubState,Description,WorkingDirectory,FragmentPath,Type,ActiveEnterTimestampMonotonic,ExecMainStartTimestampMonotonic,NRestarts,MemoryCurrent';
+  'Id,Names,LoadState,ActiveState,SubState,Description,WorkingDirectory,FragmentPath,Type,ActiveEnterTimestampMonotonic,ExecMainStartTimestampMonotonic,NRestarts,MemoryCurrent';
 const remoteError = (message, status = 502) =>
   Object.assign(new Error(message), { status });
 const missingContainer =
@@ -430,7 +430,8 @@ async function readSystemd(execute, sources) {
       .map((line) => line.trim().split(/\s+/)[0])
       .filter((name) => unitName.test(name));
   }
-  const selected = sources ? names : names.slice(0, maxDiscovery);
+  const selected = sources ? [...new Set(names)] : names.slice(0, maxDiscovery);
+  const requested = sources && new Set(selected);
   const records = [];
   for (let index = 0; index < selected.length; index += 60) {
     const output = await execute(
@@ -456,7 +457,7 @@ async function readSystemd(execute, sources) {
           reloading: 'starting',
           deactivating: 'stopped',
         }[unit.ActiveState] || 'unknown';
-      records.push({
+      const record = {
         source: { type: 'systemd', unit: unit.Id },
         name: unit.Id,
         description: unit.Description,
@@ -474,7 +475,16 @@ async function readSystemd(execute, sources) {
         restarts: positiveNumber(unit.NRestarts),
         memoryBytes:
           status === 'running' ? positiveNumber(unit.MemoryCurrent) : null,
-      });
+      };
+      if (!requested) records.push(record);
+      else {
+        const aliases = new Set([unit.Id, ...(unit.Names || '').split(/\s+/)]);
+        for (const name of aliases)
+          if (requested.has(name)) records.push({
+            ...record,
+            source: { type: 'systemd', unit: name },
+          });
+      }
     }
   }
   if (records.some((unit) => unit.sinceBootMicros)) {
