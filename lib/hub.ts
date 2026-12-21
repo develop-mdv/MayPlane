@@ -72,6 +72,7 @@ export type AgentSession = {
   nativeSyncedAt?: string;
   authError?: string | null;
   serviceDrafting?: boolean;
+  serviceCardId?: string | null;
   harnessEnabled?: boolean;
   autoApprove?: boolean;
   agentMode?: string;
@@ -324,7 +325,7 @@ export type HubService = ServiceFields & {
 export type ServiceConversationCard = {
   id: string;
   fields: ServiceFields & { inputFields?: ServiceInputFieldDefinition[] };
-  edit?: { serviceId: string };
+  edit?: { serviceId: string; configurationChanged?: boolean; clearCustomization?: boolean };
   result?: { serviceId: string; existing: boolean; updated?: boolean };
 };
 export type ServiceConversationBatch = {

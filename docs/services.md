@@ -7,9 +7,12 @@ Open **Services → Add service**. Use **Discover on server** to find a Docker c
 
 ## Create and edit cards in chat
 
-Use `/services` in an agent chat to request a new card or edit a saved one. Name the card when editing. From a panel-host chat, select the target with **@** or give its registered server name. For example, `/services Set the Quantum VPN card on QVPGermany to use omega-server.service`. Review the machine, sources, directory, and other fields before saving your selection.
+Mention a service card with **@** in an agent chat to edit it. For example, “Connect the logs from omega-server.service to @Quantom VPN.” The chat keeps the selected card while you clarify the server or unit. Review the proposal and choose **Apply to the card**. Source, project, directory, and HTTP check changes can be applied on their own.
 
-From a service card, **Edit card in chat** opens the same service context for changes to its details, monitoring sources, project, health check, and dashboard. MayPlane verifies new monitoring sources on the service machine and uses the discovered working directory when the proposal omits it.
+Mention a server with **@** to ask the agent to create a card there. Use `/services` to open service card mode, propose multiple cards, or move an existing card. Name the origin and destination when moving a card. Review the machine, sources, and directory before saving.
+
+MayPlane verifies new monitoring sources using the saved connection for the service machine and fills in the discovered working directory when available. **Edit card in chat** on the service page also selects the card.
+
 
 ## Design a dashboard for one service
 

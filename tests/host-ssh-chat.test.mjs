@@ -19,6 +19,7 @@ import {
   mentionText,
   unwrapChatTargetsInput,
 } from '../lib/chat-references.mjs';
+import { unwrapServiceCustomizationInput } from '../lib/service-customization.mjs';
 import { serviceHasChat } from '../lib/service-workspace.mjs';
 import { createChatTargets } from '../runner/chat-targets.mjs';
 import { createHub } from '../runner/hub.mjs';
@@ -115,7 +116,7 @@ test('Compose control acts only on the replicas of the selected component', asyn
   assert.deepEqual(calls[1], ['docker', 'restart', '--', id('1'), id('2')]);
 });
 
-function fakeAgent(calls, prompts) {
+function fakeAgent(calls, prompts, mcpHttp) {
   const input = new PassThrough(),
     stdout = new PassThrough(),
     stderr = new PassThrough();
@@ -129,7 +130,7 @@ function fakeAgent(calls, prompts) {
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: true,
-          mcpCapabilities: { http: true },
+          mcpCapabilities: { http: mcpHttp },
         },
       },
       'account/read': { requiresOpenaiAuth: false },
@@ -228,7 +229,7 @@ function chatFixture(
   t,
   ssh,
   password,
-  { otherSsh = ssh, withService = true } = {},
+  { otherSsh = ssh, withService = true, mcpHttp = true } = {},
 ) {
   const cwd = mkdtempSync(join(tmpdir(), 'mayplane-host-ssh-'));
   const store = openStore(cwd, randomBytes(32));
@@ -290,7 +291,7 @@ function chatFixture(
   const hub = createHub(new EventEmitter(), store, {
     resolveHome: async () => cwd,
     openProcess: async (machine, options) => {
-      const process = fakeAgent(calls, prompts);
+      const process = fakeAgent(calls, prompts, mcpHttp);
       if (options.operation === 'auth-status')
         setImmediate(() => {
           process.stdout.write('{"loggedIn":true}');
@@ -804,7 +805,7 @@ test(
     const path = `/sessions/${session.id}`;
     await f.request(path + '/message', 'POST', { message: 'Останови службу' });
     const prompt = await f.waitFor(() => f.prompts[0]);
-    assert.equal(unwrapChatTargetsInput(prompt).content, 'Останови службу');
+    assert.equal(unwrapServiceCustomizationInput(unwrapChatTargetsInput(prompt).content), 'Останови службу');
     const connection = f.launches[0].options.hostMcp;
     const config = f.calls.find(({ method }) => method === 'session/new').params
       .mcpServers[0];
@@ -831,3 +832,146 @@ test(
     await f.request(path + '/stop', 'POST');
   },
 );
+
+test('a panel chat discovers and applies a settings-only log source over authenticated SSH', async (t) => {
+  const credential = randomBytes(24).toString('hex');
+  const unit = { type: 'systemd', unit: 'omega-server.service' };
+  const ssh = await sshFixture(t, credential, (script) => {
+    let stdout = '';
+    if (script.includes("'list-units'"))
+      stdout = 'omega-server.service loaded active running Omega\n' +
+        'unrelated.service loaded active running Other\n';
+    if (script.includes("'show'") && (script.includes("'omega-server.service'") || script.includes("'omega-alias.service'")))
+      stdout = 'Id=omega-server.service\nNames=omega-server.service omega-alias.service\n' +
+        'LoadState=loaded\nActiveState=active\nWorkingDirectory=/opt/omega\n';
+    if (script.includes("'show'") && script.includes("'unrelated.service'"))
+      stdout += '\nId=unrelated.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/srv/other\n';
+    if (script.includes("'show'") && script.includes("'checkout.service'"))
+      stdout = 'Id=checkout.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/srv/checkout\n';
+    if (script.includes("'journalctl'") && script.includes("'--unit=omega-server.service'"))
+      stdout = '2026-12-20T14:37:00.000000+00:00 Omega started\n';
+    return { stdout, exitCode: 0 };
+  });
+  const f = chatFixture(t, ssh, credential, { withService: false });
+  const { id } = await f.request('/services', 'POST', {
+    name: 'Quantom VPN',
+    machineId: f.remote,
+    directory: '/opt/omega',
+    customization: { design: { html: '<section>Omega</section>' } },
+  });
+  const servicePath = '/services/' + id;
+  const before = await f.request(servicePath);
+  const session = await f.request('/sessions', 'POST', { machineId: f.local, provider: 'codex' });
+  const path = '/sessions/' + session.id;
+  const start = async (message, mention) => {
+    const next = f.prompts.length;
+    const start = message.indexOf('@');
+    await f.request(path + '/message', 'POST', { message, mentions: [{
+      ...mention, start, end: start + mentionText(mention.name).length,
+    }] });
+    await f.waitFor(() => f.prompts[next]);
+    return f.prompts[next];
+  };
+  const reply = async (text) => {
+    const process = f.launches[0].process;
+    process.emit({ method: 'item/completed', params: {
+      threadId: 'native', turnId: 'turn',
+      item: { id: randomUUID(), type: 'agentMessage', text },
+    } });
+    process.emit({ method: 'turn/completed', params: { threadId: 'native', turn: { id: 'turn', status: 'completed' } } });
+    return f.waitFor(async () => {
+      const session = await f.request(path);
+      return session.status === 'idle' ? session : null;
+    });
+  };
+  const card = { kind: 'service', id, name: before.name };
+  const prod = { kind: 'machine', id: f.remote, name: 'Prod' };
+  const first = unwrapChatTargetsInput(await start('Подключи логи ' + mentionText(before.name), card));
+  assert.match(first.content, /MAYPLANE_SERVICE_CUSTOMIZATION/);
+  const candidates = await f.tool(f.launches[0].options.hostMcp, 'server_services', {
+    target: 'service:' + id,
+  });
+  assert.equal(candidates.isError, undefined);
+  assert.deepEqual(JSON.parse(candidates.content[0].text).services.map(({ source }) => source), [unit]);
+  assert.equal((await reply('Нашёл источник.')).serviceCardId, id);
+
+  const followup = unwrapChatTargetsInput(await start('@Prod вот сервер', prod));
+  assert.match(followup.content, /"name":"Quantom VPN"/);
+  assert(!followup.content.includes(credential));
+  // An alias returned by the agent is resolved to the real unit for journalctl.
+  const proposal = { card: { sources: [{ ...unit, unit: 'omega-alias.service' }] } };
+  const detail = await reply('Готово к применению.\n\n```json\n' + JSON.stringify(proposal));
+  const [draft] = detail.serviceCustomizations;
+  assert.equal(draft.warning, undefined);
+  assert.equal(draft.configuration, undefined);
+  assert.deepEqual(draft.card.source, unit);
+  assert.deepEqual((await f.request(servicePath)).source, { type: 'manual' });
+  const apply = path + '/service-customizations/' + draft.id + '/apply';
+  const saved = await f.request(apply, 'POST');
+  assert.equal(saved.serviceId, id);
+  assert.deepEqual(await f.request(apply, 'POST'), saved);
+  const updated = await f.request(servicePath);
+  assert.deepEqual(updated.customization, before.customization);
+  assert.equal(updated.directory, '/opt/omega');
+  assert.equal((await f.request(servicePath + '/logs')).lines[0].text, 'Omega started');
+  assert(ssh.scripts.some((script) => script.includes("'show'") && script.includes("'omega-alias.service'")));
+  assert(ssh.authentications > 1);
+
+  await start('Создай карточку Checkout на @Prod', prod);
+  const creation = await reply('```mayplane-services\n' + JSON.stringify({
+    services: [{ name: 'Checkout', sources: [{ type: 'systemd', unit: 'checkout.service' }] }],
+  }) + '\n```');
+  const [batch] = creation.serviceBatches;
+  assert.deepEqual(batch.warnings, []);
+  assert.equal(batch.cards[0].fields.directory, '/srv/checkout');
+  assert.equal(batch.cards[0].fields.machineId, f.remote);
+  const { results } = await f.request(path + '/service-drafts/' + batch.id + '/save', 'POST', {
+    ids: [batch.cards[0].id],
+  });
+  assert.equal((await f.request('/services/' + results[0].serviceId)).directory, '/srv/checkout');
+
+  const other = { kind: 'machine', id: f.unrelated, name: 'Other' };
+  const broken = f.store.get('servers', other.id);
+  f.store.save('servers', broken, { password: 'wrong-password' });
+  await start('/services Подключи источники на @Other', other);
+  const unavailable = await reply('```mayplane-services\n' + JSON.stringify({
+    services: [{ name: 'Unavailable', sources: [unit] }],
+  }) + '\n```');
+  const errorBatch = unavailable.serviceBatches.at(-1);
+  assert.deepEqual(errorBatch.cards, []);
+  assert.match(errorBatch.warnings[0], /Не удалось проверить источник .*Other.*Не удалось подключиться.*SSH/);
+  assert(!errorBatch.warnings[0].includes(credential));
+});
+
+test('an ACP agent without HTTP MCP support can propose a card for an SSH server', async (t) => {
+  const credential = randomBytes(24).toString('hex');
+  const ssh = await sshFixture(t, credential);
+  const f = chatFixture(t, ssh, credential, { withService: false, mcpHttp: false });
+  const session = await f.request('/sessions', 'POST', { machineId: f.local, provider: 'opencode' });
+  const path = '/sessions/' + session.id;
+  const message = 'Создай карточку для worker.service на @Prod';
+  await f.request(path + '/message', 'POST', {
+    message,
+    mentions: [{ kind: 'machine', id: f.remote, start: message.indexOf('@'), end: message.length }],
+  });
+  const input = await f.waitFor(() => f.prompts[0]);
+  const prompt = JSON.parse(input.split('\n')[1]);
+  assert.equal(prompt.mentions[0].target, undefined);
+  assert.match(prompt.instructions, /не поддерживает SSH-инструменты/);
+  const packet = f.calls.find(({ method }) => method === 'session/prompt');
+  const { process } = f.launches[0];
+  const unit = { type: 'systemd', unit: 'worker.service' };
+  process.emit({
+    method: 'session/update',
+    params: { sessionId: 'native', update: {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: JSON.stringify({ services: [{ name: 'Worker', sources: [unit] }] }) },
+    } },
+  });
+  process.emit({ id: packet.id, result: { stopReason: 'end_turn' } });
+  const batch = await f.waitFor(async () => (await f.request(path)).serviceBatches[0]);
+  assert.deepEqual(batch.warnings, []);
+  assert.equal(batch.cards[0].fields.machineId, f.remote);
+  assert.deepEqual(batch.cards[0].fields.source, unit);
+  assert(ssh.authentications > 0);
+});

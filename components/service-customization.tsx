@@ -6,7 +6,7 @@ import { serviceSourceLabel } from './service-form';
 import { useLanguage } from '@/components/language';
 
 import { useState } from 'react';
-import { ArrowUpRight, Check, LoaderCircle, Settings2 } from 'lucide-react';
+import { ArrowUpRight, Check, LoaderCircle, MessageSquare, Settings2 } from 'lucide-react';
 import type {
   Hub,
   ServiceCardDetails,
@@ -18,6 +18,7 @@ import type {
 } from '@/lib/hub';
 import {
   allServiceMetrics,
+  hasServiceCustomizationChanges,
   serviceCardDetailKeys,
   serviceFieldLink,
   serviceMetricKey,
@@ -236,6 +237,7 @@ export function ServiceCustomizationCard({
   disabled,
   onRefresh,
   onOpen,
+  onRefine,
 }: {
   draft: ServiceCustomizationDraft;
   sessionId: string;
@@ -243,11 +245,13 @@ export function ServiceCustomizationCard({
   disabled: boolean;
   onRefresh: () => Promise<void>;
   onOpen: (id: string) => void;
+  onRefine: () => void;
 }) {
   const { t } = useLanguage();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const configuration = draft.configuration;
+  const hasChanges = hasServiceCustomizationChanges(draft);
   const removed = [
     ...(draft.removedFields || []),
     ...(draft.removedMetrics || []),
@@ -278,18 +282,18 @@ export function ServiceCustomizationCard({
   return (
     <section
       className="chat-service-batch"
-      aria-label={t('Preview of registration of the card')}
+      aria-label={t('Service card changes')}
     >
       <div className="chat-service-batch-heading">
         <Settings2 size={17} />{' '}
-        <strong>{draft.serviceName}{' ' + t('· design')}</strong>
+        <strong>{draft.serviceName} · {t('Service card changes')}</strong>
       </div>
       {draft.warning && <p className="hub-note">{draft.warning}</p>}
       {draft.replaced && (
         <p className="hub-note">{t('There’s a newer suggestion in this chat.')}</p>
       )}
       {!service && <p className="hub-note">{t('The service is no longer available.')}</p>}
-      {configuration && (
+      {hasChanges && (
         <>
           {draft.card && (
             <dl className="service-widget-list rows">
@@ -329,7 +333,7 @@ export function ServiceCustomizationCard({
           {draft.removedDesign && (
             <p className="hub-note">{t('The standard design will be restored.')}</p>
           )}
-          {!draft.card &&
+          {configuration && !draft.card &&
             !draft.inputFields?.length &&
             !draft.removedDesign &&
             !configuration.design &&
@@ -338,11 +342,9 @@ export function ServiceCustomizationCard({
             !configuration.sections?.length && (
               <p className="hub-note">{t('There are no additional fields or metrics in this version.')}</p>
             )}
-          <ServiceDashboard
-            configuration={configuration}
-            subject={subject}
-            preview
-          />
+          {configuration && (
+            <ServiceDashboard configuration={configuration} subject={subject} preview />
+          )}
           {!!draft.inputFields?.length && <ServiceInputFieldPreview fields={draft.inputFields} />}
           {!!removed.length && (
             <p className="hub-note">{t('Will be removed') + ' '}{removed.join(', ')}</p>
@@ -350,7 +352,14 @@ export function ServiceCustomizationCard({
         </>
       )}
       <ErrorText error={error} />
-      {(draft.appliedAt || (configuration && !draft.replaced && service)) && (
+      {draft.warning && !draft.replaced && service && (
+        <div className="chat-service-actions">
+          <button type="button" className="hub-button" disabled={disabled} onClick={onRefine}>
+            <MessageSquare size={14} />{' ' + t('Discuss in chat')}
+          </button>
+        </div>
+      )}
+      {(draft.appliedAt || (hasChanges && !draft.replaced && service)) && (
         <div className="chat-service-actions">
           {draft.appliedAt ? (
             <>

@@ -77,7 +77,7 @@ import {
 import { createServices } from './services.mjs';
 import { serviceFieldContext, unwrapServiceFieldContext } from '../lib/service-field-context.mjs';
 import { addCustomizationDraft, customizationSources, customizeServiceInput } from './service-customization.mjs';
-import { maxServiceProposalSize, serviceCustomizationBlock, unwrapServiceCustomizationInput } from '../lib/service-customization.mjs';
+import { hasServiceCustomizationChanges, maxServiceProposalSize, serviceCustomizationBlock, unwrapServiceCustomizationInput } from '../lib/service-customization.mjs';
 import {
   overlappingWorkspaceDirectories,
   sameWorkspaceDirectory,
@@ -86,6 +86,7 @@ import {
 import {
   serviceChatBlock,
   serviceChatCommand,
+  serviceChatInput,
   serviceChatRequest,
   visibleServiceChatInput,
 } from '../lib/service-chat.mjs';
@@ -95,7 +96,9 @@ import {
   conversationSources,
   serviceConversationProposal,
   inspectConversationTargets,
-  serviceConversationInput,
+  inheritedServiceCard,
+  mentionedServiceCards,
+  serviceConversationGuide,
   serviceConversationTargets,
 } from './service-conversation.mjs';
 import {
@@ -600,8 +603,10 @@ export function createHub(
     if (!turn || runtime.serviceTurn !== turn || runtime.cancelled ||
         !canUpdateSession(runtime.sessionId)) return;
     const session = load(runtime.sessionId, 'session');
+    const proposal = serviceConversationProposal(session, turn.messages);
+    turn.batchProposal = proposal;
     let groups;
-    if (turn.customization) {
+    if (turn.customization && !proposal) {
       const { service, selected } = turn.customization;
       const current = new Set(serviceSources(service).map(sourceKey));
       const sources = customizationSources(session, turn).filter(
@@ -611,7 +616,6 @@ export function createHub(
       turn.customization.target = target;
       groups = new Map([[target, sources]]);
     } else {
-      const proposal = serviceConversationProposal(session, turn.messages);
       groups = conversationSources(proposal?.values, (machineId, serviceId) =>
         resolveConversationCard(session, turn, machineId, serviceId).target);
     }
@@ -627,10 +631,11 @@ export function createHub(
       const selected = findMachine(target.machineId);
       if (!selected) return;
       try {
-        const discovered = await services.discover(selected, signal, [...missing.values()]);
+        const discovered = await services.discover(selected.id, signal, [...missing.values()]);
         target.candidates = [...candidates.values(), ...discovered.candidates];
-      } catch {
-        // The card validator will report sources that could not be verified.
+        target.unavailable = discovered.unavailable;
+      } catch (error) {
+        target.connectionError = error.status ? error.message : 'Проверьте подключение к серверу.';
       }
     }));
     delete turn.inventory;
@@ -640,7 +645,7 @@ export function createHub(
     runtime.serviceTurn = null;
     if (session.status === 'interrupted' || runtime.cancelled) return;
     if (complete && session.secret.messages.some((message) => turn.messages.has(message.id) && message.content.trim())) {
-      if (turn.customization) addCustomizationDraft(session, turn, services.chatSourceDirectory);
+      if (turn.customization && !turn.batchProposal) addCustomizationDraft(session, turn, services);
       else {
         addServiceConversationBatch(session, turn.messages, (fields, machineId, serviceId) => {
           const { selected, target, previous } = resolveConversationCard(session, turn, machineId, serviceId);
@@ -2227,7 +2232,7 @@ export function createHub(
         !nativeChanges.has(sessionId) && !['running', 'connecting', 'approval'].includes(session.status),
         'Дождитесь ответа агента или восстановите чат из архива.', 409);
       const draft = session.secret.serviceCustomizations?.find((entry) => entry.id === draftId);
-      assert(draft?.configuration, 'Предложение не найдено', 404);
+      assert(hasServiceCustomizationChanges(draft), 'Предложение не найдено', 404);
       let appliedAt = draft.appliedAt;
       if (!appliedAt) {
         assert(!draft.replaced, 'В чате есть более новое предложение для этого сервиса.', 409);
@@ -2258,10 +2263,13 @@ export function createHub(
         409,
       );
       if (!batchId) {
-        assert(typeof body?.active === 'boolean', 'Укажите режим оформления');
+        assert(typeof body?.active === 'boolean' || body?.serviceCardId === null, 'Укажите режим оформления');
         send(publicRecord(updateSession(s.id, (x) => {
-          x.serviceDrafting = body.active;
-          if (!body.active) delete x.secret.serviceDraftTargets;
+          if (typeof body.active === 'boolean') {
+            x.serviceDrafting = body.active;
+            if (!body.active) delete x.secret.serviceDraftTargets;
+          }
+          if (body.serviceCardId === null) x.serviceCardId = null;
         })));
         return true;
       }
@@ -2315,6 +2323,7 @@ export function createHub(
       if (!sm[2] && method === 'GET') {
         send({
           ...publicRecord(s),
+          serviceCardId: inheritedServiceCard(s),
           sshTargets: findMachine(s.machineId)?.transport === 'local'
             ? chatTargets.restore(s).map(({ kind, id, name, unavailable }) => ({ kind, id, name, unavailable }))
             : [],
@@ -2672,13 +2681,11 @@ export function createHub(
           409,
         );
         const serviceRequest = serviceChatRequest(body.message);
-        assert(!serviceRequest || !body.customizeServiceId, 'Выберите оформление или настройку сервиса для этого сообщения');
-        const customization = body.customizeServiceId ? customizationTarget(body.customizeServiceId) : null;
         const command = serviceRequest ? serviceChatCommand : undefined;
         const message = serviceRequest || body.message.trim();
         const compact = !command && s.provider === 'codex' && /^\/compact(?:\s|$)/u.test(message);
         if (compact)
-          assert(message === '/compact' && !files.length && !customization,
+          assert(message === '/compact' && !files.length && !body.customizeServiceId,
             'Команда /compact запускается без аргументов и вложений.');
         if (body.serviceFields !== undefined)
           assert(message && (!message.startsWith('/') || command),
@@ -2690,6 +2697,23 @@ export function createHub(
           s,
           sessionMachine.transport === 'local',
         );
+        const inheritedCardId = inheritedServiceCard(s);
+        const cardIds = serviceRequest || !message.startsWith('/')
+          ? mentionedServiceCards(body.message, rawMentions,
+              body.message.includes('@') && !rawMentions.some(({ kind }) => kind === 'service') ? services.list() : [])
+          : [];
+        const multiCard = cardIds.length > 1;
+        const cardId = multiCard ? null : cardIds[0] || body.customizeServiceId || inheritedCardId;
+        let cardTarget = null;
+        if (cardId) {
+          try {
+            cardTarget = customizationTarget(cardId);
+          } catch (error) {
+            if (cardIds.length || body.customizeServiceId || error.status !== 404) throw error;
+          }
+        }
+        const customization = !serviceRequest && !message.startsWith('/') &&
+          (!s.serviceDrafting || body.customizeServiceId || cardIds.length === 1) ? cardTarget : null;
         // The chat stores the trimmed message, with an attached slash command removed.
         const messageOffset = body.message.trimEnd().length - message.length;
         const mentions = rawMentions.map(({ start, end, ...mention }) => ({
@@ -2704,7 +2728,12 @@ export function createHub(
           x.status = 'connecting';
           x.authError = null;
           x.secret.errorMessage = null;
-          if (serviceRequest) x.serviceDrafting = true;
+          if (serviceRequest || multiCard) x.serviceDrafting = true;
+          else if (customization) {
+            x.serviceDrafting = false;
+            delete x.secret.serviceDraftTargets;
+          }
+          if (multiCard || cardTarget) x.serviceCardId = cardTarget?.service.id ?? null;
           if (
             !x.customTitle &&
             !x.secret.messages.some((m) => m.role === 'user')
@@ -2729,11 +2758,6 @@ export function createHub(
               { status: 409 },
             );
           }
-          assert(
-            !targets.size || ready.sshMcpSupported,
-            'Обновите агент на хосте до версии с поддержкой MCP по HTTP для работы через SSH.',
-            409,
-          );
           if (s.agentMode && !compact) {
             if (s.provider === 'codex') {
               if (!s.model && !ready.codexModel)
@@ -2838,50 +2862,71 @@ export function createHub(
             r.autoApproved = 0;
             r.subagentReplies = new Set();
             const acpCommand = agentCommand && s.provider !== 'codex';
-            const drafting = !customization && !agentCommand && !compact && (!!serviceRequest || !!s.serviceDrafting);
-            const serviceTurn = drafting || (customization && !acpCommand) ? { messages: new Set() } : null;
-            if (serviceTurn && customization) serviceTurn.customization = customization;
+            const drafting = !customization && !agentCommand && !compact &&
+              (!!serviceRequest || multiCard || !!s.serviceDrafting);
+            const scoped = acpCommand ? null : customization;
+            const passive = !drafting && !scoped && !agentCommand && !compact &&
+              (rawMentions.length > 0 || defaultTargets.some(({ machineId }) => machineId));
+            const serviceTurn = drafting || scoped || passive ? {
+              messages: new Set(),
+              customization: scoped || null,
+            } : null;
             r.serviceTurn = serviceTurn;
-            if (drafting && sessionMachine.transport === 'local') {
-              const eligible = store.list('servers').filter(({ id }) => !deletingMachines.has(id));
-              const selected = serviceConversationTargets(
-                message, s, eligible, rawMentions, defaultTargets,
-              );
-              updateSession(s.id, (x) => { x.secret.serviceDraftTargets = selected; });
-              const inventory = new AbortController();
-              serviceTurn.inventory = inventory;
-              serviceTurn.panelTargets = await inspectConversationTargets(
-                selected, sessionMachine, findMachine, services.discover, inventory.signal,
-              );
-              delete serviceTurn.inventory;
-              if (r.cancelled || r.rpc.dead || r.serviceTurn !== serviceTurn || !canUpdateSession(s.id)) return;
-            }
-            const registry = drafting ? services.list().filter((service) =>
-              service.machineId === sessionMachine.id || serviceTurn.panelTargets?.has(service.machineId)) : [];
-            if (drafting) {
-              serviceTurn.registry = new Map(registry.map((service) => [service.id, service]));
-              if (!serviceTurn.panelTargets)
+            let guide = '';
+            if (serviceTurn) {
+              if (sessionMachine.transport === 'local') {
+                const eligible = store.list('servers').filter(({ id }) => !deletingMachines.has(id));
+                const selected = serviceConversationTargets(
+                  message, s, eligible, rawMentions, defaultTargets, cardTarget?.selected.id,
+                );
+                if (drafting) updateSession(s.id, (x) => { x.secret.serviceDraftTargets = selected; });
+                const inventory = new AbortController();
+                serviceTurn.inventory = inventory;
+                serviceTurn.panelTargets = await inspectConversationTargets(
+                  selected, sessionMachine, findMachine, drafting ? services.discover : null, inventory.signal,
+                );
+                delete serviceTurn.inventory;
+                if (r.cancelled || r.rpc.dead || r.serviceTurn !== serviceTurn || !canUpdateSession(s.id)) return;
+              } else {
                 serviceTurn.sessionTarget = {
                   machineId: sessionMachine.id,
                   manualOnly: sessionMachine.transport === 'connector',
                 };
+              }
+              const registry = services.list().filter((service) =>
+                service.id === cardTarget?.service.id || service.machineId === sessionMachine.id || serviceTurn.panelTargets?.has(service.machineId));
+              serviceTurn.registry = new Map(registry.map((service) => [service.id, service]));
+              if (!scoped) guide = serviceConversationGuide(
+                message, s, sessionMachine,
+                s.projectId ? load(s.projectId, 'workspace') : null,
+                registry,
+                serviceTurn.panelTargets,
+                records('workspace'),
+                cardTarget?.service.id,
+              );
             }
-            const task = acpCommand
-              ? agentCommand.text
-              : customization
-              ? customizeServiceInput(agentCommand?.text ?? message, customization.service, customization.selected, s,
-                  services.inputFieldDefinitions(customization.service.id))
-              : drafting ? serviceConversationInput(
-                  message, s, sessionMachine,
-                  s.projectId ? load(s.projectId, 'workspace') : null,
-                  registry,
-                  command,
-                  serviceTurn.panelTargets,
-                  records('workspace'),
+            const task = acpCommand ? agentCommand.text
+              : scoped ? customizeServiceInput(
+                  agentCommand?.text ?? message, scoped.service, scoped.selected, s,
+                  services.inputFieldDefinitions(scoped.service.id),
+                  records('workspace').filter(({ machineId }) => machineId === scoped.selected.id),
                 )
-                : agentCommand?.text ?? message;
+              : drafting ? serviceChatInput(guide, message, command)
+              : agentCommand?.text ?? message;
+            const hasSshTools = r.sshMcpSupported && targets.size > 0;
+            const sshUnavailable = targets.size > 0 && !hasSshTools;
+            const agentContext = (items) => sshUnavailable
+              ? items.map(({ target: _target, ...item }) => item)
+              : items;
+            const targetInstructions = sshUnavailable
+              ? 'Эта версия агента не поддерживает SSH-инструменты MayPlane. Можно подготовить карточку для указанной машины: панель проверит её источники отдельно. Для выполнения команд через SSH нужна поддержка MCP по HTTP.'
+              : instructions;
             const input = !acpCommand && (mentions.length || defaultTargets.length)
-              ? chatTargetsInput({ mentions, defaultTargets, instructions }, task)
+              ? chatTargetsInput({
+                  mentions: agentContext(mentions),
+                  defaultTargets: agentContext(defaultTargets),
+                  instructions: passive ? targetInstructions + '\n\n' + guide : targetInstructions,
+                }, task)
               : task;
             r.harnessTurn = s.harnessEnabled === true && !acpCommand && !compact
               ? beginHarnessTurn(s, r.cwd, input)
@@ -2892,7 +2937,7 @@ export function createHub(
             const agentInput = sharedFields ? serviceFieldContext(withHistory, userMessageId, sharedFields) : withHistory;
             const prompt = chatPromptWithFiles(agentInput, userMessageId, files, staged?.paths, s.provider, r.supportsImages, !!acpCommand);
             if (agentCommand?.skill) prompt.push(agentCommand.skill);
-            if (targets.size)
+            if (hasSshTools)
               r.sshTurn = { targets, controller: new AbortController(), approvals: new Map(), calls: 0 };
             scheduleTurnTimeout(r);
             if (compact) {

@@ -9,6 +9,7 @@ import {
   serviceRecordKey,
   serviceSources,
   sourceKey,
+  sourceLabel,
 } from './service-model.mjs';
 import {
   customizationRevision,
@@ -463,9 +464,12 @@ export function createServices({
       409,
     );
     const selected = machine(previous.machineId);
-    const updated = input({ ...card, customization: configuration }, selected, {
+    const updated = input({
+      ...card,
+      ...(configuration ? { customization: configuration } : {}),
+    }, selected, {
       previous,
-      preserveMetricBinding: configuration.metricsMachineId !== selected.id,
+      preserveMetricBinding: configuration?.metricsMachineId !== selected.id,
     });
     assert(!listServices(store).some((entry) =>
       entry.id !== updated.id && entry.machineId === updated.machineId && sharesSource(entry, updated)),
@@ -478,7 +482,7 @@ export function createServices({
     refreshAfterChange(previous, updated);
   }
 
-  function chatSourceDirectory(service, previous, selected, target) {
+  function verifyChatSources(service, previous, selected, target) {
     const sources = serviceSources(service);
     const candidates = new Map(
       (target.candidates || []).map((candidate) => [sourceKey(candidate.source), candidate]),
@@ -486,8 +490,27 @@ export function createServices({
     const missing = sources.find((source) =>
       !candidates.has(sourceKey(source)) &&
       (previous?.machineId !== selected.id || !sourceKeys(previous).includes(sourceKey(source))));
-    assert(!missing, 'Источник мониторинга не найден на сервере «' + selected.name +
-      '»: ' + (missing?.unit || missing?.container || [missing?.stack, missing?.component].join('/')) + '.');
+    if (missing) {
+      const label = sourceLabel(missing);
+      const error = target.unavailable?.[missing.type === 'systemd' ? 'systemd' : 'docker'] ||
+        target.connectionError;
+      assert(!error, 'Не удалось проверить источник «' + label + '» на сервере «' +
+        selected.name + '». ' + error, 502);
+      assert(false, 'Источник мониторинга не найден на сервере «' + selected.name +
+        '»: ' + label + '.');
+    }
+    if (sources.length) {
+      const resolved = sources.map((source) => {
+        const candidate = candidates.get(sourceKey(source));
+        return candidate && source.type === 'systemd' ? { ...source, unit: candidate.name } : source;
+      });
+      assert(new Set(resolved.map(sourceKey)).size === resolved.length,
+        'Компоненты сервиса должны отличаться');
+      const [source, ...additionalSources] = resolved;
+      service.source = source;
+      if (additionalSources.length) service.additionalSources = additionalSources;
+      else delete service.additionalSources;
+    }
     const directories = new Set(sources.map((source) => candidates.get(sourceKey(source))?.directory));
     return directories.size === 1 ? directories.values().next().value : '';
   }
@@ -504,7 +527,7 @@ export function createServices({
     } : body;
     const service = input(patch, selected, { previous });
     if (target) {
-      const directory = chatSourceDirectory(service, previous, selected, target);
+      const directory = verifyChatSources(service, previous, selected, target);
       if (directory && (!previous || !Object.hasOwn(body, 'directory')) && !service.directory)
         service.directory = directory;
     }
@@ -518,6 +541,7 @@ export function createServices({
       edit: {
         serviceId: previous.id,
         revision: customizationRevision(previous, true),
+        configurationChanged: Object.hasOwn(body, 'customization'),
         clearCustomization: body.customization === null,
       },
     };
@@ -643,7 +667,9 @@ export function createServices({
     return receipts;
   }
 
-  async function discover(selected, signal = controller.signal, sources) {
+  async function discover(machineId, signal = controller.signal, sources) {
+    // Discovery is also invoked from chat, whose machine context is public.
+    const selected = machine(machineId);
     const services = new Map(
       listServices(store)
         .filter((s) => s.machineId === selected.id)
@@ -665,7 +691,7 @@ export function createServices({
             Number(b.status === 'running') - Number(a.status === 'running') ||
             a.name.localeCompare(b.name),
         );
-        return { candidates, warnings: inventory.warnings };
+        return { candidates, warnings: inventory.warnings, unavailable: inventory.unavailable };
       },
       signal,
     );
@@ -686,7 +712,7 @@ export function createServices({
         return true;
       }
       if (path === root + '/discover') {
-        send(await discover(machine(body.machineId)));
+        send(await discover(body.machineId));
         return true;
       }
       if (path === root + '/refresh') {
@@ -751,8 +777,9 @@ export function createServices({
     inputFieldDefinitions: (id) => inputFields.list(id).map(({ label, type }) => ({ label, type })),
     readInputFieldSelection: inputFields.readSelection,
     saveCustomization,
+    normalizeCard: input,
     chatDraft,
-    chatSourceDirectory,
+    verifyChatSources,
     saveChatDrafts,
     discover,
     refreshMachine,
