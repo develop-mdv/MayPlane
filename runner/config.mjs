@@ -38,6 +38,16 @@ export function runtimeConfig() {
       'Для сетевого доступа требуется HTTPS',
     );
   }
+  const servicePagesDomain = env.MAYPLANE_SERVICE_PAGES_DOMAIN || '';
+  if (servicePagesDomain) {
+    assert(
+      servicePagesDomain.length <= 190 &&
+        /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(servicePagesDomain) &&
+        publicUrl.startsWith('https:') && env.MAYPLANE_TRUST_PROXY === 'true' &&
+        !new URL(publicUrl).hostname.endsWith('.' + servicePagesDomain),
+      'Для MAYPLANE_SERVICE_PAGES_DOMAIN укажите отдельную DNS-зону и доверенный HTTPS-прокси',
+    );
+  }
   const origins = publicUrl.startsWith('https:')
     ? [publicUrl]
     : [
@@ -59,6 +69,7 @@ export function runtimeConfig() {
     webPort,
     publicUrl,
     origins,
+    servicePagesDomain,
     key: Buffer.from(env.MAYPLANE_ENCRYPTION_KEY, 'hex'),
     dataDir: resolve(env.MAYPLANE_DATA_DIR || '.runner-data'),
     trustProxy:

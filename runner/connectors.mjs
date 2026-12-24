@@ -45,6 +45,7 @@ export function attachConnectors(server, store) {
     });
   }
   const upgrade = (req, socket, head) => {
+    if (socket.destroyed) return;
     if (requestPath(req.url) !== '/api/connector') return;
     const key = String(req.headers.authorization || '').replace(/^Bearer /, '');
     const pair = pairing.get(key);

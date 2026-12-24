@@ -189,6 +189,7 @@ export function createServices({
       serviceId: _serviceId,
       history: _history,
       secret: _secret,
+      pageRevision: _pageRevision,
       ...data
     } = service;
     const seen = observations.get(service.id);
@@ -523,6 +524,7 @@ export function createServices({
     const patch = moved ? {
       directory: '', healthUrl: '', projectId: null,
       source: { type: 'manual' }, additionalSources: [],
+      page: previous.page?.type === 'ssh' ? null : previous.page,
       ...body,
     } : body;
     const service = input(patch, selected, { previous });
@@ -533,7 +535,8 @@ export function createServices({
     }
     const fields = {
       ...Object.fromEntries(Object.entries(service).filter(([key]) =>
-        !['id', 'recordType', 'createdAt', 'history'].includes(key))),
+        !['id', 'recordType', 'createdAt', 'history', 'pageRevision'].includes(key))),
+      ...(!service.page && (Object.hasOwn(body, 'page') || (moved && previous.page)) ? { page: null } : {}),
       ...(body.inputFields === undefined ? {} : { inputFields: proposedInputFields(body.inputFields) }),
     };
     if (previous) return {
@@ -542,6 +545,7 @@ export function createServices({
         serviceId: previous.id,
         revision: customizationRevision(previous, true),
         configurationChanged: Object.hasOwn(body, 'customization'),
+        ...(Object.hasOwn(fields, 'page') ? { pageChanged: true } : {}),
         clearCustomization: body.customization === null,
       },
     };

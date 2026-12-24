@@ -1156,5 +1156,22 @@
   "↑ Sent:": "↑ Отправлено:",
   "↑ ↓ Select · Enter or Tab Add · Esc Close": "↑ ↓ — выбрать · Enter или Tab — добавить · Esc — закрыть",
   "↓ Inbound": "↓ Входящий",
-  "↓ Received:": "↓ Получено:"
+  "↓ Received:": "↓ Получено:",
+  "Open page": "Открыть страницу",
+  "Service page": "Страница сервиса",
+  "MayPlane page": "Страница MayPlane",
+  "External link": "Внешняя ссылка",
+  "Private page over SSH": "Приватная страница через SSH",
+  "No page": "Без страницы",
+  "Button label": "Название кнопки",
+  "Page URL": "Адрес страницы",
+  "Loopback port": "Порт на 127.0.0.1",
+  "Initial path": "Начальный путь",
+  "Application returned HTTP {0}.": "Приложение ответило HTTP {0}.",
+  "Configure the HTTPS domain for private pages.": "Настройте HTTPS-домен приватных страниц.",
+  "Save the page settings to check the connection.": "Сохраните настройки страницы, чтобы проверить подключение.",
+  "Remove page": "Убрать страницу",
+  "The service page is unavailable.": "Страница сервиса недоступна.",
+  "Back to MayPlane": "Вернуться в MayPlane",
+  "Opening service page…": "Открываем страницу сервиса…"
 }

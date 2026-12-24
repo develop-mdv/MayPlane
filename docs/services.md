@@ -43,3 +43,13 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory examples/service-card
 ```
 
 Use `data-mayplane-service` for service attributes, `data-mayplane-field` plus `data-mayplane-section` for fields inside sections, and `data-mayplane-metric` for monitored values. The example uses `queue.waiting` from JSON and `runtime:cpuCores` from the monitored runtime. A metric with its own URL uses a binding key of `url#path`. Metrics expose the current threshold state as `data-tone`. JSON and runtime values are available for the panel host and SSH machines. Connected computers support custom layouts, fields, and sections.
+
+## Service pages
+
+Choose **Service page** in the card editor and optionally set the button label. The button opens a separate tab.
+
+- **External link** opens an existing HTTP(S) interface.
+- **Private page over SSH** uses the card's SSH machine. Set the HTTP port on `127.0.0.1` and the initial path. Save the settings, then use **Check connection** in the editor to see the HTTP status or an SSH or forwarding error. The application handles its own login.
+- **MayPlane page** displays the card's description, status, links, fields, metrics, design, and notes.
+
+Chat can propose a page with the card draft. Review the settings before saving. For Quiet Helper, choose its SSH machine, port `8787`, initial path `/api/v1/admin/`, and label **Открыть админку**. Private pages require an HTTPS proxy with a dedicated wildcard DNS zone. [HTTPS proxy setup](self-hosting.ru.md#https-для-приватных-страниц-сервисов)

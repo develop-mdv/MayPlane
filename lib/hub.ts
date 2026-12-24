@@ -266,7 +266,7 @@ export type ServiceCustomizationDraft = {
   configuration?: ServiceCustomization;
   inputFields?: ServiceInputFieldDefinition[];
   card?: ServiceCardDetails & Partial<Pick<ServiceFields,
-    'directory' | 'healthUrl' | 'projectId' | 'source' | 'additionalSources'
+    'directory' | 'healthUrl' | 'page' | 'projectId' | 'source' | 'additionalSources'
   >>;
   removedDesign?: boolean;
   removedFields?: string[];
@@ -276,6 +276,11 @@ export type ServiceCustomizationDraft = {
   replaced?: boolean;
   appliedAt?: string;
 };
+export type ServicePage =
+  | { type: 'panel'; label: string }
+  | { type: 'external'; label: string; url: string }
+  | { type: 'ssh'; label: string; port: number; path: string };
+
 export type ServiceFields = {
   name: string;
   projectId: string | null;
@@ -289,6 +294,7 @@ export type ServiceFields = {
   notes: string;
   source: ServiceSource;
   additionalSources?: ServiceSource[];
+  page?: ServicePage | null;
   customization?: ServiceCustomization;
 };
 export type ServiceCardDetails = Partial<Pick<ServiceFields,
@@ -325,7 +331,7 @@ export type HubService = ServiceFields & {
 export type ServiceConversationCard = {
   id: string;
   fields: ServiceFields & { inputFields?: ServiceInputFieldDefinition[] };
-  edit?: { serviceId: string; configurationChanged?: boolean; clearCustomization?: boolean };
+  edit?: { serviceId: string; configurationChanged?: boolean; clearCustomization?: boolean; pageChanged?: boolean };
   result?: { serviceId: string; existing: boolean; updated?: boolean };
 };
 export type ServiceConversationBatch = {

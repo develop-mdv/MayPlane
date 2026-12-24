@@ -67,6 +67,19 @@ export type ServiceView = {
   create?: boolean;
 };
 
+function ServicePageAction({ service }: { service: HubService }) {
+  const { t } = useLanguage();
+  if (!service.page) return null;
+  const href = service.page.type === 'external'
+    ? service.page.url
+    : '/service-page/' + service.id;
+  return (
+    <a className="hub-button" href={href} target="_blank" rel="noreferrer">
+      {service.page.label || t('Open page')}
+    </a>
+  );
+}
+
 function ServiceBadge({ service }: { service: HubService }) {
   const { t } = useLanguage();
   const http = service.http?.status;
@@ -481,6 +494,7 @@ function ServiceDetails({
           {service.description && <p>{service.description}</p>}
         </div>
         <div className="heading-actions">
+          {service.page && <ServicePageAction service={service} />}
           {workspaceAvailable && (
             <button type="button" className="hub-button primary" disabled={!connected} onClick={() => onNewChat()}>
               <MessageSquare size={15} />{' ' + t('New chat')}</button>

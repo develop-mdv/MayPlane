@@ -60,11 +60,12 @@ export function proxyFrontend(req, res, target) {
 }
 export function browserSecurityHeaders(
   res,
-  { publicUrl = '', development = false } = {},
+  { publicUrl = '', development = false, servicePagesDomain = '' } = {},
 ) {
   const websocketSource = publicUrl.startsWith('https://')
     ? ' ' + publicUrl.replace('https://', 'wss://')
     : '';
+  const formSource = servicePagesDomain ? ' https://*.' + servicePagesDomain : '';
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -76,7 +77,7 @@ export function browserSecurityHeaders(
   if (!development)
     res.setHeader(
       'Content-Security-Policy',
-      `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'${websocketSource}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
+      `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'${websocketSource}; object-src 'none'; base-uri 'self'; form-action 'self'${formSource}; frame-ancestors 'none'`,
     );
   if (publicUrl.startsWith('https://'))
     res.setHeader('Strict-Transport-Security', 'max-age=31536000');

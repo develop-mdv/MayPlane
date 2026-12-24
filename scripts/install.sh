@@ -212,6 +212,9 @@ caddyfile() {
   }
 }
 EOF
+  if [[ -n "${CONFIG:-}" ]]; then
+    printf '\nimport "%s/service-pages.d/*.caddy"\n' "$CONFIG"
+  fi
 }
 
 adapt_proxy() {

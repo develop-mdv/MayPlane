@@ -1,3 +1,4 @@
+import { createServicePageProxy } from './service-page-proxy.mjs';
 import { deleteProjectCard } from './project-delete.mjs';
 import { migrationLocked } from './migration.mjs';
 import { createAdoption } from './adoption.mjs';
@@ -62,6 +63,8 @@ export function createApp({
   trustProxy = false,
   managedTls = false,
   frontendUrl = '',
+  servicePagesDomain = '',
+  servicePageOptions = {},
   connectorLanOptions = null,
 }) {
   assert(
@@ -74,16 +77,29 @@ export function createApp({
         publicUrl,
         trustProxy,
         managedTls,
-        onRevoke: (id) => terminals.revokeOwner(id),
+        onRevoke: (id) => {
+          terminals.revokeOwner(id);
+          servicePages.revoke(id);
+        },
         onRevokeAll: () => {
           terminals.revokeOwner();
+          servicePages.revoke();
           hub.connectors.cancelPairings();
         },
       })
     : null;
+  const servicePages = createServicePageProxy({
+    ...servicePageOptions,
+    store,
+    auth,
+    origins,
+    trustProxy,
+    domain: servicePagesDomain,
+  });
+  const panelHost = servicePagesDomain && new URL(publicUrl).host;
   const failures = new Map();
   const server = createServer(async (req, res) => {
-    browserSecurityHeaders(res, { publicUrl, development: !frontendUrl });
+    if (await servicePages.handle(req, res)) return;
     let path;
     try {
       assert(
@@ -93,6 +109,15 @@ export function createApp({
       );
       path = new URL(req.url, 'http://localhost').pathname;
     } catch {
+      path = null;
+    }
+    const launchDomain = path && /^\/service-page\/[a-f0-9-]+$/.test(path) ? servicePagesDomain : '';
+    browserSecurityHeaders(res, {
+      publicUrl,
+      development: !frontendUrl,
+      servicePagesDomain: launchDomain,
+    });
+    if (!path) {
       res.writeHead(400);
       return res.end('Некорректный адрес');
     }
@@ -103,8 +128,15 @@ export function createApp({
       });
       return res.end(JSON.stringify({ ok: !auth || auth.configured() }));
     }
-    if (!path.startsWith('/api/') && frontendUrl)
+    if (panelHost && req.headers.host !== panelHost) {
+      res.writeHead(421);
+      return res.end('Адрес панели не распознан');
+    }
+    if (!path.startsWith('/api/') && frontendUrl) {
+      // The launch form needs the panel Origin on its cross-origin POST.
+      if (launchDomain) res.setHeader('Referrer-Policy', 'strict-origin');
       return proxyFrontend(req, res, frontendUrl);
+    }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -202,6 +234,19 @@ export function createApp({
         }
       }
       if (authRoute && (await auth.handle(path, req, res, body, send))) return;
+      if (ownerSession && req.method === 'POST') {
+        const page = path.match(
+          /^\/api\/hub\/services\/([a-f0-9-]+)\/page-(open|check)$/,
+        );
+        if (page) {
+          const [, id, action] = page;
+          return send(
+            action === 'open'
+              ? servicePages.launch(id, ownerSession)
+              : await servicePages.check(id),
+          );
+        }
+      }
       if (connectorLan && path === '/api/hub/connector-lan') {
         if (req.method === 'GET') return send(connectorLan.state());
         if (req.method === 'POST') return send(await connectorLan.enable(body.address));
@@ -875,12 +920,14 @@ export function createApp({
   const connectorLan = connectorLanOptions && createConnectorLan(store, hub.connectors, connectorLanOptions);
   server.once('listening', () => void connectorLan?.restore());
   server.once('close', () => {
+    servicePages.close();
     hub.close();
     void connectorLan?.close();
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
-  server.on('upgrade', (req, socket) => {
+  server.prependListener('upgrade', (req, socket) => {
+    if (panelHost && req.headers.host !== panelHost) return socket.destroy();
     const path = requestPath(req.url) || '';
     if (
       path !== '/api/connector' &&
@@ -888,7 +935,7 @@ export function createApp({
     )
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
   });
-  return { server, engine, terminals, hub, auth, connectorLan };
+  return { server, engine, terminals, hub, auth, connectorLan, closeServicePages: servicePages.close };
 }
 if (
   process.argv[1] &&
@@ -896,12 +943,13 @@ if (
 ) {
   const config = runtimeConfig();
   const store = openStore(config.dataDir, config.key);
-  const { server, engine, terminals, hub, connectorLan } = createApp({
+  const { server, engine, terminals, hub, connectorLan, closeServicePages } = createApp({
     store,
     ownerAuth: true,
     origins: config.origins,
     publicUrl: config.publicUrl,
     trustProxy: config.trustProxy,
+    servicePagesDomain: config.servicePagesDomain,
     managedTls: process.env.MAYPLANE_TLS_MANAGED === 'true',
     legacyApi: config.legacyApi,
     connectorLanOptions: config.publicUrl.startsWith('https:') ? null : {},
@@ -918,6 +966,7 @@ if (
   async function shutdown() {
     hub.close();
     terminals.close();
+    closeServicePages();
     await Promise.all([
       new Promise((resolve) => server.close(resolve)),
       engine.drain(),

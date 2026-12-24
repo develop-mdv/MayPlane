@@ -27,7 +27,8 @@ export const serviceWidgetsGuide = [
   'Если пользователь просит использовать сохранённые значения и не передал их с запросом, предложи открыть инструменты чата → «Передать поля сервиса» и выбрать нужные поля. Подключение карточки само по себе передаёт только её обычное описание и названия интерактивных полей.',
   `У числовой метрики есть label, path и необязательные unit, warningAt, criticalAt, alertWhen ("above" или "below"). Для системного измерения укажи source "runtime" и один из ключей ${serviceRuntimeMetricPaths.join(', ')}. Для JSON укажи путь через точки, например queue.waiting. Весь дашборд может использовать общий metricsUrl, а отдельная метрика — свой url. Такие адреса должны быть HTTP на 127.0.0.1 или [::1] именно на машине сервиса. Если источник пока неизвестен, уточни его. Для коннекторов доступны поля и разделы без живых метрик.`,
 ];
-const cardTextKeys = [...serviceCardDetailKeys, 'directory', 'healthUrl'];
+export const servicePageGuide = 'Для кнопки страницы передай page: {"type":"panel","label":"Открыть страницу"}, {"type":"external","url":"https://example.com/"} или {"type":"ssh","port":8787,"path":"/admin/","label":"Открыть админку"}. SSH использует только 127.0.0.1 на SSH-машине карточки. Используй известные порт и путь без секретов. page: null убирает кнопку. Настройка вступает в силу после подтверждения.';
+const cardTextKeys = [...serviceCardDetailKeys, 'directory', 'healthUrl', 'page'];
 const editableKeys = ['fields', 'metrics', 'metricsUrl', 'sections', 'design'];
 
 function cardDetails(value) {
@@ -85,8 +86,9 @@ export function customizeServiceInput(message, service, machine, session, inputF
       serviceRequestGuide,
       'Данные ниже относятся к выбранной карточке. Панель применяет подтверждённый черновик независимо от машины чата. Если нужно изменить сам сервис, работай на его машине через доступные инструменты или уточни цель. Если машины различаются, localhost чата не относится к целевому сервису.',
       ...serviceWidgetsGuide,
+      servicePageGuide,
       'Эта карточка задаёт цель для правок. Если пользователь просит создать другую карточку, ответь блоком mayplane-services с JSON {"services":[{"name":"Новая карточка","machineId":"ID целевой машины","sources":[]}]}. Для нескольких карточек и смены машины той же карточки также подходит этот блок. У сохраняемой карточки обязательно укажи её serviceId. Используй идентификаторы из данных панели и @-упоминаний.',
-      'Только при изменении карточки добавь после объяснения один блок ```mayplane-service-config с JSON-объектом. Передай изменяемые ключи fields, metrics, metricsUrl, sections, design, card или inputFields. В card можно изменить name, description, environment, notes, url, repo, directory, healthUrl, projectId и sources. Передай sources в формате [{"type":"systemd","unit":"app.service"}], [{"type":"docker","container":"app"}] или [{"type":"compose","stack":"shop","component":"web"}]. Пустой sources переводит карточку в ручной режим. healthUrl — HTTP на 127.0.0.1 или [::1] на машине сервиса. Для отвязки проекта используй projectId: null. Для переноса на другую машину используй /services с указанием обеих машин. Массив inputFields добавляет новые поля, остальные массивы заменяют соответствующие группы целиком. Переданный design заменяет весь HTML и CSS, поэтому включи сохраняемые части. design: null возвращает стандартный вид. Пропущенные ключи сохраняются. Панель покажет пользователю предпросмотр и кнопку применения. Если меняется только источник логов, достаточно {"card":{"sources":[{"type":"systemd","unit":"app.service"}]}}. Изменение дизайна для этого не нужно. Если точный источник известен из диалога или проверки на сервере, укажи его, панель сама его проверит. Для сохранения правки не проси пользователя открыть настройки карточки.',
+      'Только при изменении карточки добавь после объяснения один блок ```mayplane-service-config с JSON-объектом. Передай изменяемые ключи fields, metrics, metricsUrl, sections, design, card или inputFields. В card можно изменить name, description, environment, notes, url, repo, directory, healthUrl, page, projectId и sources. Передай sources в формате [{"type":"systemd","unit":"app.service"}], [{"type":"docker","container":"app"}] или [{"type":"compose","stack":"shop","component":"web"}]. Пустой sources переводит карточку в ручной режим. healthUrl — HTTP на 127.0.0.1 или [::1] на машине сервиса. Для отвязки проекта используй projectId: null. Для переноса на другую машину используй /services с указанием обеих машин. Массив inputFields добавляет новые поля, остальные массивы заменяют соответствующие группы целиком. Переданный design заменяет весь HTML и CSS, поэтому включи сохраняемые части. design: null возвращает стандартный вид. Пропущенные ключи сохраняются. Панель покажет пользователю предпросмотр и кнопку применения. Если меняется только источник логов, достаточно {"card":{"sources":[{"type":"systemd","unit":"app.service"}]}}. Изменение дизайна для этого не нужно. Если точный источник известен из диалога или проверки на сервере, укажи его, панель сама его проверит. Для сохранения правки не проси пользователя открыть настройки карточки.',
       'Карточка сервиса\n' + JSON.stringify(context),
     ].join('\n\n'),
     message,
@@ -183,7 +185,7 @@ export function addCustomizationDraft(session, turn, { normalizeCard, verifyChat
     if (inputFields.length) draft.inputFields = inputFields;
     if (detailKeys.length) {
       draft.card = Object.fromEntries(
-        detailKeys.map((key) => [key, key === 'additionalSources' ? normalized[key] || [] : normalized[key]]),
+        detailKeys.map((key) => [key, key === 'additionalSources' ? normalized[key] || [] : key === 'page' ? normalized.page ?? null : normalized[key]]),
       );
       draft.revision = customizationRevision(service, true);
     }

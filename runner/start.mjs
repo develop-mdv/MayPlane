@@ -15,6 +15,7 @@ const app = createApp({
   origins: config.origins,
   publicUrl: config.publicUrl,
   trustProxy: config.trustProxy,
+  servicePagesDomain: config.servicePagesDomain,
   managedTls: process.env.MAYPLANE_TLS_MANAGED === 'true',
   legacyApi: config.legacyApi,
   connectorLanOptions: config.publicUrl.startsWith('https:') ? null : {},
@@ -41,6 +42,7 @@ async function stop(code = 0) {
   stopping = true;
   app.hub.close();
   app.terminals.close();
+  app.closeServicePages();
   frontend.kill('SIGTERM');
   const force = setTimeout(() => {
     frontend.kill('SIGKILL');

@@ -1,3 +1,4 @@
+import { normalizeServicePage } from './service-page.mjs';
 import { randomUUID } from 'node:crypto';
 import {
   allServiceMetrics,
@@ -389,7 +390,15 @@ export function serviceInput(
       ? undefined
       : serviceCustomization(body.customization, machine, healthUrl,
           preserveMetricBinding ? previous?.customization : undefined);
+  const page = normalizeServicePage(values.page, machine);
+  const samePrivatePage = previous?.page?.type === 'ssh' &&
+    machine.id === previous.machineId &&
+    page?.port === previous.page.port && page.path === previous.page.path;
   const service = {
+    ...(page ? { page } : {}),
+    ...(page?.type === 'ssh' ? {
+      pageRevision: (samePrivatePage && previous.pageRevision) || randomUUID(),
+    } : {}),
     id: previous?.id || randomUUID(),
     recordType: 'service',
     machineId: machine.id,
@@ -446,6 +455,7 @@ function fromLegacy(legacy, overlay) {
     directory: sameMachine
       ? overlay.directory
       : legacy.adoption?.directory || '',
+    page: sameMachine || overlay?.page?.type !== 'ssh' ? overlay?.page : undefined,
     healthUrl: sameMachine ? overlay.healthUrl : '',
     history: sameMachine ? overlay.history : undefined,
     legacy: true,

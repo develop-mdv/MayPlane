@@ -1,5 +1,7 @@
 'use client';
 
+import { ServicePageSummary } from './service-page-fields';
+
 import { useLanguage } from '@/components/language';
 
 import { useEffect, useRef, useState } from 'react';
@@ -258,6 +260,8 @@ export function ServiceChatBatch({
               {fields.environment && <span>{fields.environment}</span>}
               {fields.directory && <code>{fields.directory}</code>}
               {fields.healthUrl && <code>{t('HTTP check')} · {fields.healthUrl}</code>}
+              {fields.page && <ServicePageSummary page={fields.page} />}
+              {edit?.pageChanged && fields.page === null && <ServicePageSummary page={null} />}
               {!sources.length && <span>{t('Manual')}</span>}
             </div>
             {!!sources.length && (
