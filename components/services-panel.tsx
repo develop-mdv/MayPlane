@@ -361,11 +361,14 @@ function ServiceExtraDetails({ service, api, onCustomize, canCustomize }: {
     <section className="detail-card service-detail-card service-extra-details">
       <div className="service-related-heading">
         <h2>{customization?.design ? t('Service card design') : t('Fields and metrics')}</h2>
-        {onCustomize && (
-          <button type="button" className="hub-button" disabled={!canCustomize} onClick={onCustomize}>
-            <Settings2 size={15} /> {t('Edit card in chat')}
-          </button>
-        )}
+        <div className="heading-actions">
+          <ServicePageAction service={service} />
+          {onCustomize && (
+            <button type="button" className="hub-button" disabled={!canCustomize} onClick={onCustomize}>
+              <Settings2 size={15} /> {t('Edit card in chat')}
+            </button>
+          )}
+        </div>
       </div>
       {!hasWidgets && onCustomize && (
         <p className="hub-note">{t('Add your design, information and app indicators.')}</p>
