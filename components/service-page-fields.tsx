@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useLanguage } from './language';
 import { ErrorText, Field } from './hub-ui';
 import { WorkspaceSelect } from './workspace-select';
+import { isSshMachine } from '@/lib/machine-connection.mjs';
 import type { Server } from '@/lib/domain';
 import type { Hub, HubService, ServicePage } from '@/lib/hub';
 
@@ -106,7 +107,7 @@ export function ServicePageFields({
             { value: '', label: t('No page') },
             { value: 'panel', label: t(pageTypes.panel) },
             { value: 'external', label: t(pageTypes.external) },
-            ...(machine?.transport === 'ssh'
+            ...(isSshMachine(machine)
               ? [{ value: 'ssh', label: t(pageTypes.ssh) }]
               : []),
           ]}
