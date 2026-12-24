@@ -1,3 +1,4 @@
+import { isSshMachine } from '../lib/machine-connection.mjs';
 import { assert } from './security.mjs';
 
 const hasControl = (value) =>
@@ -35,7 +36,7 @@ export function normalizeServicePage(value, machine) {
   }
   assert(type === 'ssh', 'Выберите тип страницы');
   assert(
-    machine.transport === 'ssh',
+    isSshMachine(machine),
     'Для приватной страницы выберите SSH-машину',
   );
   const { port, path = '/' } = value;

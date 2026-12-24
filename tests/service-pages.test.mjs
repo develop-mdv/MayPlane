@@ -86,7 +86,7 @@ test('service pages normalize optional configuration and use only the selected m
 test('chat page drafts change the registry only after the owner saves them', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mayplane-page-draft-'));
   const store = openStore(dir, randomBytes(32));
-  const machine = { id: randomUUID(), transport: 'ssh' };
+  const machine = { id: randomUUID() };
   const services = createServices({
     store,
     machine: () => machine,
@@ -267,7 +267,6 @@ for (const inProcess of [true, false])
         {
           id: machineId,
           name: 'Для тихого помошника',
-          transport: 'ssh',
           host: '127.0.0.1',
           username: 'fixture',
           port: sshPort,
