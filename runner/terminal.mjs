@@ -96,6 +96,7 @@ export function attachTerminals(
     return { ticket, expiresIn: ticketTtl / 1000 };
   }
   const upgrade = (req, socket, head) => {
+    if (socket.destroyed) return;
     const path = requestPath(req.url);
     if (!path) return;
     const match = path.match(/^\/api\/servers\/([a-f0-9-]+)\/terminal$/);

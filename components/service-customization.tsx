@@ -1,5 +1,7 @@
 'use client';
 
+import { ServicePageSummary } from './service-page-fields';
+
 import { ServiceInputFieldPreview } from './service-input-fields';
 
 import { serviceSourceLabel } from './service-form';
@@ -297,6 +299,9 @@ export function ServiceCustomizationCard({
         <>
           {draft.card && (
             <dl className="service-widget-list rows">
+              {draft.card.page !== undefined && <div>
+                <dt>{t('Service page')}</dt><dd><ServicePageSummary page={draft.card.page} /></dd>
+              </div>}
               {([...serviceCardDetailKeys, 'directory', 'healthUrl'] as const).map((key) => {
                 const value = draft.card?.[key];
                 if (value === undefined) return null;

@@ -4,6 +4,7 @@ import { serviceChatBlock } from '../lib/service-chat.mjs';
 import { assert } from './security.mjs';
 import { proposedSources, serviceSource, serviceSources } from './service-model.mjs';
 import {
+  servicePageGuide,
   serviceRequestGuide,
   serviceWidgetsGuide,
 } from './service-customization.mjs';
@@ -16,6 +17,7 @@ const instructions = [
   'Для изменения сохранённой карточки добавь в объект карточки serviceId из registry. Передай только изменяемые поля, в том числе machineId для переноса, projectId для привязки (null для отвязки), directory, healthUrl, sources, customization и inputFields. Пустой sources переводит карточку в ручной режим. healthUrl — HTTP на 127.0.0.1 или [::1] на машине сервиса. customization заменяет оформление целиком, null возвращает стандартное оформление. inputFields добавляет пустые поля. Без serviceId панель предложит создать карточку. Если пользователь просит правку выбранной карточки, возьми selectedServiceId.',
   'У каждой карточки есть необязательный объект customization. Добавляй его, когда пользователю нужны сведения или показатели именно этого приложения.',
   ...serviceWidgetsGuide,
+  servicePageGuide,
   'Панель покажет карточки для сохранения пользователю. Не утверждай, что уже сохранил их. Когда задаёшь вопросы или перечисляешь находки для обсуждения, блок mayplane-services пока не добавляй.',
 ].join('\n\n');
 
@@ -198,7 +200,7 @@ export function serviceConversationGuide(
 
 const cardKeys = [
   'name', 'description', 'environment', 'directory', 'url', 'repo', 'notes',
-  'healthUrl', 'projectId', 'customization', 'inputFields',
+  'healthUrl', 'projectId', 'customization', 'inputFields', 'page',
 ];
 
 function serviceProposal(text) {

@@ -265,3 +265,20 @@ panel.example.com ssh-ed25519 AAAA...
 Пропускайте WebSocket и Authorization для `/api/connector`. Коннектор также должен скачивать пакет по `GET /api/connector/install.ps1` или `GET /api/connector/install.sh`. Эти маршруты должны работать без браузерной SSO-формы. Установочные URL не содержат код сопряжения. SSH-консоли используют браузерную cookie и одноразовый билет. Если прокси находится на другом хосте, используйте защищённый локальный туннель; менять bind на `0.0.0.0` приложение не позволяет.
 
 Источники: [автоматический HTTPS Caddy](https://caddyserver.com/docs/automatic-https), [IP и короткоживущие сертификаты Let's Encrypt](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability).
+
+## HTTPS для приватных страниц сервисов
+
+1. Добавьте wildcard DNS-запись, например `*.pages.example.com`, на HTTPS-прокси панели. MayPlane выдаёт каждому сервису отдельное имя внутри этой зоны. Адрес самой панели должен находиться вне wildcard, например `panel.example.com`.
+2. Выпустите wildcard-сертификат и настройте его обновление. Для управляемого Caddy создайте каталог `/etc/mayplane/service-pages.d` и файл `services.caddy` внутри него. Caddy должен иметь доступ на чтение к сертификату и ключу. Обновите установленную конфигурацию командой `sudo bash scripts/install.sh --apply-proxy`.
+
+   ```caddyfile
+   https://*.pages.example.com {
+     tls /path/to/fullchain.pem /path/to/privkey.pem
+     reverse_proxy 127.0.0.1:8788
+   }
+   ```
+
+3. Добавьте `MAYPLANE_SERVICE_PAGES_DOMAIN=pages.example.com` в `/etc/mayplane/mayplane.env` и перезапустите MayPlane. Нужен также `MAYPLANE_TRUST_PROXY=true`. Если HTTPS обслуживает другой прокси, сохраните исходный HTTP Host, устанавливайте `X-Forwarded-Proto: https` на прокси и направляйте трафик на loopback MayPlane. Оставьте журнал запросов приватной зоны отключённым. URL, заголовки и тела запросов могут содержать токены приложения.
+4. В карточке выберите SSH-машину, порт и путь. SSH-сервер должен разрешать TCP forwarding к выбранному порту на `127.0.0.1`. Например, разрешение `PermitOpen 127.0.0.1:8787` ограничивает перенаправление Quiet Helper. Сам HTTP-порт остаётся на loopback машины сервиса.
+
+Приложение получает обычные HTTP-запросы, свои cookies и токен. MayPlane проверяет отдельную cookie приватной страницы и сессию владельца при каждом запросе. Абсолютные ссылки внутри HTML должны поддерживать внешний адрес приложения или использовать относительные пути. Приватный HTTP-прокси поддерживает навигацию, формы, ресурсы и API, включая потоковые HTTP-ответы.

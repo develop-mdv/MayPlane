@@ -16,6 +16,7 @@ import type {
   ServiceSource,
 } from '@/lib/hub';
 import { ErrorText, Field, Modal, Submit } from './hub-ui';
+import { ServicePageFields } from './service-page-fields';
 import { PathField } from './path-picker';
 
 export const serviceSourceNames: Record<ServiceSource['type'], string> = {
@@ -81,6 +82,7 @@ export function ServiceForm({
     repo: service?.repo || '',
     healthUrl: service?.healthUrl || '',
     notes: service?.notes || '',
+    page: service?.page ?? null,
     source: service?.source || blankSources.manual,
     additionalSources: service?.additionalSources || [],
     machineId:
@@ -306,6 +308,7 @@ export function ServiceForm({
                   setForm({
                     ...form,
                     machineId: choice,
+                    page: form.page?.type === 'ssh' ? null : form.page,
                     directory: '',
                     healthUrl: '',
                     source: blankSources.manual,
@@ -618,6 +621,16 @@ export function ServiceForm({
             )}
           </fieldset>
         </details>
+        <fieldset className="service-form-fields" disabled={locked}>
+          <ServicePageFields
+            key={form.machineId}
+            page={form.page ?? null}
+            onChange={(page) => field('page', page)}
+            machine={machine}
+            service={service}
+            api={api}
+          />
+        </fieldset>
         <div className="form-actions">
           <button
             type="button"
