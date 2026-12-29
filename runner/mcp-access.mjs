@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { assert } from './security.mjs';
 import { connectionRules, validateCall } from './mcp-catalog.mjs';
 import { createMcpTools } from './mcp-tools.mjs';
+import { agentPolicies } from './mcp-agents.mjs';
 
 const minute = 60_000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -70,7 +71,14 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       'UPDATE mcp_connections SET used=? WHERE id=? AND (used IS NULL OR used<?)',
     ).run(now, id, now - minute);
   }
-  function create({ name, mode, rules, machineIds, expiresIn = 0 }) {
+  function create({
+    name,
+    mode,
+    rules,
+    machineIds,
+    agentPolicies: policies,
+    expiresIn = 0,
+  }) {
     clean();
     assert(
       typeof name === 'string' &&
@@ -101,11 +109,13 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     const expires = expiresIn
       ? now + expiresIn * minute
       : Number.MAX_SAFE_INTEGER;
+    const limits = agentPolicies(store, machineIds, policies);
     const config = {
       id: randomUUID(),
       name: name.trim(),
       mode,
       machineIds,
+      ...(limits.length ? { agentPolicies: limits } : {}),
       rules: connectionRules(mode, rules),
       createdAt: iso(now),
       ...(expiresIn ? { expiresAt: iso(expires) } : {}),
@@ -149,7 +159,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       relayResource: _relayResource,
       ...view
     } = item;
-    return { ...view, parameters: _args };
+    return { ...view, parameters: { ..._args, ...item.parameters } };
   }
   function externalView(item) {
     return {
@@ -255,7 +265,11 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       );
       const result = await tools.run(c, tool, args, ctx);
       checkActive(c);
-      if (tool === 'discover_services' || item.category === 'logs') ctx.check();
+      if (
+        ['discover_services', 'list_models'].includes(tool) ||
+        item.category === 'logs'
+      )
+        ctx.check();
       assert(
         Buffer.byteLength(JSON.stringify(result)) <= maxResult,
         'Выберите меньше записей',
@@ -353,7 +367,10 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
           )
           .get(item.id, Date.now());
         if (!data) return { ...externalView(item), resultExpired: true };
-        if (['chats', 'logs'].includes(item.category)) {
+        if (
+          ['chats', 'logs'].includes(item.category) ||
+          item.tool === 'list_models'
+        ) {
           assert(
             tools.prepare(c, item.tool, item.args).binding === item.binding,
             'Target changed',
@@ -373,6 +390,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       ...(relayResource && { relayResource }),
       tool,
       args,
+      parameters: initial.selection?.parameters,
       category,
       binding,
       summary,

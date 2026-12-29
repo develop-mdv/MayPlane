@@ -11,6 +11,7 @@ import { createNotificationPush } from './notification-push.mjs';
 import { automaticApproval, permissionChoices, permissionResponse } from './agent-approvals.mjs';
 import { forkHistory, forkPrompt } from './chat-fork.mjs';
 import { acpModes, availableAgentModes, codexCollaborationMode, setAcpMode } from './chat-agent-modes.mjs';
+import { mcpAgentModes } from './mcp-catalog.mjs';
 import {
   chatTargetsInput,
   unwrapChatTargetsInput,
@@ -108,6 +109,7 @@ import {
   commitRemoval,
 } from './workspace-delete.mjs';
 import {
+  acpOptions,
   createModelCatalog,
   codexModels,
   setAcpSelection,
@@ -122,6 +124,30 @@ const authorizationError = (message = '') =>
 const signInHelp =
   'Сервис отклонил авторизацию. Проверьте выбранный аккаунт в настройках и повторите вход.';
 const nativeAccessModes = ['read-only', 'workspace-write'];
+function checkDelegatedRuntime(runtime, session) {
+  assert(
+    runtime.accountId === (session.accountId || null),
+    'Аккаунт агента изменился. Повторите запрос.',
+    409,
+  );
+  if (runtime.provider === 'codex') return;
+  const { current, options } = acpModes(runtime);
+  assert(
+    (current == null && !options.length && !runtime.hasAgentModes && !session.agentMode) ||
+      (mcpAgentModes(runtime.provider).includes(current) &&
+        (!session.agentMode || session.agentMode === current)),
+    'Текущий режим агента недоступен для задач MCP.',
+    403,
+  );
+  // An ACP mode switch can also reset the selected model or effort.
+  const { currentModel, currentReasoning } = acpOptions(runtime.modelState);
+  assert(
+    (!session.model || session.model === currentModel) &&
+      (!session.reasoning || session.reasoning === currentReasoning),
+    'Агент не применил выбранную модель или уровень reasoning.',
+    409,
+  );
+}
 const turnIdleTimeout = 30 * 60 * 1000;
 const codexTurnActivity = new Set([
   'turn/started',
@@ -234,12 +260,12 @@ export function createHub(
       .filter((x) => x.recordType === kind)
       .map((x) => {
         if (kind !== 'session') return x;
-        const session = store.get('settings', x.id);
-        const pending = pendingChatRequest(session, false);
+        const session = x.status === 'approval' ? store.get('settings', x.id) : null;
+        const pending = session && pendingChatRequest(session, false);
         return {
           ...x,
-          title: session.secret.title || x.title || 'Диалог',
-          pendingRequest: pending,
+          title: (session ? session.secret.title : store.sessionTitle(x.id, x.machineId)) || x.title || 'Диалог',
+          pendingRequest: pending || undefined,
           ...(pending ? { pendingApprovalCount: session.secret.approvals.length } : {}),
         };
       });
@@ -448,9 +474,16 @@ export function createHub(
   function noteTurnActivity(runtime) {
     if (runtime.turnTimer && !runtime.cancelled) scheduleTurnTimeout(runtime);
   }
+  // Every agent notification checks its session, even activity-only events.
+  // Read only the binding here, never decrypt the transcript for this check.
+  const sessionBinding = store.db.prepare(`
+    SELECT json_extract(data, '$.machineId') AS machineId,
+           json_extract(data, '$.projectId') AS projectId
+    FROM settings WHERE id=? AND json_extract(data, '$.recordType')='session'
+  `);
   function canUpdateSession(id) {
     if (closed || deletingSessions.has(id)) return false;
-    const session = store.get('settings', id);
+    const session = sessionBinding.get(id);
     return !!session && !deletingMachines.has(session.machineId) && !deletingProjects.has(session.projectId);
   }
   function requestApproval(session, approval) {
@@ -727,7 +760,7 @@ export function createHub(
       return;
     }
     const sid = runtime.sessionId;
-    if (!store.get('settings', sid) || deletingSessions.has(sid)) {
+    if (closed || deletingSessions.has(sid) || !sessionBinding.get(sid)) {
       if (id !== undefined) runtime.rpc?.reject(id);
       return;
     }
@@ -994,8 +1027,20 @@ export function createHub(
             } : {}),
           };
         const next = acpModes(runtime).current;
-        if (next && next !== previous && runtime.turnTimer && !runtime.cancelled)
-          updateSession(sid, (s) => { s.agentMode = next; });
+        if (next != null) runtime.hasAgentModes = true;
+        if (runtime.turnTimer && !runtime.cancelled) {
+          const current = load(sid, 'session');
+          if (current.mcpTurn) {
+            try {
+              checkDelegatedRuntime(runtime, current);
+            } catch (error) {
+              addMessage(sid, 'system', error.message);
+              runtime.rpc.close();
+              return;
+            }
+          }
+          if (next && next !== previous) updateSession(sid, (s) => { s.agentMode = next; });
+        }
       }
       if ((child || legacyChild) && u.sessionUpdate === 'agent_message_chunk' &&
         u.content?.type === 'text' && runtime.turnTimer && !runtime.cancelled) {
@@ -1073,7 +1118,7 @@ export function createHub(
       return request();
     }
   }
-  async function runtimeFor(m, provider, session) {
+  async function runtimeFor(m, provider, session, check) {
     machine(m.id);
     assert(!closed, 'Исполнитель останавливается', 503);
     const accountId = session
@@ -1132,12 +1177,14 @@ export function createHub(
             : await resolveHome(m))
         : undefined;
       runtime.cwd = cwd;
+      check?.();
       if (accountId)
         runtime.releaseAccount = await accounts.prepare(
           m,
           provider,
           accountId,
           profileId,
+          check,
         );
       if (m.transport === 'local' && session) {
         runtime.sshMcp = await sshMcp.register((tool, args, signal) => {
@@ -1161,6 +1208,7 @@ export function createHub(
           );
         });
       }
+      check?.();
       const opened = await openProcess(
         m,
         {
@@ -1177,7 +1225,7 @@ export function createHub(
         opened.close();
         throw new Error('Исполнитель останавливается');
       }
-      runtime.rpc = new AgentRpc(opened);
+      runtime.rpc = new AgentRpc(opened, { coalesceCodexText: runtime.provider === 'codex' });
       runtime.rpc.on('message', (msg) => onMessage(runtime, msg));
       runtime.rpc.on('disconnected', () => {
         const expected = runtime.managedClose;
@@ -1216,7 +1264,7 @@ export function createHub(
               : {}),
           });
           runtime.rpc.notify('initialized');
-          if (accountId) await accounts.authenticate(runtime.rpc, accountId);
+          if (accountId) await accounts.authenticate(runtime.rpc, accountId, check);
           runtime.limitsAuthenticated = true;
           if (session) {
             const auth = await runtime.rpc.request('account/read', {
@@ -1298,6 +1346,8 @@ export function createHub(
             runtime.commandAnnouncements.clear();
             if (commands) saveAcpCommands(runtime, commands);
             runtime.modelState = loaded;
+            const modes = acpModes(runtime);
+            runtime.hasAgentModes = modes.current != null || modes.options.length > 0;
             if (session.model || session.reasoning)
               await setAcpSelection(
                 runtime.rpc,
@@ -2177,6 +2227,9 @@ export function createHub(
         body.provider === 'codex' || body.mode !== 'read-only',
         'Для этого агента используйте его штатные подтверждения инструментов',
       );
+      if (delegated && body.agentMode !== undefined)
+        assert(mcpAgentModes(body.provider).includes(body.agentMode),
+          'Этот режим агента недоступен для задач MCP.', 403);
       const session = {
         id: randomUUID(),
         recordType: 'session',
@@ -2184,6 +2237,7 @@ export function createHub(
         machineId: m.id,
         ...(location ? { serviceId: body.serviceId } : {}),
         ...(delegated ? { mcpConnectionId: delegated.id, mcpConnectionName: delegated.name } : {}),
+        ...(delegated && body.agentMode ? { agentMode: body.agentMode } : {}),
         ...(sshTarget ? { sshTarget } : {}),
         cwd: projectPath(p?.path || location?.cwd || (!location && body.cwd) || (await resolveHome(m)), m.platform || 'linux'),
         provider: body.provider,
@@ -2206,7 +2260,7 @@ export function createHub(
           m,
           session.provider,
           session.cwd,
-          { model: session.model, accountId: session.accountId },
+          { model: session.model, accountId: session.accountId, check: delegated?.check },
         );
         validateSelection(catalog, session.model, session.reasoning);
       } else
@@ -2692,7 +2746,8 @@ export function createHub(
           delegated.check();
           assert(
             s.mcpConnectionId === delegated.id && !s.nativeSource && !s.autoApprove &&
-            !s.serviceDrafting && !s.agentMode && !body.message.trim().startsWith('/'),
+            !s.serviceDrafting && !body.message.trim().startsWith('/') &&
+            (s.agentMode === undefined || mcpAgentModes(s.provider).includes(s.agentMode)),
             'Для этой задачи нужен отдельный обычный чат без автоподтверждения.', 403,
           );
         }
@@ -2741,7 +2796,15 @@ export function createHub(
             x.mode = s.mode;
             delete x.nativeHandoffPending;
           }
-          if (x.mcpConnectionId) x.mcpTurn = !!delegated;
+          if (x.mcpConnectionId) {
+            x.mcpTurn = !!delegated;
+            // Report the approved turn, never later edits by the owner.
+            if (delegated) x.mcpSelection = {
+              accountId: x.accountId || 'native', model: x.model || null,
+              reasoning: x.reasoning || null, agentMode: x.agentMode || null, mode: x.mode,
+            };
+            else delete x.mcpSelection;
+          }
           x.status = 'connecting';
           x.authError = null;
           x.secret.errorMessage = null;
@@ -2760,12 +2823,14 @@ export function createHub(
         const userMessageId = randomUUID();
         const transfer = files.length ? new AbortController() : null;
         if (transfer) pendingFiles.set(s.id, transfer);
+        const existingRuntime = runtimes.get(s.id);
         let connectingRuntime, staged, sharedFields, collaborationMode;
         try {
           connectingRuntime = await runtimeFor(
-              sessionMachine,
+            sessionMachine,
             s.provider,
             s,
+            delegated?.check,
           );
           const ready = await connectingRuntime.ready;
           if (load(s.id, 'session').status !== 'connecting') {
@@ -2805,6 +2870,7 @@ export function createHub(
           if (body.serviceFields !== undefined)
             sharedFields = services.readInputFieldSelection(body.serviceFields);
           delegated?.check();
+          if (delegated) checkDelegatedRuntime(ready, s);
           const metadata = {
             ...(command ? { command } : {}),
             ...(mentions.length ? { mentions: visibleChatMentions(mentions) } : {}),
@@ -2829,6 +2895,8 @@ export function createHub(
           }
         } catch (error) {
           if (staged) void staged.release().catch(() => {});
+          if (delegated && connectingRuntime)
+            await releaseSessionProbe(connectingRuntime, s, existingRuntime).catch(() => {});
           if (connectingRuntime?.cancelled || transfer?.signal.aborted)
             throw Object.assign(
               new Error('Отправка отменена. Черновик можно отправить снова.'),
@@ -2849,7 +2917,7 @@ export function createHub(
           let runningRuntime, messageId;
           try {
             const r = await (
-              await runtimeFor(machine(s.machineId), s.provider, s)
+              await runtimeFor(machine(s.machineId), s.provider, s, delegated?.check)
             ).ready;
             if (load(s.id, 'session').status !== 'connecting') return;
             updateSession(s.id, (x) => {
@@ -2877,7 +2945,6 @@ export function createHub(
               workspaceTurns.delete(changeTurn);
               return;
             }
-            delegated?.check();
             r.autoApproved = 0;
             r.subagentReplies = new Set();
             const acpCommand = agentCommand && s.provider !== 'codex';
@@ -2956,6 +3023,10 @@ export function createHub(
             const agentInput = sharedFields ? serviceFieldContext(withHistory, userMessageId, sharedFields) : withHistory;
             const prompt = chatPromptWithFiles(agentInput, userMessageId, files, staged?.paths, s.provider, r.supportsImages, !!acpCommand);
             if (agentCommand?.skill) prompt.push(agentCommand.skill);
+            if (delegated) {
+              delegated.check();
+              checkDelegatedRuntime(r, s);
+            }
             if (hasSshTools)
               r.sshTurn = { targets, controller: new AbortController(), approvals: new Map(), calls: 0 };
             scheduleTurnTimeout(r);
@@ -3306,17 +3377,19 @@ export function createHub(
             (!session && !location && body.cwd) || (await resolveHome(m)),
           m.platform || 'linux',
         );
-        send(
-          await modelCatalog.get(m, provider, cwd, {
-            model: body.model ?? '',
-            refresh: body.refresh === true,
-            accountId: Object.hasOwn(body, 'accountId')
-              ? body.accountId
-              : session
-                ? session.accountId || null
-                : m.agentAccounts?.[provider] || null,
-          }),
-        );
+        const catalog = await modelCatalog.get(m, provider, cwd, {
+          model: body.model ?? '',
+          refresh: body.refresh === true,
+          accountId,
+          includeAgentModes: !!delegated,
+          check: delegated?.check,
+        });
+        delegated?.check();
+        if (accountId) accounts.connected(accountId, provider);
+        send(delegated ? {
+          ...catalog,
+          agentModes: mcpAgentModes(provider).filter((mode) => catalog.agentModes.includes(mode)),
+        } : catalog);
         return true;
       }
       if (method === 'GET' && !am[3]) {

@@ -17,6 +17,21 @@ const source = {
 };
 const name = string(64);
 const message = string(8000);
+const provider = choice('codex', 'claude', 'opencode');
+const accountId = {
+  ...string(64),
+  pattern: '^(native|[a-f0-9-]+)$',
+  description:
+    'Use an id from list_accounts. Omit for the permitted server default.',
+};
+const model = {
+  ...string(500),
+  description: 'Exact model id from list_models.',
+};
+export function mcpAgentModes(id) {
+  if (id === 'opencode') return ['build', 'plan'];
+  return ['codex', 'claude'].includes(id) ? ['default', 'plan'] : [];
+}
 const tools = new Map();
 function add(
   key,
@@ -26,7 +41,10 @@ function add(
   category,
   card = false,
 ) {
-  const change = category && !['logs', 'chats'].includes(category);
+  const change =
+    key !== 'list_accounts' &&
+    category &&
+    !['logs', 'chats'].includes(category);
   tools.set(key, {
     category,
     spec: {
@@ -41,7 +59,7 @@ function add(
       annotations: {
         readOnlyHint: !change,
         destructiveHint: !!change,
-        openWorldHint: !!category,
+        openWorldHint: key !== 'list_accounts' && !!category,
       },
       ...(card ? { _meta: { ui: { resourceUri: cardUri } } } : {}),
     },
@@ -108,6 +126,20 @@ add(
   { serverId: id, ...page },
 );
 add(
+  'list_accounts',
+  'List permitted account IDs for a server and provider. No credentials or personal details. Use an explicit accountId if the default is unavailable.',
+  { serverId: id, provider, ...page },
+  ['serverId', 'provider'],
+  'delegate',
+);
+add(
+  'list_models',
+  'Probe available models, reasoning levels and agent modes. Specify projectId OR serverId and optionally a model for its reasoning options. Owner review required. Poll get_operation.',
+  { serverId: id, projectId: id, provider, accountId, model, ...page },
+  ['provider'],
+  'delegate',
+);
+add(
   'list_chats',
   'List chat titles on permitted machines.',
   { serverId: id, projectId: id, ...page },
@@ -127,7 +159,14 @@ add(
   {
     projectId: id,
     serverId: id,
-    provider: choice('codex', 'claude', 'opencode'),
+    provider,
+    accountId,
+    model,
+    reasoning: {
+      ...string(120),
+      description: 'Reasoning id for the selected model. Requires model.',
+    },
+    agentMode: choice('default', 'plan', 'build'),
     message,
     mode: choice('read-only', 'workspace-write'),
   },
@@ -307,7 +346,7 @@ export function validateCall(connection, key, args) {
         'Invalid text',
       );
   }
-  if (key === 'create_task') {
+  if (key === 'create_task' || key === 'list_models') {
     assert(
       !!args.serverId !== !!args.projectId,
       'Specify either projectId or serverId',
@@ -316,10 +355,17 @@ export function validateCall(connection, key, args) {
       args.mode !== 'read-only' || args.provider === 'codex',
       'Only Codex supports read-only mode',
     );
+    assert(!args.reasoning || args.model, 'Reasoning requires a model');
+    assert(
+      !args.agentMode || mcpAgentModes(args.provider).includes(args.agentMode),
+      'Unsupported agent mode',
+    );
+    for (const value of [args.model, args.reasoning])
+      assert(!value || value === value.trim(), 'Invalid selection');
   }
   if (args.message)
     assert(!args.message.trim().startsWith('/'), 'No slash commands');
   if (key.startsWith('update_'))
     assert(Object.keys(args).length > 1, 'No fields to update');
-  return tool.category;
+  return key === 'list_accounts' ? null : tool.category;
 }

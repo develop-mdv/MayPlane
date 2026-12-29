@@ -15,6 +15,7 @@ import {
 } from '@/lib/mcp';
 import { CopyButton, ErrorText, Field, Modal, Submit } from './hub-ui';
 import { useLanguage } from './language';
+import { AgentPolicies, AgentPolicySummary, initialAgentPolicies, readAgentPolicies } from './mcp-agent-policies';
 import { WorkspaceSelect } from './workspace-select';
 
 const modes = {
@@ -48,7 +49,7 @@ const expires = [
   ['0', 'No expiration'],
 ];
 
-function AccessSummary({ connection, machines }: { connection: McpConnection; machines: Machine[] }) {
+function AccessSummary({ connection, machines, hub }: { connection: McpConnection; machines: Machine[]; hub: Hub }) {
   const { t, locale } = useLanguage();
   return (
     <div className="mcp-access">
@@ -69,6 +70,9 @@ function AccessSummary({ connection, machines }: { connection: McpConnection; ma
           </div>
         ))}
       </dl>
+      {connection.rules.delegate !== 'deny' && (
+        <AgentPolicySummary policies={connection.agentPolicies} machines={machines} accounts={hub.data.accounts || []} />
+      )}
       <p>{connection.expiresAt ? t('Expires {0}', new Date(connection.expiresAt).toLocaleString(locale)) : t('No expiration')}</p>
     </div>
   );
@@ -110,22 +114,27 @@ function ConnectionForm({
     logs: 'ask', chats: 'ask', projects: 'ask', services: 'ask', machines: 'ask', delegate: 'ask',
   });
   const [ttl, setTtl] = useState('43200');
+  const [policies, setPolicies] = useState(() => initialAgentPolicies(initial?.agentPolicies));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const ids = machines.map((machine) => machine.id).filter((id) => selected.includes(id));
   const all = ids.length === machines.length;
   const autoContent = mode === 'custom' && (access.logs === 'auto' || access.chats === 'auto');
+  const delegate = mode !== 'read' && (mode !== 'custom' || access.delegate !== 'deny');
+  const allowedMachines = machines.filter((m) => ids.includes(m.id));
+  const agentAccess = delegate ? readAgentPolicies(policies, allowedMachines, hub.data.accounts || []) : undefined;
   return (
     <Modal title={t('New MCP connection')} onClose={() => { if (!busy) onClose(); }}
       description={t('Create a separate connection for each client so you can revoke its access independently.')}>
       <form className="hub-form mcp-form" onSubmit={async (event) => {
         event.preventDefault();
-        if (busy || !ids.length || !name.trim()) return;
+        if (busy || !ids.length || !name.trim() || agentAccess?.error) return;
         setBusy(true);
         setError('');
         try {
           const result = await hub.api<NewConnection>('/hub/mcp/connections', 'POST', {
             name: name.trim(), mode, machineIds: ids, rules: access, expiresIn: Number(ttl),
+            agentPolicies: agentAccess?.policies || [],
           });
           onCreated(result);
         } catch (reason) {
@@ -177,6 +186,12 @@ function ConnectionForm({
             {access.services === 'auto' && <p className="mcp-warning">{t('The client can interrupt services without another prompt.')}</p>}
           </div>
         )}
+        {delegate && (
+          <>
+            <AgentPolicies hub={hub} machines={allowedMachines} settings={policies} onChange={setPolicies} />
+            <ErrorText error={agentAccess?.error || ''} />
+          </>
+        )}
         <Field label={t('Access duration')}>
           <WorkspaceSelect value={ttl} aria-label={t('Access duration')}
             options={expires.map(([value, label]) => ({ value, label: t(label) }))} onValueChange={setTtl} />
@@ -184,7 +199,7 @@ function ConnectionForm({
         <ErrorText error={error} />
         <div className="form-actions">
           <button type="button" disabled={busy} className="hub-button" onClick={onClose}>{t('Cancel')}</button>
-          <Submit busy={busy} disabled={!ids.length || !name.trim()}>{t('Create connection')}</Submit>
+          <Submit busy={busy} disabled={!ids.length || !name.trim() || !!agentAccess?.error}>{t('Create connection')}</Submit>
         </div>
       </form>
     </Modal>
@@ -249,7 +264,7 @@ function Consent({
         </button>
         {connection && (
           <>
-            <AccessSummary connection={connection} machines={machines} />
+            <AccessSummary connection={connection} machines={machines} hub={hub} />
             <p className="mcp-warning">{t('This client can continue existing tasks and share permissions, including temporary grants, with anyone using this connection’s bearer token. Create a separate connection for isolation.')}</p>
             {connection.oauthClient && (
               <p className="mcp-warning">{t('Authorizing this client will revoke the previous OAuth client’s access. The bearer token will keep working.')}</p>
@@ -503,7 +518,7 @@ export function McpSettings({
                     </span>
                     <span className="mcp-status">{t(modes[connection.mode])}</span>
                   </summary>
-                  <AccessSummary connection={connection} machines={machines} />
+                  <AccessSummary connection={connection} machines={machines} hub={hub} />
                   <div className="form-actions">
                     <button type="button" className="hub-button" onClick={() => setForm({ initial: connection })}>{t('Copy rules')}</button>
                     <button type="button" className="hub-button danger" onClick={() => {setOperationError(''); setRevoke(connection);}}>{t('Revoke access')}</button>

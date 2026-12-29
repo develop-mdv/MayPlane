@@ -633,21 +633,34 @@ export function createAccounts(
       });
     }
   }
-  async function prepare(machine, provider, id, profile) {
+  async function prepare(machine, provider, id, profile, check) {
     if (!id) return async () => {};
+    check?.();
     connected(id, provider);
     preparing.set(id, (preparing.get(id) || 0) + 1);
     try {
-      return await prepareWork(machine, provider, id, profile);
+      return await prepareWork(machine, provider, id, profile, check);
     } finally {
       const count = preparing.get(id) - 1;
       if (count) preparing.set(id, count);
       else preparing.delete(id);
     }
   }
-  async function prepareWork(machine, provider, id, profile) {
+  async function prepareWork(machine, provider, id, profile, check) {
     if (!id) return async () => {};
     const a = connected(id, provider);
+    // An SSH handshake can outlive an approval. Check again immediately
+    // before handing a writable process to the credential transfer.
+    const openWriter = async (...args) => {
+      const process = await openProcess(...args);
+      try {
+        check?.();
+        return process;
+      } catch (error) {
+        process.close();
+        throw error;
+      }
+    };
     if (provider === 'claude') {
       assert(
         typeof a.secret.credentials.apiKey === 'string',
@@ -656,7 +669,7 @@ export function createAccounts(
       );
       const target = targetRecord(machine, profile, a, 'claude');
       await profileTransfer(
-        openProcess,
+        openWriter,
         machine,
         provider,
         profile,
@@ -769,9 +782,10 @@ export function createAccounts(
             'Аккаунт изменился. Повторите подключение.',
             409,
           );
+          check?.();
           target = targetRecord(machine, profile, a, format);
           await profileTransfer(
-            openProcess,
+            openWriter,
             machine,
             provider,
             profile,
@@ -1065,10 +1079,12 @@ export function createAccounts(
     invalidateMachine(id) {
       versions.delete(id);
     },
-    async authenticate(rpc, id) {
+    async authenticate(rpc, id, check) {
       if (id)
         try {
-          await rpc.request('account/login/start', await getCodexAuth(id));
+          const auth = await getCodexAuth(id);
+          check?.();
+          await rpc.request('account/login/start', auth);
         } catch {
           throw Object.assign(
             new Error(

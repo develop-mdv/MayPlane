@@ -1,16 +1,23 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AgentApproval, Hub } from './hub';
+import type { AgentApproval, AgentProvider, Hub } from './hub';
 
 export type McpRule = 'deny' | 'ask' | 'auto';
 export type McpCategory = 'logs' | 'chats' | 'delegate' | 'projects' | 'services' | 'machines';
 export type McpMode = 'read' | 'ask' | 'safe' | 'custom';
+export type McpAgentPolicy = {
+  serverId: string;
+  provider: AgentProvider;
+  accountId: string;
+  models: string[];
+};
 export type McpConnection = {
   id: string;
   name: string;
   mode: McpMode;
   machineIds: string[];
+  agentPolicies?: McpAgentPolicy[];
   rules: Record<McpCategory, McpRule>;
   createdAt: string;
   expiresAt?: string;

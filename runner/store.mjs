@@ -141,9 +141,36 @@ export function openStore(directory, key) {
       db.prepare('DELETE FROM service_input_fields WHERE service_id=? AND id=?').run(serviceId, id);
     },
   };
+  // The title lives inside the encrypted transcript. Reuse it after normal
+  // reads and saves without retaining the transcript or writing a new index.
+  const sessionTitles = new Map();
+  const sessionMeta = db.prepare(`
+    SELECT json_extract(data, '$.updatedAt') AS updatedAt,
+           (SELECT data_version FROM pragma_data_version) AS revision
+    FROM settings WHERE id=? AND json_extract(data, '$.recordType')='session'
+      AND json_extract(data, '$.machineId')=?
+  `);
+  let revision = db.prepare('PRAGMA data_version').get().data_version;
+  function rememberTitle(data, secret) {
+    sessionTitles.delete(data.id);
+    if (
+      data.recordType !== 'session' ||
+      db.isTransaction ||
+      typeof secret?.title !== 'string' ||
+      secret.title.length > 1024
+    )
+      return;
+    if (sessionTitles.size >= 4096)
+      sessionTitles.delete(sessionTitles.keys().next().value);
+    sessionTitles.set(data.id, {
+      machineId: data.machineId,
+      updatedAt: data.updatedAt ?? null,
+      title: seal(secret.title, key),
+    });
+  }
   const get = (table, id) => {
     const row = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id);
-    return row
+    const record = row
       ? {
           ...JSON.parse(row.data),
           ...(row.secret
@@ -151,6 +178,8 @@ export function openStore(directory, key) {
             : {}),
         }
       : null;
+    if (table === 'settings' && record) rememberTitle(record, record.secret);
+    return record;
   };
   const list = (table) =>
     db
@@ -170,6 +199,30 @@ export function openStore(directory, key) {
   return {
     db,
     get,
+    sessionTitle(id, machineId) {
+      if (!id || !machineId) return '';
+      const meta = sessionMeta.get(id, machineId);
+      if (!meta) return '';
+      // Another SQLite connection may have written a title with the same timestamp.
+      if (revision !== meta.revision) {
+        sessionTitles.clear();
+        revision = meta.revision;
+      }
+      const cached = sessionTitles.get(id);
+      if (
+        cached &&
+        !db.isTransaction &&
+        cached.machineId === machineId &&
+        cached.updatedAt === meta.updatedAt
+      )
+        return unseal(cached.title, key);
+      const session = get('settings', id);
+      return session?.recordType === 'session' &&
+        session.machineId === machineId &&
+        typeof session.secret?.title === 'string'
+        ? session.secret.title
+        : '';
+    },
     list,
     orderedServers,
     encryptJson: (value) => seal(JSON.stringify(value), key),
@@ -196,11 +249,12 @@ export function openStore(directory, key) {
         table === 'servers' ||
         table === 'git_connections' ||
         table === 'settings'
-      )
+      ) {
         db.prepare(
           `INSERT INTO ${table} VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,secret=excluded.secret`,
         ).run(obj.id, json, seal(JSON.stringify(secret || obj.secret), key));
-      else if (table === 'projects')
+        if (table === 'settings') rememberTitle(data, secret || obj.secret);
+      } else if (table === 'projects')
         db.prepare(
           'INSERT INTO projects VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id,name=excluded.name,data=excluded.data,secret=excluded.secret',
         ).run(

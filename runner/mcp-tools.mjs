@@ -23,6 +23,7 @@ import {
   readServiceLogs,
 } from './service-runtime.mjs';
 import { commandOperation, executeCommand } from './host-ssh-tools.mjs';
+import { agentSelection, permittedAccounts } from './mcp-agents.mjs';
 
 const active = ['running', 'connecting', 'approval'];
 const digest = (value) =>
@@ -81,6 +82,65 @@ function page(items, args, fn) {
     total: items.length,
     ...(end < items.length ? { nextOffset: end } : {}),
   };
+}
+
+// Keep opaque IDs exact for subsequent calls. Never return raw CLI options,
+// descriptions, authentication hints, or identifiers that need redaction.
+function modelPage(catalog, account, args, secrets) {
+  const valid = (id, max) =>
+    typeof id === 'string' &&
+    id &&
+    id.length <= max &&
+    id.trim() === id &&
+    !/[\p{Cc}\p{Cf}]/u.test(id) &&
+    scrub(id, secrets) === id;
+  const models = catalog.models.filter(
+    ({ id }) =>
+      valid(id, 500) && (!account.models.length || account.models.includes(id)),
+  );
+  const defaultModelId = models.find(
+    ({ id }) => id === catalog.defaultModelId,
+  )?.id;
+  return {
+    provider: args.provider,
+    accountId: account.accountId,
+    agentModes: catalog.agentModes,
+    requiresModel: !!account.models.length,
+    ...(defaultModelId ? { defaultModelId } : {}),
+    ...page(models, args, (m) => {
+      const reasoning = (m.reasoning || [])
+        .map((r) => r.id)
+        .filter((id) => valid(id, 120))
+        .slice(0, 24);
+      return {
+        id: m.id,
+        reasoning,
+        ...(reasoning.includes(m.defaultReasoning)
+          ? { defaultReasoning: m.defaultReasoning }
+          : {}),
+      };
+    }),
+  };
+}
+
+function chatBinding(chat) {
+  return [
+    chat.id,
+    chat.machineId,
+    chat.projectId,
+    chat.cwd,
+    chat.provider,
+    chat.model,
+    chat.reasoning,
+    chat.agentMode,
+    chat.mode,
+    chat.accountId,
+    chat.autoApprove,
+    chat.archived,
+    chat.serviceDrafting,
+    chat.nativeSource,
+    chat.mcpConnectionId,
+  ];
 }
 
 export function createMcpTools({
@@ -186,12 +246,21 @@ export function createMcpTools({
     }
     return card;
   }
-  function chatCard(s) {
+  function chatCard(s, ownTask = false) {
     return {
       chatId: s.id,
       serverId: s.machineId,
       projectId: s.projectId,
       provider: s.provider,
+      ...(ownTask && s.mcpTurn && s.mcpSelection
+        ? pick(s.mcpSelection, [
+            'accountId',
+            'model',
+            'reasoning',
+            'agentMode',
+            'mode',
+          ])
+        : {}),
       status: s.status,
       updatedAt: s.updatedAt,
       panelUrl: link('chat', s.id),
@@ -216,6 +285,11 @@ export function createMcpTools({
       unavailable();
     if (['send_message', 'get_task_result'].includes(key) && !chat.mcpTurn)
       unavailable();
+    const selection = ['list_models', 'create_task', 'send_message'].includes(
+      key,
+    )
+      ? agentSelection(store, c, m, key, a, chat)
+      : undefined;
     if (key === 'register_service' && project && project.machineId !== serverId)
       unavailable();
     if (a.url) serviceUrl(a.url);
@@ -253,18 +327,8 @@ export function createMcpTools({
         service.environment,
         service.url,
       ],
-      chat && [
-        chat.id,
-        chat.machineId,
-        chat.projectId,
-        chat.cwd,
-        chat.provider,
-        chat.model,
-        chat.mode,
-        chat.accountId,
-        chat.autoApprove,
-        chat.archived,
-      ],
+      selection?.account,
+      chat && chatBinding(chat),
       key === 'cancel_task' &&
         chat.secret.messages.findLast((x) => x.role === 'user')?.id,
     ]);
@@ -312,6 +376,7 @@ export function createMcpTools({
       project,
       service,
       source,
+      selection,
       binding,
       summary: [
         key,
@@ -326,13 +391,13 @@ export function createMcpTools({
 
   async function run(c, key, a, ctx) {
     const { check, signal } = ctx;
-    const { m, project, chat, service, source } = check();
+    const { m, project, chat, service, source, selection } = check();
     const scope = (x) =>
       readable(c, x.machineId) &&
       (!a.serverId || a.serverId === x.machineId) &&
       (!a.projectId || a.projectId === x.projectId);
-    const invoke = (path, body, method = 'POST') =>
-      dispatch(path, method, body, { id: c.id, name: c.name, check });
+    const invoke = (path, body, method = 'POST', verify = check) =>
+      dispatch(path, method, body, { id: c.id, name: c.name, check: verify });
     const secrets = Object.values(m?.secret || {}).filter(
       (x) => typeof x === 'string',
     );
@@ -392,6 +457,30 @@ export function createMcpTools({
             .map((x) => x.slice(0, 2000)),
         };
       }
+      case 'list_accounts':
+        return page(
+          permittedAccounts(store, c, m, a.provider),
+          a,
+          ({ accountId, isDefault, models }) => ({
+            accountId,
+            provider: a.provider,
+            isDefault,
+            requiresModel: !!models.length,
+          }),
+        );
+      case 'list_models': {
+        const { account } = selection;
+        const catalog = await invoke(
+          'machines/' + m.id + '/agents/' + a.provider + '/models',
+          {
+            projectId: project?.id,
+            accountId:
+              account.accountId === 'native' ? null : account.accountId,
+            model: a.model,
+          },
+        );
+        return modelPage(catalog, account, a, secrets);
+      }
       case 'list_agents':
         return {
           providers: Object.entries(providers).map(([id, p]) => ({
@@ -406,7 +495,7 @@ export function createMcpTools({
                 active.includes(x.status),
             ),
             a,
-            chatCard,
+            (s) => chatCard(s, true),
           ),
         };
       case 'list_chats':
@@ -418,7 +507,7 @@ export function createMcpTools({
           (x) => ({
             ...chatCard(x),
             title: scrub(
-              record(c, x.id, 'session').secret.title || '',
+              store.sessionTitle(x.id, x.machineId),
               Object.values(
                 store.get('servers', x.machineId)?.secret || {},
               ).filter((v) => typeof v === 'string'),
@@ -446,7 +535,7 @@ export function createMcpTools({
         };
       }
       case 'get_task_status':
-        return chatCard(chat);
+        return chatCard(chat, true);
       case 'create_task':
       case 'send_message': {
         const s =
@@ -454,13 +543,35 @@ export function createMcpTools({
           (await invoke('sessions', {
             machineId: m.id,
             projectId: project?.id,
-            provider: a.provider,
-            mode: a.mode,
+            ...selection.parameters,
+            accountId:
+              selection.account.accountId === 'native'
+                ? null
+                : selection.account.accountId,
           }));
         ctx.chatId = s.id;
-        check();
-        await invoke('sessions/' + s.id + '/message', { message: a.message });
-        return chatCard(record(c, s.id, 'session'));
+        // A newly created chat did not exist when the owner approved the
+        // operation. Pin its settings across every wait before the first turn.
+        const expected = digest(chatBinding(s));
+        const verify = chat
+          ? check
+          : () => {
+              check();
+              const current = record(c, s.id, 'session');
+              if (
+                current.mcpConnectionId !== c.id ||
+                digest(chatBinding(current)) !== expected
+              )
+                unavailable();
+            };
+        verify();
+        await invoke(
+          'sessions/' + s.id + '/message',
+          { message: a.message },
+          'POST',
+          verify,
+        );
+        return chatCard(record(c, s.id, 'session'), true);
       }
       case 'cancel_task':
         if (!active.includes(chat.status) || !chat.mcpTurn) unavailable();
