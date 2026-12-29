@@ -59,6 +59,7 @@ import {
 } from '@/lib/hub';
 import { serviceProjects } from '@/lib/service-workspace.mjs';
 import { AgentChat, NewSession } from './agent-chat';
+import { ApprovalCenter } from './approval-center';
 import {
   NewProject,
   SettingsPanel,
@@ -82,7 +83,7 @@ import { WorkspaceBrowser } from './workspace-browser';
 import { ConsoleSession } from './server-console';
 import type { WorkspaceFileReference, WorkspaceMode } from '@/lib/workspace-files';
 
-type View = 'chat' | 'projects' | 'services' | 'servers' | 'settings';
+type View = 'chat' | 'projects' | 'services' | 'servers' | 'approvals' | 'settings';
 type ChatTab = 'panel' | 'machine';
 const sections = [
   { id: 'chat', label: 'Chats', icon: MessageSquare },
@@ -91,6 +92,7 @@ const sections = [
   { id: 'servers', label: 'Servers', icon: Server },
 ] as const;
 const settings = { id: 'settings', label: 'Settings', icon: Settings2 } as const;
+const approvals = { id: 'approvals', label: 'Approvals', icon: ShieldCheck } as const;
 
 function NavigationTooltip({
   label,
@@ -138,6 +140,8 @@ export default function WorkspaceMain() {
   const { session: owner } = usePanelAuth();
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>('accounts');
+  const [approvalId, setApprovalId] = useState('');
+  const [authorizeId, setAuthorizeId] = useState('');
   const listOrigin = useRef({
     scope: 'all',
     archive: false,
@@ -225,7 +229,7 @@ export default function WorkspaceMain() {
     !edit && !move && !removal && !(mobile && (sidebar || info)) ? session.id : null,
     hub.api, !!hub.data.capabilities?.replyPush);
   const sectionName =
-    t(sections.find((item) => item.id === view)?.label || settings.label);
+    t([...sections, approvals, settings].find((item) => item.id === view)?.label || settings.label);
   const ownerName = owner.user?.username || t('Owner');
   const connectionLabel = ws.initializing
     ? t('Connection…')
@@ -244,6 +248,10 @@ export default function WorkspaceMain() {
         (scope === 'loose' ? !s.projectId : s.projectId === scope)),
   );
   const running = hub.data.sessions.filter(activeSession).length;
+  const pending = hub.data.sessions.reduce((count, s) => count +
+    (s.pendingApprovalCount ?? (s.status === 'approval' || s.pendingRequest ? 1 : 0)),
+    hub.data.mcpPending || 0);
+  const approvalsLabel = pending ? t('Approvals · {0} pending', pending) : t('Approvals');
   const serverCount = ws.data.servers.length;
   const showCreateChat =
     view === 'chat' &&
@@ -300,6 +308,8 @@ export default function WorkspaceMain() {
   }
   function navigate(next: View, services: ServiceView = {}) {
     closeConsole();
+    if (next !== 'approvals') setApprovalId('');
+    if (next !== 'settings') setAuthorizeId('');
     setView(next);
     setInfo(false);
     if (next === 'services')
@@ -325,6 +335,11 @@ export default function WorkspaceMain() {
   }
   function openAccounts() {
     setSettingsSection('accounts');
+    navigate('settings');
+  }
+  function openMcp(id = '') {
+    setSettingsSection('mcp');
+    setAuthorizeId(id);
     navigate('settings');
   }
   function openSection(next: View) {
@@ -377,8 +392,34 @@ export default function WorkspaceMain() {
   }
   const followNoticeLink = useEffectEvent(async () => {
     const hash = window.location.hash;
-    if (!hub.ready || (hash !== '#replies' && !hash.startsWith('#reply='))) return;
+    if (!hub.ready || !hash) return;
     const params = new URLSearchParams(hash.slice(1));
+    if (hash !== '#replies' && !hash.startsWith('#reply=')) {
+      const clearLink = () => history.replaceState(history.state, '', location.pathname + location.search);
+      if (hash === '#mcp' || params.has('mcp-authorize')) {
+        clearLink();
+        return openMcp(params.get('mcp-authorize') || '');
+      }
+      if (hash === '#approvals' || params.has('approval')) {
+        clearLink();
+        setApprovalId(params.get('approval') || '');
+        return navigate('approvals');
+      }
+      if (!['chat', 'project', 'server', 'service'].some((key) => params.has(key))) return;
+      clearLink();
+      const chat = hub.data.sessions.find((item) => item.id === params.get('chat'));
+      if (chat) return openSession(chat);
+      const targetProject = hub.data.projects.find((item) => item.id === params.get('project'));
+      if (targetProject) return selectProject(targetProject.id);
+      const server = ws.data.servers.find((item) => item.id === params.get('server'));
+      if (server) {
+        setSelectedMachine(server.id);
+        return navigate('servers');
+      }
+      const service = hub.data.services.find((item) => item.id === params.get('service'));
+      if (service) return navigate('services', { serviceId: service.id });
+      return setError(t('The requested item is no longer available.'));
+    }
     const chatId = params.get('reply');
     const request = Number(params.get('request'));
     const requestVersion = Number.isSafeInteger(request) && request > 0 ? request : undefined;
@@ -395,7 +436,7 @@ export default function WorkspaceMain() {
     const follow = () => { void followNoticeLink(); };
     const onMessage = (event: MessageEvent) => {
       if (event.data?.type !== 'mayplane:open-reply' || typeof event.data.hash !== 'string' ||
-          !/^#(?:replies|reply=[a-zA-Z0-9-]+(?:&request=\d+)?)$/.test(event.data.hash)) return;
+          !/^#(?:replies|approval=[a-f0-9-]{36}|reply=[a-zA-Z0-9-]+(?:&request=\d+)?)$/.test(event.data.hash)) return;
       history.replaceState(history.state, '', event.data.hash);
       follow();
     };
@@ -531,6 +572,12 @@ export default function WorkspaceMain() {
           <span>{t('Agent')}</span>
           <strong>{providerNames[session.provider]}</strong>
         </div>
+        {session.mcpConnectionName && (
+          <div className="inspector-field">
+            <span>{t('Created via MCP')}</span>
+            <strong><bdi>{session.mcpConnectionName}</bdi></strong>
+          </div>
+        )}
         <div className="inspector-field">
           <span>{t('Access')}</span>
           <p>
@@ -607,6 +654,12 @@ export default function WorkspaceMain() {
       />
       {mobile && (
         <div className="sidebar-bottom">
+          <button type="button" className="workspace-rail-button mobile-approvals"
+            aria-label={approvalsLabel} onClick={() => openSection('approvals')}>
+            <ShieldCheck size={18} />
+            {t('Approvals')}
+            {!!pending && <span className="approval-count">{pending}</span>}
+          </button>
           <button
             className={`workspace-owner ${view === 'settings' ? 'active' : ''}`}
             aria-label={t('Settings')}
@@ -672,21 +725,24 @@ export default function WorkspaceMain() {
                 className="workspace-rail-nav"
                 aria-label={t('Main navigation')}
               >
-                {sections.map(({ id, label, icon: Icon }) => (
+                {[...sections, approvals].map(({ id, label, icon: Icon }) => (
                   <NavigationTooltip
                     key={id}
-                    label={id === 'servers' ? `${t(label)} · ${serverCount}` : t(label)}
+                    label={id === 'approvals' ? approvalsLabel : id === 'servers' ? `${t(label)} · ${serverCount}` : t(label)}
                     disabled={navigationExpanded}
                   >
                     <button
                       type="button"
                       className="workspace-rail-button"
-                      aria-label={t(label)}
+                      aria-label={id === 'approvals' ? approvalsLabel : t(label)}
                       aria-current={view === id ? 'page' : undefined}
                       onClick={() => openSection(id)}
                     >
                       <Icon size={18} />
                       {navigationExpanded && <span>{t(label)}</span>}
+                      {id === 'approvals' && !!pending && (
+                        <span className="approval-count" aria-hidden="true">{pending > 99 ? '99+' : pending}</span>
+                      )}
                       {id === 'servers' && navigationExpanded && (
                         <small>{serverCount}</small>
                       )}
@@ -783,6 +839,14 @@ export default function WorkspaceMain() {
             )}
           </div>
           <div className="header-actions">
+            {mobile && !inConversation && view !== 'approvals' && (
+              <button type="button" className="icon-button mobile-approvals"
+                aria-label={approvalsLabel} title={approvalsLabel}
+                onClick={() => openSection('approvals')}>
+                <ShieldCheck size={18} />
+                {!!pending && <span className="approval-count">{pending > 99 ? '99+' : pending}</span>}
+              </button>
+            )}
             {view === 'chat' && !session && notifications.offerPermission && (
               <button type="button" className="icon-button reply-permission-trigger"
                 aria-label={t('Enable push notifications')} title={t('Enable push notifications')}
@@ -935,13 +999,21 @@ export default function WorkspaceMain() {
                 setRemoval({ kind: 'machine', id: m.id, name: m.name })
               }
             />
+          ) : view === 'approvals' ? (
+            <ApprovalCenter hub={hub} machines={ws.data.servers} approvalId={approvalId}
+              onOpenChat={openSession} onMcp={() => openMcp()} />
           ) : view === 'settings' ? (
             <SettingsPanel
               ws={ws}
               hub={hub}
               notifications={notifications}
               section={settingsSection}
-              onSection={setSettingsSection}
+              authorizeId={authorizeId}
+              onApprovals={() => openSection('approvals')}
+              onSection={(next) => {
+                setAuthorizeId('');
+                setSettingsSection(next);
+              }}
               onMachine={(id) => {
                 setSelectedMachine(id);
                 navigate('servers');
@@ -1266,6 +1338,7 @@ export default function WorkspaceMain() {
                           </strong>
                           <small>
                             {providerNames[s.provider]} ·{' '}
+                            {s.mcpConnectionName && <>MCP · {s.mcpConnectionName} · </>}
                             {hub.data.projects.find((p) => p.id === s.projectId)
                               ?.name || t('No project')}{' '}
                             ·{' '}

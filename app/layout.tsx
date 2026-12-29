@@ -5,6 +5,7 @@ import './globals.css';
 import './workspace.css';
 import './workspace-files.css';
 import './workspace-settings.css';
+import './workspace-mcp.css';
 
 const geistSans = Geist({
   variable: '--font-geist-sans',

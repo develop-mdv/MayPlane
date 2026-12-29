@@ -54,6 +54,9 @@ export type ChatMention = ChatReference & {
 };
 export type AgentSession = {
   id: string;
+  mcpConnectionName?: string;
+  mcpTurn?: boolean;
+  pendingApprovalCount?: number;
   projectId: string | null;
   serviceId?: string;
   sshTarget?: ChatReference;
@@ -361,6 +364,7 @@ export type ServiceLogs = {
   warning: string;
 };
 export type HubSnapshot = {
+  mcpPending?: number;
   capabilities?: {
     agentExtensions?: boolean;
     replyPush?: boolean;

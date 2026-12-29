@@ -22,6 +22,7 @@ const app = createApp({
   frontendUrl: `http://127.0.0.1:${config.webPort}`,
 });
 if (!app.auth.configured()) {
+  app.closeMcp();
   app.hub.close();
   store.close();
   throw new Error('Создайте логин: npm run runner:setup');
@@ -40,6 +41,7 @@ let stopping = false;
 async function stop(code = 0) {
   if (stopping) return;
   stopping = true;
+  app.closeMcp();
   app.hub.close();
   app.terminals.close();
   app.closeServicePages();

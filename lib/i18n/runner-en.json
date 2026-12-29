@@ -726,5 +726,22 @@
   "некорректный список компонентов": "flawed list of components",
   "нужно от одной до восьми карточек": "you need one to eight cards",
   "поля карточки не найдены": "card fields not found",
-  "только что": "recently"
+  "только что": "recently",
+  "Укажите имя подключения до 64 символов": "Enter a connection name of up to 64 characters.",
+  "Недопустимый срок доступа": "Invalid access duration.",
+  "Выберите доступные машины": "Select available machines.",
+  "Слишком много подключений": "Too many connections.",
+  "Подключение не найдено": "Connection not found.",
+  "Подключение отозвано или истекло": "This connection was revoked or expired.",
+  "Слишком много одновременных запросов": "Too many concurrent requests.",
+  "Выберите решение": "Select a decision.",
+  "Запрос уже закрыт или истёк": "This request was already closed or expired.",
+  "Подключение отозвано": "This connection has been revoked.",
+  "Недопустимое временное разрешение": "Invalid temporary permission.",
+  "Запрос подключения закрыт или истёк. Начните подключение заново.": "This authorization request was closed or expired. Start a new connection.",
+  "Подтвердите или отклоните подключение": "Approve or decline the connection.",
+  "Подключение больше недоступно": "This connection is no longer available.",
+  "Слишком много запросов подключения": "Too many authorization requests.",
+  "Выберите режим MCP": "Choose an MCP mode.",
+  "Некорректные разрешения MCP": "Invalid MCP permissions."
 }

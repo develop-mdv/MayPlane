@@ -202,7 +202,7 @@ export function ProjectNavigation({
           const machineName = projectId
             ? undefined
             : machines.find((m) => m.id === s.machineId)?.name;
-          const details = [providerNames[s.provider], machineName]
+          const details = [providerNames[s.provider], machineName, s.mcpConnectionName && 'MCP · ' + s.mcpConnectionName]
             .filter(Boolean)
             .join(' · ');
           return (
