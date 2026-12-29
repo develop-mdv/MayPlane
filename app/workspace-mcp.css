@@ -284,3 +284,29 @@
     padding-inline: 5px;
   }
 }
+
+.mcp-chatgpt ol {
+  margin: 8px 0 0;
+  padding-inline-start: 1.4em;
+  list-style: decimal;
+  display: grid;
+  gap: 6px;
+}
+.mcp-chatgpt a {
+  color: #b6d4c0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mcp-relay-confirm {
+  font-size: var(--type-label);
+  line-height: 1.55;
+}
+.hub-modal > .mcp-relay-confirm > .form-actions {
+  flex-wrap: wrap;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+.mcp-relay .mcp-line > .mcp-status { max-width: 100%; }
+@container (max-width: 520px) {
+  .mcp-relay .mcp-line > button { width: 100%; }
+}

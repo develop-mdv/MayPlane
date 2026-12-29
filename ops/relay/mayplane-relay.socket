@@ -1,0 +1,12 @@
+[Unit]
+Description=MayPlane Relay socket for the HTTPS proxy
+
+[Socket]
+ListenStream=/run/mayplane-relay.sock
+SocketUser=mayplane-proxy
+SocketMode=0600
+Backlog=64
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

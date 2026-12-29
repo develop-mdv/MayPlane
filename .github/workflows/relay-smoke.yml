@@ -1,0 +1,36 @@
+name: Verify public MayPlane Relay
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'runner/mcp-*.mjs'
+      - 'ops/relay/**'
+      - 'tests/mcp-hosted.test.mjs'
+      - '.github/workflows/relay-smoke.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'runner/mcp-*.mjs'
+      - 'ops/relay/**'
+      - 'tests/mcp-hosted.test.mjs'
+      - '.github/workflows/relay-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  public-relay:
+    if: github.repository == 'develop-mdv/MayPlane' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --include=dev
+      - name: Connect a disposable panel and retire its route
+        env:
+          MAYPLANE_TEST_HOSTED_RELAY: 'true'
+        run: node --test tests/mcp-hosted.test.mjs

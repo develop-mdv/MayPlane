@@ -65,6 +65,7 @@ export function createPanelMcp({
   ownerAuth,
   uiOrigin,
   env,
+  managedOrigin,
 }) {
   const { db } = store;
   const directOrigin = () =>
@@ -91,13 +92,25 @@ export function createPanelMcp({
     ownerVersion,
     active: (id) => !!access.connection(id),
   });
-  const tunnel = createMcpTunnel({ db, handle, env });
+  const tunnel = createMcpTunnel({
+    db,
+    handle,
+    env,
+    managedOrigin,
+    store,
+    ownerVersion: ownerAuth ? ownerVersion : undefined,
+    panelIdentity: uiOrigin || publicUrl || 'loopback',
+    onReset(resource) {
+      oauth.revokeResource(resource);
+      access.cancelRelay(resource);
+    },
+  });
   const traffic = new Map();
   // Only clients negotiating URL elicitation need a transport session.
   // This is a capability hint, never a substitute for bearer authentication.
   const interactive = new Map();
 
-  async function handle(req, res, baseUrl) {
+  async function handle(req, res, baseUrl, hosted = false) {
     const send = (status, body, headers = {}) => {
       res.writeHead(status, { ...jsonHeaders, ...headers });
       res.end(body === undefined ? '' : JSON.stringify(body));
@@ -115,7 +128,8 @@ export function createPanelMcp({
       )?.[1];
       const resolve = () =>
         access.connection(
-          access.authenticate(token) || oauth.authenticate(token, baseUrl),
+          (!hosted && access.authenticate(token)) ||
+            oauth.authenticate(token, baseUrl),
         );
       const unauthorized = () => {
         const url = new URL(baseUrl);
@@ -251,6 +265,7 @@ export function createPanelMcp({
               c,
               params?.name,
               params?.arguments === undefined ? {} : params.arguments,
+              hosted ? baseUrl + '/mcp' : '',
             );
             if (!resolve()) return unauthorized();
             // Only signal on a read, so a client retry never resubmits a write.
@@ -349,7 +364,7 @@ export function createPanelMcp({
     if (method === 'POST' && path === root + '/connections')
       return send(access.create(body), 201);
     if (method === 'POST' && path === root + '/tunnel')
-      return send(tunnel.setEnabled(body.enabled));
+      return send(tunnel.setEnabled(body.enabled, body.acceptRelay));
     if (method === 'POST' && path === root + '/authorize')
       return send(oauth.decide(body));
     const match =
@@ -368,6 +383,7 @@ export function createPanelMcp({
     direct,
     owner,
     pendingCount: access.pendingCount,
+    ownerChanged: () => tunnel.ownerChanged(),
     close() {
       tunnel.close();
       access.close();

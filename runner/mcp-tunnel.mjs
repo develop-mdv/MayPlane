@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { WebSocket } from 'ws';
 import { assert } from './security.mjs';
@@ -18,7 +19,7 @@ import {
 
 // The only destination is the in-process MCP handler. No local HTTP listener,
 // arbitrary upstream URL, authenticated panel session or private-network proxy.
-async function dispatch(handle, frame, baseUrl) {
+async function dispatch(handle, frame, baseUrl, managed) {
   const { id, method, url } = frame;
   if (!allowedRoute(method, url)) return { id, status: 404 };
   const bytes = decodeBody(frame.body, requestLimit);
@@ -45,23 +46,86 @@ async function dispatch(handle, frame, baseUrl) {
       result.body = body.toString('base64');
     },
   };
-  await handle(req, res, baseUrl);
+  await handle(req, res, baseUrl, managed);
   return result.body === undefined ? { id, status: 502 } : result;
 }
 
-export function createMcpTunnel({ db, handle, env = process.env }) {
-  const origin = relayOrigin(env.MAYPLANE_MCP_RELAY_URL);
-  const token = env.MAYPLANE_MCP_RELAY_TOKEN || '';
-  const configured = !!origin && keyPattern.test(token);
-  const baseUrl = configured ? origin + '/' + instanceId(digest(token)) : '';
-  const url = baseUrl && baseUrl + '/mcp';
-  db.exec(
-    'CREATE TABLE IF NOT EXISTS mcp_tunnel (id INTEGER PRIMARY KEY CHECK(id=1), endpoint TEXT NOT NULL)',
-  );
+export const hostedRelay = 'https://relay.pages.mayplane.com';
+
+export function createMcpTunnel({
+  db,
+  handle,
+  env = process.env,
+  store,
+  ownerVersion,
+  panelIdentity = '',
+  managedOrigin = hostedRelay,
+  onReset = () => {},
+}) {
+  const disabled = env.MAYPLANE_MCP_RELAY_DISABLED === 'true';
+  const custom = !!(env.MAYPLANE_MCP_RELAY_URL || env.MAYPLANE_MCP_RELAY_TOKEN);
+  const managed = !disabled && !custom && !!store && !!ownerVersion;
+  const origin = disabled
+    ? ''
+    : relayOrigin(managed ? managedOrigin : env.MAYPLANE_MCP_RELAY_URL);
+  let token = managed || disabled ? '' : env.MAYPLANE_MCP_RELAY_TOKEN || '';
+  // A partial operator configuration must never silently opt into the hosted service.
+  const configured =
+    !!origin && (managed || (origin !== hostedRelay && keyPattern.test(token)));
+  const endpoint = (secret) =>
+    origin + '/' + instanceId(digest(secret)) + '/mcp';
+  let url = configured && !managed ? endpoint(token) : '';
+  let version = 0;
+  db.exec(`CREATE TABLE IF NOT EXISTS mcp_tunnel (id INTEGER PRIMARY KEY CHECK(id=1), endpoint TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS mcp_hosted_tunnel (
+      id INTEGER PRIMARY KEY CHECK(id=1), endpoint TEXT NOT NULL, credential TEXT NOT NULL)`);
   const saved = db.prepare('SELECT endpoint FROM mcp_tunnel WHERE id=1').get();
-  // Require a new owner opt-in after changing the relay or its credentials.
+  const hosted = db
+    .prepare('SELECT endpoint, credential FROM mcp_hosted_tunnel WHERE id=1')
+    .get();
   if (saved && saved.endpoint !== url) db.exec('DELETE FROM mcp_tunnel');
-  let enabled = configured && saved?.endpoint === url;
+  let enabled = configured && !managed && saved?.endpoint === url;
+  if (hosted) {
+    if (managed) {
+      // The encrypted envelope binds the route to this panel, owner and service.
+      // No keys or outbound requests exist until the owner explicitly opts in.
+      let data;
+      try {
+        data = store.decryptJson(hosted.credential);
+      } catch {
+        /* fail closed */
+      }
+      if (
+        data?.origin === origin &&
+        data.panelIdentity === panelIdentity &&
+        data.version > 0 &&
+        data.version === ownerVersion() &&
+        typeof data.token === 'string' &&
+        keyPattern.test(data.token) &&
+        hosted.endpoint === endpoint(data.token)
+      ) {
+        token = data.token;
+        url = hosted.endpoint;
+        version = data.version;
+        enabled = true;
+      }
+    }
+    if (!enabled || !managed) forget(hosted.endpoint);
+  }
+  function forget(resource) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      onReset(resource);
+      db.exec('DELETE FROM mcp_hosted_tunnel; COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  function current() {
+    if (managed && enabled && version !== ownerVersion()) setEnabled(false);
+    return !closed && enabled;
+  }
   let closed = false,
     socket,
     retry,
@@ -69,12 +133,15 @@ export function createMcpTunnel({ db, handle, env = process.env }) {
     failures = 0,
     inflight = 0;
   let error =
-    !configured && (env.MAYPLANE_MCP_RELAY_URL || token)
+    !disabled && !configured && custom
       ? 'Invalid MCP relay configuration.'
       : '';
 
   function status() {
+    current();
     return {
+      managed,
+      origin,
       configured,
       enabled,
       connected: socket?.readyState === WebSocket.OPEN,
@@ -92,7 +159,8 @@ export function createMcpTunnel({ db, handle, env = process.env }) {
   }
 
   function connect() {
-    if (closed || !enabled || socket) return;
+    if (!current() || socket) return;
+    const baseUrl = url.slice(0, -4);
     const ws = new WebSocket(origin.replace(/^http/, 'ws') + connectPath, {
       headers: { Authorization: 'Bearer ' + token },
       rejectUnauthorized: true,
@@ -103,7 +171,7 @@ export function createMcpTunnel({ db, handle, env = process.env }) {
     });
     socket = ws;
     const alive = () => {
-      if (socket !== ws) return;
+      if (socket !== ws || !current()) return;
       clearTimeout(watchdog);
       watchdog = setTimeout(() => ws.terminate(), 60000);
       watchdog.unref();
@@ -129,7 +197,8 @@ export function createMcpTunnel({ db, handle, env = process.env }) {
       retry.unref();
     });
     ws.on('message', async (raw) => {
-      if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
+      if (socket !== ws || ws.readyState !== WebSocket.OPEN || !current())
+        return;
       let frame;
       try {
         frame = JSON.parse(raw.toString());
@@ -143,7 +212,7 @@ export function createMcpTunnel({ db, handle, env = process.env }) {
       if (inflight < maxInflight) {
         inflight++;
         try {
-          reply = await dispatch(handle, frame, baseUrl);
+          reply = await dispatch(handle, frame, baseUrl, managed);
         } catch {
           reply = { id: frame.id, status: 502 };
         } finally {
@@ -155,22 +224,51 @@ export function createMcpTunnel({ db, handle, env = process.env }) {
     });
   }
 
+  function setEnabled(value, accepted = false) {
+    assert(typeof value === 'boolean' && !closed, 'Invalid tunnel state');
+    assert(!value || !disabled, 'Relay is disabled by the operator.', 403);
+    assert(!value || configured, 'Configure the MCP relay first.', 409);
+    if (enabled === value) return status();
+    if (managed && value) {
+      assert(
+        accepted === true,
+        'Confirm the Relay privacy notice before enabling the tunnel.',
+        409,
+      );
+      version = ownerVersion();
+      assert(version > 0, 'Owner login required', 403);
+      const next = randomBytes(32).toString('hex');
+      const credential = store.encryptJson({
+        token: next,
+        origin,
+        version,
+        panelIdentity,
+      });
+      db.prepare('INSERT INTO mcp_hosted_tunnel VALUES (1, ?, ?)').run(
+        endpoint(next),
+        credential,
+      );
+      token = next;
+      url = endpoint(token);
+    } else if (managed) {
+      forget(url);
+      token = url = '';
+    } else if (value) {
+      db.prepare('INSERT OR REPLACE INTO mcp_tunnel VALUES (1, ?)').run(url);
+    } else db.exec('DELETE FROM mcp_tunnel');
+    enabled = value;
+    error = '';
+    failures = 0;
+    if (enabled) connect();
+    else disconnect();
+    return status();
+  }
   if (enabled) queueMicrotask(connect);
   return {
     status,
-    setEnabled(value) {
-      assert(typeof value === 'boolean' && !closed, 'Invalid tunnel state');
-      assert(!value || configured, 'Configure the MCP relay first.', 409);
-      if (enabled === value) return status();
-      if (value)
-        db.prepare('INSERT OR REPLACE INTO mcp_tunnel VALUES (1, ?)').run(url);
-      else db.exec('DELETE FROM mcp_tunnel');
-      enabled = value;
-      error = '';
-      failures = 0;
-      if (enabled) connect();
-      else disconnect();
-      return status();
+    setEnabled,
+    ownerChanged() {
+      if (managed && !closed) current();
     },
     close() {
       closed = true;

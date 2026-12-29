@@ -36,13 +36,33 @@ export type McpApproval = {
 };
 export type McpSnapshot = {
   url: string;
-  tunnel: { configured: boolean; enabled: boolean; connected: boolean; url: string; error?: string };
+  tunnel: {
+    configured: boolean;
+    managed: boolean;
+    origin: string;
+    enabled: boolean;
+    connected: boolean;
+    url: string;
+    error?: string;
+  };
   connections: McpConnection[];
   approvals: McpApproval[];
   history: McpApproval[];
   nativeApprovals: Array<{ sessionId: string; approvals: AgentApproval[] }>;
   oauth?: { id: string; name: string; redirectUri: string; resource: string; offlineAccess?: boolean };
 };
+
+// Only offer the current instance URL once its WebSocket is connected.
+export function activeRelayUrl(tunnel: McpSnapshot['tunnel']) {
+  const { configured, enabled, connected, origin, url, managed } = tunnel;
+  if (!configured || !enabled || !connected || tunnel.error || !origin || !URL.canParse(url)) return '';
+  const target = new URL(url);
+  const local = !managed && target.protocol === 'http:' &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname);
+  return (target.protocol === 'https:' || local) &&
+    target.origin === origin && url === origin + target.pathname &&
+    /^\/[a-f0-9]{32}\/mcp$/.test(target.pathname) ? url : '';
+}
 
 // Fetch owner-only details while the corresponding panel is visible. The badge
 // in the rest of the app uses the count included in the hub snapshot.

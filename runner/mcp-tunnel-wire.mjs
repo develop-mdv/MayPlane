@@ -32,6 +32,32 @@ export function relayOrigin(value) {
 
 const resource = '/.well-known/oauth-protected-resource';
 const issuer = '/.well-known/oauth-authorization-server';
+// A public relay constructs these documents itself. A tenant must never be
+// able to substitute another issuer, token endpoint or registration URL.
+export function oauthDiscovery(path, baseUrl) {
+  if (path === resource + '/mcp')
+    return {
+      resource: baseUrl + '/mcp',
+      authorization_servers: [baseUrl],
+      scopes_supported: ['mcp'],
+      bearer_methods_supported: ['header'],
+      resource_name: 'MayPlane',
+    };
+  if (path === issuer)
+    return {
+      issuer: baseUrl,
+      authorization_endpoint: baseUrl + '/oauth/authorize',
+      token_endpoint: baseUrl + '/oauth/token',
+      registration_endpoint: baseUrl + '/oauth/register',
+      scopes_supported: ['mcp', 'offline_access'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
+      response_types_supported: ['code'],
+      token_endpoint_auth_methods_supported: ['none'],
+      code_challenge_methods_supported: ['S256'],
+      authorization_response_iss_parameter_supported: true,
+    };
+}
+
 const routes = new Set([
   'GET /mcp',
   'POST /mcp',

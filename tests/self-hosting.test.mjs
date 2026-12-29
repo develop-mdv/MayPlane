@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -116,6 +116,50 @@ test('installer previews the selected version without contacting GitHub', { skip
   assert.equal(planVersion('--update'), 'saved');
   assert.equal(planVersion('--update', '--version', 'v0.2.0'), 'v0.2.0');
 });
+test(
+  'installer keeps the selected release separate from OS VERSION and repairs v0.2.2 settings',
+  { skip: !hasBash },
+  async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'mayplane-release-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    const distro = '26.04 LTS (Resolute Raccoon)';
+    await writeFile(join(cwd, 'os-release'), `ID=ubuntu\nVERSION="${distro}"\n`);
+    const script = await readFile(new URL('../scripts/install.sh', import.meta.url), 'utf8');
+    // Run just the real option parser and version helpers, never the installation.
+    const options = script.match(/^[\s\S]*?\nwhile \(\(\$#\)\); do\n[\s\S]*?\ndone\n/);
+    assert.ok(options);
+    const harness = `${options[0]}
+os_version=$(read_os_version ./os-release)
+select_install_version "$os_version" ./mayplane.env
+printf '%s' "$VERSION"`;
+    const select = (...args) =>
+      execFileSync(bash, ['-c', harness, 'installer-test', ...args], {
+        cwd,
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: 5000,
+      });
+    const save = (version) =>
+      writeFile(join(cwd, 'mayplane.env'), `MAYPLANE_INSTALL_VERSION=${version}\n`);
+    assert.equal(select(), 'latest');
+    assert.equal(select('--version', 'v0.3.0'), 'v0.3.0');
+    await save('v0.2.2');
+    assert.equal(select('--update'), 'v0.2.2');
+    assert.equal(select('--update', '--version', 'latest'), 'latest');
+    await save('main');
+    assert.equal(select('--update'), 'main');
+    await save(distro);
+    assert.equal(select('--update'), 'latest');
+    assert.equal(select('--update', '--revision', 'a'.repeat(40)), 'main');
+    assert.equal(select('--update', '--version', 'v0.3.0'), 'v0.3.0');
+    await save('unrecognized');
+    assert.throws(() => select('--update'), {
+      status: 1,
+      stderr: /^MayPlane: Invalid saved installation version/,
+    });
+    assert.equal(select('--update', '--version', 'latest'), 'latest');
+  },
+);
 test(
   'installer plans are read-only, loopback-bound, with automatic TLS only for public modes',
   { skip: !hasBash },

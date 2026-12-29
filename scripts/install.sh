@@ -20,6 +20,29 @@ RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?
 MODE='' ADDRESS='' EMAIL='' LOGIN=admin PLAN=0 PRINT_CADDY=0 UPDATE=0 REVISION='' VERSION='' PROXY_ONLY=0
 fail() { printf 'MayPlane: %s\n' "$*" >&2; exit 1; }
 valid_version() { [[ "$1" == latest || "$1" == main || "$1" =~ $RELEASE_TAG_PATTERN ]]; }
+read_os_version() (
+  # os-release also defines VERSION. Never overwrite the requested release channel.
+  unset ID ID_LIKE VERSION
+  source "$1" || exit 1
+  [[ "${ID:-}" =~ ^(ubuntu|debian)$ || " ${ID_LIKE:-} " == *' debian '* ]] || exit 1
+  printf '%s' "${VERSION:-}"
+)
+select_install_version() {
+  local os_version=$1 settings=$2
+  [[ -z "$VERSION" ]] || return 0
+  VERSION=latest
+  if ((UPDATE)) && [[ -r "$settings" ]]; then
+    VERSION=$(sed -n 's/^MAYPLANE_INSTALL_VERSION=//p' "$settings")
+    # v0.2.2 could save the host distribution version instead of the channel.
+    if [[ -n "$os_version" && "$VERSION" = "$os_version" ]]; then
+      VERSION=latest
+      if [[ -n "$REVISION" ]]; then VERSION=main; fi
+    fi
+    # Older installs tracked main when updating.
+    VERSION=${VERSION:-main}
+    valid_version "$VERSION" || fail 'Invalid saved installation version. Select one with --version.'
+  fi
+}
 while (($#)); do
   case "$1" in
     --mode|--address|--email|--username) (($# >= 2)) || fail "Missing value for $1"; case "$1" in --mode) MODE=$2;; --address) ADDRESS=$2;; --email) EMAIL=$2;; --username) LOGIN=$2;; esac; shift 2;;
@@ -412,8 +435,7 @@ fi
 [[ $(uname -s) = Linux && -d /run/systemd/system ]] || fail 'The installer requires Linux with systemd. For a local checkout, run npm ci && npm run runner:setup && npm run build && npm start.'
 [[ $EUID = 0 ]] || fail 'Run the installer with sudo'
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-source /etc/os-release
-[[ "${ID:-}" =~ ^(ubuntu|debian)$ || " ${ID_LIKE:-} " == *' debian '* ]] || fail 'The installer supports Ubuntu and Debian'
+os_version=$(read_os_version /etc/os-release) || fail 'The installer supports Ubuntu and Debian'
 for unit in mayplane mayplane-proxy; do
   if [[ -f "/etc/systemd/system/$unit.service" ]]; then grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$unit.service" || fail "Service $unit already exists and is not managed by the MayPlane installer"; fi
 done
@@ -464,15 +486,7 @@ if [[ -f "$CONFIG/mayplane.env" ]] && grep -qx 'MAYPLANE_DATA_DIR=/var/lib/maypl
   fi
 fi
 [[ -z "$REVISION" || -f "$STATE/mayplane.sqlite" ]] || fail 'CI updates require an existing MayPlane database'
-if [[ -z "$VERSION" ]]; then
-  VERSION=latest
-  if ((UPDATE)) && [[ -r "$CONFIG/mayplane.env" ]]; then
-    VERSION=$(sed -n 's/^MAYPLANE_INSTALL_VERSION=//p' "$CONFIG/mayplane.env")
-    # Older installs tracked main when updating.
-    VERSION=${VERSION:-main}
-    valid_version "$VERSION" || fail 'Invalid saved installation version. Select one with --version.'
-  fi
-fi
+select_install_version "$os_version" "$CONFIG/mayplane.env"
 check_port() {
   if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$1") ]]; then
     systemctl is-active --quiet "$2" && [[ -f "/etc/systemd/system/$2.service" ]] && grep -qF '# Managed by MayPlane installer' "/etc/systemd/system/$2.service" || fail "Port $1 is already in use. Free the port or choose local mode with your existing HTTPS proxy."

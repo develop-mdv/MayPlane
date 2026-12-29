@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { assert, equal } from './security.mjs';
+import { oauthDiscovery } from './mcp-tunnel-wire.mjs';
 
 const scopes = ['mcp', 'offline_access'];
 const grantTypes = ['authorization_code', 'refresh_token'];
@@ -475,6 +476,18 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
     for (const [hash, code] of codes)
       if (code.connectionId === connectionId) codes.delete(hash);
   }
+  // The hosted route is disposable. Invalidate even incomplete consent
+  // flows before forgetting its key, without revoking the direct endpoint.
+  function revokeResource(resource) {
+    for (const map of [pending, codes])
+      for (const [id, row] of map)
+        if (row.resource === resource) map.delete(id);
+    db.prepare('DELETE FROM mcp_oauth_grants WHERE resource=?').run(resource);
+    db.prepare('DELETE FROM mcp_oauth_clients WHERE resource=?').run(resource);
+    db.prepare('DELETE FROM mcp_oauth_registrations WHERE resource=?').run(
+      resource,
+    );
+  }
   function clientsByConnection() {
     const records = db
       .prepare(`SELECT g.connection_id, g.redirect_uri, g.resource, g.scope, c.metadata
@@ -529,27 +542,8 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
         : 'GET';
       if (req.method !== method)
         return send(405, { error: 'invalid_request' }, { Allow: method });
-      if (path === resourcePath)
-        return send(200, {
-          resource,
-          authorization_servers: [baseUrl],
-          scopes_supported: ['mcp'],
-          bearer_methods_supported: ['header'],
-          resource_name: 'MayPlane',
-        });
-      if (path === issuerPath)
-        return send(200, {
-          issuer: baseUrl,
-          authorization_endpoint: baseUrl + '/oauth/authorize',
-          token_endpoint: baseUrl + '/oauth/token',
-          registration_endpoint: baseUrl + '/oauth/register',
-          scopes_supported: scopes,
-          grant_types_supported: grantTypes,
-          response_types_supported: ['code'],
-          token_endpoint_auth_methods_supported: ['none'],
-          code_challenge_methods_supported: ['S256'],
-          authorization_response_iss_parameter_supported: true,
-        });
+      const discovery = oauthDiscovery(path, baseUrl);
+      if (discovery) return send(200, discovery);
       if (path === '/oauth/authorize')
         return send(302, null, {
           Location: authorize(paramsOf(url.searchParams), resource),
@@ -587,5 +581,13 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
       return send(500, { error: 'server_error' });
     }
   }
-  return { handle, info, decide, authenticate, revoke, clientsByConnection };
+  return {
+    handle,
+    info,
+    decide,
+    authenticate,
+    revoke,
+    revokeResource,
+    clientsByConnection,
+  };
 }

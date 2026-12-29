@@ -1,0 +1,25 @@
+https://relay.pages.mayplane.com {
+  request_body {
+    max_size 128KiB
+  }
+  header {
+    -Server
+    -Set-Cookie
+    Strict-Transport-Security "max-age=31536000"
+    Referrer-Policy no-referrer
+    X-Content-Type-Options nosniff
+  }
+  reverse_proxy unix//run/mayplane-relay.sock {
+    header_up -Cookie
+    header_up -X-MayPlane-CSRF
+    header_up -Proxy-Authorization
+    header_up X-MayPlane-Relay-IP {remote_host}
+    transport http {
+      dial_timeout 3s
+      response_header_timeout 50s
+    }
+  }
+  handle_errors {
+    respond "Relay unavailable" {err.status_code}
+  }
+}

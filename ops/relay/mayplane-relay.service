@@ -1,0 +1,52 @@
+[Unit]
+Description=MayPlane public MCP Relay
+Requires=mayplane-relay.socket
+After=mayplane-relay.socket
+
+[Service]
+Type=exec
+EnvironmentFile=/etc/mayplane-relay.env
+Environment=NODE_ENV=production WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1
+ExecStart=/bin/node --jitless --max-old-space-size=192 /runner/mcp-tunnel-relay.mjs
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=10s
+DynamicUser=yes
+User=mayplane-relay
+RootDirectory=/opt/mayplane-relay/current
+BindReadOnlyPaths=/usr/lib -/usr/lib64
+MountAPIVFS=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SocketBindDeny=any
+SystemCallArchitectures=native
+SystemCallFilter=~connect io_uring_setup io_uring_enter io_uring_register @mount @privileged @reboot @swap @raw-io @debug
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+KeyringMode=private
+UMask=0077
+LimitCORE=0
+LimitNOFILE=1024
+TasksMax=48
+CPUQuota=100%
+MemoryMax=384M
+MemorySwapMax=0

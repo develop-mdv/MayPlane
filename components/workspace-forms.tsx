@@ -1,6 +1,7 @@
 'use client';
 
 import { LanguageSelect, useLanguage } from '@/components/language';
+import { version as panelVersion } from '@/package.json';
 import { WorkspaceSelect } from './workspace-select';
 import { OwnerSettings } from './panel-auth';
 import { useEffect, useRef, useState } from 'react';
@@ -356,7 +357,7 @@ export function SettingsPanel({
         </Tabs>
         <div className="settings-footer">
           <span>
-            MayPlane <code>0.2.1</code>
+            MayPlane <code>{panelVersion}</code>
           </span>
           <a
             href="https://github.com/develop-mdv/MayPlane"

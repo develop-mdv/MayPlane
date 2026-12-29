@@ -21,11 +21,11 @@ Add a flag after `sudo bash "$installer"`, before the closing parenthesis in the
 | Flag | Version installed |
 | --- | --- |
 | Omitted or `--version latest` | Latest stable GitHub release |
-| `--version v0.2.0` | Exact Git tag, here `v0.2.0` |
+| `--version v0.3.0` | Exact Git tag, here `v0.3.0` |
 | `--version main` | Latest commit from the development branch |
 
 ```sh
-( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" --version v0.2.0 )
+( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" --version v0.3.0 )
 ```
 
 ### Access modes
@@ -70,7 +70,7 @@ sudo journalctl -u mayplane -u mayplane-proxy -n 80
 Install **Node.js 24 LTS** and Git. Clone the release with the first two lines, or open your existing checkout and start with `npm ci`.
 
 ```sh
-git clone --branch v0.2.2 --depth 1 https://github.com/develop-mdv/MayPlane.git
+git clone --branch v0.3.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
 cd MayPlane
 npm ci --include=dev
 npm run runner:setup
@@ -86,7 +86,7 @@ Stop the running panel and [back up its data and configuration](#data-backup-and
 
 ```sh
 git fetch --tags origin
-git switch --detach v0.2.2
+git switch --detach v0.3.0
 npm ci --include=dev
 npm run build
 npm start
