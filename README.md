@@ -15,6 +15,7 @@ English · [Русский](README.ru.md)
 ## What you can do
 
 - **Connect an external agent.** In **Settings → MCP**, choose machines, access rules and an expiry. Review requests and running chats in **Approvals**. [MCP guide](docs/mcp.md) (Russian).
+- **Reach a private panel from a cloud MCP client.** Enable [MayPlane Relay](docs/mcp-tunnel.md) in **Settings → MCP**, copy your own tunnel URL and sign in with OAuth. Relay is free, optional and off by default. It requires no cloud account or inbound ports. TLS terminates at the relay, so its operator can see MCP traffic and OAuth tokens. Your browser still needs access to your panel to authorize a client.
 - **Code with an agent.** Run Codex, OpenCode, or Claude Code in a project folder. Review Git diffs and tool requests, and revise a prompt to continue in a new chat.
 - **Monitor your machines.** Connect Linux servers over SSH or pair a Windows, macOS, or Linux computer with an outbound connector. See CPU, RAM, disk, and network metrics.
 - **See what your applications are doing.** Discover Docker containers, Docker Compose services, and systemd units. View their status, HTTP health checks, and recent logs. Build a custom dashboard with metrics and a runbook.

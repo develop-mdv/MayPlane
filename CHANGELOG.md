@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+- Connect ChatGPT and other compatible MCP clients to your own MayPlane installation. Choose specific machines, permissions and expiry, then sign in through OAuth with PKCE. Use direct HTTPS, local stdio or the new hosted Relay.
+- **MayPlane Relay is free and opt-in.** In Settings → MCP, enable the tunnel to get an individual URL without opening inbound ports, buying a domain or creating a MayPlane cloud account. The hosted route requires OAuth. Disabling it retires the URL and revokes its grants.
+- Inspect machine and service cards, check project context and delegate tasks to Codex, Claude Code or OpenCode. Follow each delegated task in its project chat. Review agent actions and external requests in Approvals. SSH commands and delegated tasks require owner approval.
+- Open service pages through MayPlane, manage service cards from chats and use existing SSH machines with private service pages.
+- Preserve the chosen update channel when reading Linux distribution metadata. The settings screen now shows the installed package version.
+
+**Privacy:** The hosted Relay terminates TLS and can see OAuth credentials and MCP traffic. It forwards only the MCP and OAuth routes. Your browser must be able to open your own panel to sign in and approve access. For sensitive deployments use direct HTTPS or run a private Relay. The hosted service has capacity and request limits.
+
+[Connect MCP](https://github.com/develop-mdv/MayPlane/blob/v0.3.0/docs/mcp.md) · [Relay and privacy](https://github.com/develop-mdv/MayPlane/blob/v0.3.0/docs/mcp-tunnel.md) · [Install or update](https://github.com/develop-mdv/MayPlane/blob/v0.3.0/docs/self-hosting.md) · [Compare with v0.2.2](https://github.com/develop-mdv/MayPlane/compare/v0.2.2...v0.3.0)
+
 ## 0.2.2
 
 - Install on Ubuntu or Debian with one command. The installer defaults to the latest stable GitHub release. Pass `--version v0.2.0` to pin a tag or `--version main` to try the development branch.

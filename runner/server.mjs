@@ -67,6 +67,7 @@ export function createApp({
   servicePagesDomain = '',
   servicePageOptions = {},
   connectorLanOptions = null,
+  relayOptions = {},
 }) {
   assert(
     ownerAuth || (typeof token === 'string' && token.length > 0),
@@ -86,6 +87,7 @@ export function createApp({
           terminals.revokeOwner();
           servicePages.revoke();
           hub.connectors.cancelPairings();
+          mcp.ownerChanged();
         },
       })
     : null;
@@ -924,6 +926,7 @@ export function createApp({
   });
   const mcp = createPanelMcp({
     store, hub, server, publicUrl, origins, trustProxy, ownerAuth,
+    managedOrigin: relayOptions.managedOrigin, env: relayOptions.env,
     // In development Vite serves the owner UI separately from the runner.
     uiOrigin: !frontendUrl && !publicUrl && origins.includes('http://localhost:3000')
       ? 'http://localhost:3000' : '',

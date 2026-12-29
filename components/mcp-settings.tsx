@@ -5,6 +5,7 @@ import { ArrowRight, Check, Globe, KeyRound, LoaderCircle, Plug, Plus, Server, S
 import type { Server as Machine } from '@/lib/domain';
 import type { Hub } from '@/lib/hub';
 import {
+  activeRelayUrl,
   useMcp,
   type McpCategory,
   type McpConnection,
@@ -267,6 +268,139 @@ function Consent({
   );
 }
 
+function ChatGptInstructions() {
+  const { t } = useLanguage();
+  return (
+    <details className="mcp-chatgpt">
+      <summary>{t('Connect ChatGPT')}</summary>
+      <ol>
+        <li>
+          <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener noreferrer">
+            {t('Open ChatGPT Plugins')}
+          </a>
+          {' · '}{t('Choose + → Add custom MCP server.')}
+        </li>
+        <li>{t('Paste the MCP URL above. Choose OAuth with dynamic registration (DCR). Leave the client ID and secret blank.')}</li>
+        <li>{t('Select Create as a plugin and install it. When MayPlane opens, verify the return address and choose the servers and permissions to grant.')}</li>
+      </ol>
+    </details>
+  );
+}
+
+function RelayEndpoint({ hub, tunnel, refresh, stale }: {
+  hub: Hub;
+  tunnel: McpSnapshot['tunnel'];
+  refresh: () => Promise<void>;
+  stale: boolean;
+}) {
+  const { t } = useLanguage();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const { configured, enabled, connected, managed, origin } = tunnel;
+  const url = stale ? '' : activeRelayUrl(tunnel);
+  const fault = tunnel.error || (connected && !stale && !url ? 'Invalid MCP relay configuration.' : '');
+  async function toggle() {
+    if (busy) return;
+    setError('');
+    setBusy(true);
+    try {
+      await hub.api('/hub/mcp/tunnel', 'POST', managed && !enabled
+        ? { enabled: true, acceptRelay: true }
+        : { enabled: !enabled });
+      setConfirm(false);
+      await refresh();
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const action = enabled ? t('Disable tunnel') : t('Enable tunnel');
+  return (
+    <div className="mcp-endpoint mcp-relay">
+      <div className="mcp-line">
+        <h3><Globe size={17} />{managed ? 'MayPlane Relay' : t('Remote access')}</h3>
+        {enabled && !stale ? (
+          <output className={'mcp-status ' + (fault ? 'failed' : connected ? 'completed' : 'pending')}>
+            {fault ? t('Connection failed') : connected ? t('Connected') : t('Connecting…')}
+          </output>
+        ) : managed && !enabled && <span className="mcp-status">{t('Free')}</span>}
+        {configured && (
+          <button type="button" className={'hub-button' + (enabled ? '' : ' primary')} disabled={busy || (stale && !enabled)}
+            onClick={() => {
+              setError('');
+              if (managed) setConfirm(true);
+              else void toggle();
+            }}>
+            {busy && !confirm && <LoaderCircle className="spin" size={15} />}
+            {action}
+          </button>
+        )}
+      </div>
+      {!confirm && <ErrorText error={error} />}
+      <ErrorText error={fault} />
+      {configured ? (
+        <>
+          {managed ? (
+            <p>{enabled
+              ? t('Use OAuth. Relay will ask you to verify your panel address before sign-in. Continue only if you recognize it and can open it in this browser.')
+              : t('Connect ChatGPT and other cloud clients to a private panel without opening ports. No Relay account needed.')}</p>
+          ) : (
+            <p>{t('The relay handles MCP and OAuth traffic and can see the data sent through it. Only use a trusted relay.')}</p>
+          )}
+          {enabled && !connected && (
+            <p>{tunnel.error
+              ? t('MayPlane will retry automatically. Check that the host can reach the Relay service.')
+              : t('Your MCP URL will appear when the tunnel connects.')}</p>
+          )}
+          {url && (
+            <>
+              <CopyValue value={url} label={t('Tunnel URL')} />
+              {url.startsWith('https:') && <ChatGptInstructions />}
+            </>
+          )}
+        </>
+      ) : fault ? (
+        <details>
+          <summary>{t('How to set up a tunnel')}</summary>
+          <p>{t('Configure a trusted MayPlane relay, set these variables on the panel host and restart MayPlane.')}</p>
+          <code>MAYPLANE_MCP_RELAY_URL<br />MAYPLANE_MCP_RELAY_TOKEN</code>
+        </details>
+      ) : <p>{t('Relay is disabled by the operator.')}</p>}
+      {confirm && managed && (
+        <Modal title={enabled ? t('Disable MayPlane Relay?') : t('Enable MayPlane Relay?')}
+          onClose={() => { if (!busy) { setConfirm(false); setError(''); } }}>
+          <div className="hub-form mcp-relay-confirm">
+            {enabled ? (
+              <>
+                <p>{t('The tunnel URL will stop working and OAuth access through this tunnel will be revoked.')}</p>
+                <p>{t('Enabling Relay again creates a new URL. You will need to reconnect your clients.')}</p>
+              </>
+            ) : (
+              <>
+                <div className="mcp-uri"><span>{t('Relay server')}</span><code dir="ltr">{origin}</code></div>
+                <p>{t('The tunnel forwards only MCP and OAuth requests. MayPlane keeps the dashboard private and does not send your login password or SSH keys to Relay.')}</p>
+                <p className="mcp-warning">{t('TLS ends at the Relay server. The operator can see MCP requests, responses and OAuth tokens.')}</p>
+                <p>{t('You decide which clients can connect. To approve a request, open this panel in your browser.')}</p>
+              </>
+            )}
+            <ErrorText error={error} />
+            <div className="form-actions">
+              <button type="button" className="hub-button" disabled={busy} onClick={() => { setConfirm(false); setError(''); }}>{t('Cancel')}</button>
+              <button type="button" className={'hub-button ' + (enabled ? 'danger' : 'primary')} disabled={busy || (stale && !enabled)}
+                onClick={() => void toggle()}>
+                {busy && <LoaderCircle className="spin" size={15} />}
+                {enabled ? action : t('Agree and connect')}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
 export function McpSettings({
   hub, machines, authorizeId, onApprovals, onDismiss,
 }: {
@@ -287,11 +421,11 @@ export function McpSettings({
   const date = (value: string) => new Date(value).toLocaleString(locale, {
     day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
   });
-  async function change(path: string, method: 'DELETE' | 'POST', body: Record<string, unknown> = {}) {
+  async function revokeConnection(connection: McpConnection) {
     setBusy(true);
     setOperationError('');
     try {
-      await hub.api('/hub/mcp/' + path, method, body);
+      await hub.api('/hub/mcp/connections/' + encodeURIComponent(connection.id), 'DELETE', {});
       setRevoke(undefined);
       await Promise.all([hub.refresh(), refresh()]);
     } catch (reason) {
@@ -309,6 +443,7 @@ export function McpSettings({
   if (!data) return error ? <ErrorText error={error} /> :
     <output className="mcp-loading"><LoaderCircle className="spin" size={16} />{t('Loading connections…')}</output>;
   const { tunnel, connections } = data;
+  const relayUrl = error ? '' : activeRelayUrl(tunnel);
   return (
     <>
       {authorizeId && data.oauth ? (
@@ -329,9 +464,12 @@ export function McpSettings({
                 <h3><Plug size={17} />{t('Direct connection')}</h3>
                 <p>{t('Paste this URL into a client that supports Streamable HTTP. Sign in with OAuth or use a connection token.')}</p>
                 <CopyValue value={data.url} label={t('MCP server URL')} />
+                {data.url.startsWith('https:') && <ChatGptInstructions />}
                 {data.url.startsWith('http:') && (
                   <>
-                    <p>{t('This address works on this computer. Use the tunnel for a cloud client.')}</p>
+                    <p>{tunnel.configured
+                      ? t('This address works on this computer. Use the tunnel for a cloud client.')
+                      : t('This address works on this computer. Cloud clients need a public HTTPS address.')}</p>
                     <details>
                       <summary>{t('Connect a local client over stdio')}</summary>
                       <p>{t('Set the command to node and use the absolute path to the MayPlane adapter as its only argument. Set the server URL and connection token in the client’s environment.')}</p>
@@ -340,35 +478,8 @@ export function McpSettings({
                   </>
                 )}
               </div>
-              <div className="mcp-endpoint">
-                <div className="mcp-line">
-                  <h3><Globe size={17} />{t('Remote access')}</h3>
-                  {tunnel.enabled && <span className={'mcp-status ' + (tunnel.connected ? 'completed' : 'pending')}>
-                    {tunnel.connected ? t('Connected') : t('Connecting…')}
-                  </span>}
-                  {tunnel.configured && (
-                    <button className="hub-button" type="button" disabled={busy} onClick={() =>
-                      void change('tunnel', 'POST', { enabled: !tunnel.enabled })}>
-                      {busy && <LoaderCircle className="spin" size={15} />}
-                      {tunnel.enabled ? t('Disable tunnel') : t('Enable tunnel')}
-                    </button>
-                  )}
-                </div>
-                {tunnel.error && <ErrorText error={tunnel.error} />}
-                {tunnel.configured ? (
-                  <>
-                    <p>{t('The relay handles MCP and OAuth traffic and can see the data sent through it. Only use a trusted relay.')}</p>
-                    {tunnel.enabled && tunnel.url && <CopyValue value={tunnel.url} label={t('Tunnel URL')} />}
-
-                  </>
-                ) : (
-                  <details>
-                    <summary>{t('How to set up a tunnel')}</summary>
-                    <p>{t('Configure a trusted MayPlane relay, set these variables on the panel host and restart MayPlane.')}</p>
-                    <code>MAYPLANE_MCP_RELAY_URL<br />MAYPLANE_MCP_RELAY_TOKEN</code>
-                  </details>
-                )}
-              </div>
+              <RelayEndpoint key={tunnel.origin + ':' + tunnel.enabled + ':' + tunnel.url}
+                hub={hub} tunnel={tunnel} refresh={refresh} stale={!!error} />
             </div>
           </section>
           <section className="settings-section mcp-connections">
@@ -414,9 +525,12 @@ export function McpSettings({
         <Modal title={t('Connection created')} onClose={() => setCreated(undefined)}>
           <div className="hub-form">
             <p>{t('OAuth clients only need the server URL. Select this connection when MayPlane asks for permission.')}</p>
-            <CopyValue value={tunnel.connected ? tunnel.url : data.url} label={t('MCP server URL')} />
+            <CopyValue value={relayUrl || data.url} label={t('MCP server URL')} />
             <h3>{t('Bearer token')}</h3>
-            <p className="mcp-warning">{t('For clients without OAuth, copy this secret into the authorization header. It is shown only once. Never send it in chat.')}</p>
+            <p className="mcp-warning">{tunnel.managed
+              ? t('Use this token only with the direct URL. MayPlane Relay requires OAuth. This token is shown only once. Never send it in chat.')
+              : t('For clients without OAuth, copy this secret into the authorization header. It is shown only once. Never send it in chat.')}</p>
+            {tunnel.managed && relayUrl && <CopyValue value={data.url} label={t('Direct connection')} />}
             <CopyValue value={created.token} label={t('Bearer token')} secret />
             <div className="form-actions">
               <button type="button" className="hub-button primary" onClick={() => setCreated(undefined)}><Check size={16} />{t('Done')}</button>
@@ -432,7 +546,7 @@ export function McpSettings({
             <div className="form-actions">
               <button type="button" className="hub-button" disabled={busy} onClick={() => setRevoke(undefined)}>{t('Cancel')}</button>
               <button type="button" className="hub-button danger" disabled={busy}
-                onClick={() => void change('connections/' + encodeURIComponent(revoke.id), 'DELETE')}>{t('Revoke access')}</button>
+                onClick={() => void revokeConnection(revoke)}>{t('Revoke access')}</button>
             </div>
           </div>
         </Modal>

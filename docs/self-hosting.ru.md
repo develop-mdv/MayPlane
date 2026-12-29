@@ -21,11 +21,11 @@
 | Флаг | Что установится |
 | --- | --- |
 | Без флага или `--version latest` | Последний стабильный релиз GitHub |
-| `--version v0.2.0` | Точный тег, в этом примере `v0.2.0` |
+| `--version v0.3.0` | Точный тег, в этом примере `v0.3.0` |
 | `--version main` | Последний коммит ветки разработки |
 
 ```sh
-( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" --version v0.2.0 )
+( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -fsSL https://raw.githubusercontent.com/develop-mdv/MayPlane/main/scripts/install.sh -o "$installer" && sudo bash "$installer" --version v0.3.0 )
 ```
 
 ### Режим доступа
@@ -170,7 +170,7 @@ sudo -u mayplane env MAYPLANE_ENV_FILE=/etc/mayplane/mayplane.env /opt/mayplane/
 Установите **Node.js 24 LTS** и Git. Первые две строки скачивают релиз. Если клон уже есть, откройте его каталог и начните с `npm ci`.
 
 ```sh
-git clone --branch v0.2.2 --depth 1 https://github.com/develop-mdv/MayPlane.git
+git clone --branch v0.3.0 --depth 1 https://github.com/develop-mdv/MayPlane.git
 cd MayPlane
 npm ci --include=dev
 npm run runner:setup
@@ -188,7 +188,7 @@ npm start
 
 ```sh
 git fetch --tags origin
-git switch --detach v0.2.2
+git switch --detach v0.3.0
 npm ci --include=dev
 npm run build
 npm start

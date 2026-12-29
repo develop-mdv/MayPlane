@@ -146,6 +146,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       binding: _binding,
       result: _result,
       signature: _signature,
+      relayResource: _relayResource,
       ...view
     } = item;
     return { ...view, parameters: _args };
@@ -227,6 +228,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     const { tool, args, binding, id } = item;
     const controller = new AbortController();
     controller.connectionId = c.id;
+    controller.relayResource = item.relayResource;
     controllers.set(id, controller);
     const ctx = {
       signal: controller.signal,
@@ -322,7 +324,19 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     }
     return ownerView(item);
   }
-  async function call(c, tool, args) {
+  function cancelRelay(resource) {
+    const expire = db.prepare(
+      "UPDATE mcp_requests SET status='expired' WHERE id=? AND status='pending'",
+    );
+    for (const row of db
+      .prepare("SELECT * FROM mcp_requests WHERE status='pending'")
+      .all()) {
+      if (decode(row).relayResource === resource) expire.run(row.id);
+    }
+    for (const controller of controllers.values())
+      if (controller.relayResource === resource) controller.abort();
+  }
+  async function call(c, tool, args, relayResource = '') {
     checkActive(c);
     const category = validateCall(c, tool, args);
     if (tool === 'get_operation') {
@@ -356,6 +370,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       id: randomUUID(),
       connectionId: c.id,
       connectionName: c.name,
+      ...(relayResource && { relayResource }),
       tool,
       args,
       category,
@@ -374,6 +389,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     const signature = hash(
       JSON.stringify([
         c.id,
+        ...(relayResource ? [relayResource] : []),
         tool,
         Object.keys(args)
           .sort()
@@ -429,6 +445,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     call,
     snapshot,
     pendingCount,
+    cancelRelay,
     close() {
       stopped = true;
       for (const controller of controllers.values()) controller.abort();
