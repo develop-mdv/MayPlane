@@ -109,6 +109,13 @@ export function createNotificationPush(
       send({ error: 'Метод не поддерживается' }, 405);
     },
     async publish(notice) {
+      const mcp = notice.kind === 'mcp';
+      if (
+        mcp &&
+        (typeof notice.id !== 'string' ||
+          !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(notice.id))
+      )
+        return;
       const state = load();
       if (!state || closed) return;
       const subscriptions = active(state.subscriptions);
@@ -117,19 +124,23 @@ export function createNotificationPush(
         Object.keys(state.subscriptions).length
       )
         save({ ...state, subscriptions });
-      const topic = endpointId(`${notice.kind}:${notice.id}`).slice(0, 32);
+      // Collapse queued external approvals into one reminder per device.
+      // The central queue still contains every outstanding request.
+      const topic = endpointId(
+        mcp ? 'mcp:approval' : `${notice.kind}:${notice.id}`,
+      ).slice(0, 32);
       await Promise.all(
         Object.values(subscriptions).map(
           async ({ subscription, owner, previews, sound, language }) => {
             const payload = {
               id: notice.id,
-              version: notice.version,
+              version: mcp ? 1 : notice.version,
               kind: notice.kind,
-              provider: notice.provider,
+              provider: mcp ? 'MayPlane' : notice.provider,
               sound,
               language,
             };
-            if (previews)
+            if (previews && !mcp)
               Object.assign(payload, {
                 chat: notice.chat,
                 preview: notice.preview,

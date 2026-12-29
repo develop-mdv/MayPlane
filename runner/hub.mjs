@@ -240,6 +240,7 @@ export function createHub(
           ...x,
           title: session.secret.title || x.title || 'Диалог',
           pendingRequest: pending,
+          ...(pending ? { pendingApprovalCount: session.secret.approvals.length } : {}),
         };
       });
   const save = (record) => {
@@ -793,6 +794,7 @@ export function createHub(
         return runtime.rpc.reject(id);
       if (
         approval &&
+        !session.mcpTurn &&
         session.autoApprove === true &&
         !session.archived &&
         runtime.turnTimer &&
@@ -1856,7 +1858,7 @@ export function createHub(
       (work.projectId ? load(work.projectId, 'workspace').path : undefined);
     return { target, cwd };
   }
-  async function handle(path, method, body, send, ownerId, attachments = []) {
+  async function handle(path, method, body, send, ownerId, attachments = [], delegated) {
     if (!path.startsWith('/api/hub')) return false;
     if (path === '/api/hub/notifications/push') {
       push.handle(method, body, ownerId, send);
@@ -1905,6 +1907,7 @@ export function createHub(
       return true;
     }
     if (await accounts.handle(path, method, body, send)) return true;
+    delegated?.check();
     if (await services.handle(path, method, body, send)) return true;
     if (path === '/api/hub' && method === 'GET') {
       send(snapshot());
@@ -2180,6 +2183,7 @@ export function createHub(
         projectId: p?.id || null,
         machineId: m.id,
         ...(location ? { serviceId: body.serviceId } : {}),
+        ...(delegated ? { mcpConnectionId: delegated.id, mcpConnectionName: delegated.name } : {}),
         ...(sshTarget ? { sshTarget } : {}),
         cwd: projectPath(p?.path || location?.cwd || (!location && body.cwd) || (await resolveHome(m)), m.platform || 'linux'),
         provider: body.provider,
@@ -2209,6 +2213,7 @@ export function createHub(
         validateSelection({ models: [] }, session.model, session.reasoning);
       if (location) assert(JSON.stringify(locationForService(body.serviceId)) === JSON.stringify(location),
         'Рабочая папка сервиса изменилась. Откройте создание чата ещё раз.', 409);
+      delegated?.check();
       save(session);
       send(publicRecord(session), 201);
       return true;
@@ -2480,6 +2485,7 @@ export function createHub(
         if (!onlyRevoking)
           assert(
             !nativeChanges.has(s.id) &&
+              !(s.mcpTurn && changes.autoApprove && ['running', 'connecting', 'approval'].includes(s.status)) &&
               (changes.harnessEnabled === undefined ||
                 (!modelChanges.has(s.id) && !['running', 'connecting', 'approval'].includes(s.status))),
             'Дождитесь завершения хода или остановите чат',
@@ -2680,7 +2686,17 @@ export function createHub(
           'Дождитесь ответа или остановите выполнение',
           409,
         );
-        const serviceRequest = serviceChatRequest(body.message);
+        // Only the in-process MCP adapter can supply this context. Never infer
+        // host SSH targets, service fields or slash commands from external text.
+        if (delegated) {
+          delegated.check();
+          assert(
+            s.mcpConnectionId === delegated.id && !s.nativeSource && !s.autoApprove &&
+            !s.serviceDrafting && !s.agentMode && !body.message.trim().startsWith('/'),
+            'Для этой задачи нужен отдельный обычный чат без автоподтверждения.', 403,
+          );
+        }
+        const serviceRequest = delegated ? null : serviceChatRequest(body.message);
         const command = serviceRequest ? serviceChatCommand : undefined;
         const message = serviceRequest || body.message.trim();
         const compact = !command && s.provider === 'codex' && /^\/compact(?:\s|$)/u.test(message);
@@ -2695,10 +2711,10 @@ export function createHub(
           body.message,
           body.mentions,
           s,
-          sessionMachine.transport === 'local',
+          !delegated && sessionMachine.transport === 'local',
         );
-        const inheritedCardId = inheritedServiceCard(s);
-        const cardIds = serviceRequest || !message.startsWith('/')
+        const inheritedCardId = delegated ? null : inheritedServiceCard(s);
+        const cardIds = !delegated && (serviceRequest || !message.startsWith('/'))
           ? mentionedServiceCards(body.message, rawMentions,
               body.message.includes('@') && !rawMentions.some(({ kind }) => kind === 'service') ? services.list() : [])
           : [];
@@ -2725,6 +2741,7 @@ export function createHub(
             x.mode = s.mode;
             delete x.nativeHandoffPending;
           }
+          if (x.mcpConnectionId) x.mcpTurn = !!delegated;
           x.status = 'connecting';
           x.authError = null;
           x.secret.errorMessage = null;
@@ -2787,6 +2804,7 @@ export function createHub(
           }
           if (body.serviceFields !== undefined)
             sharedFields = services.readInputFieldSelection(body.serviceFields);
+          delegated?.check();
           const metadata = {
             ...(command ? { command } : {}),
             ...(mentions.length ? { mentions: visibleChatMentions(mentions) } : {}),
@@ -2859,6 +2877,7 @@ export function createHub(
               workspaceTurns.delete(changeTurn);
               return;
             }
+            delegated?.check();
             r.autoApproved = 0;
             r.subagentReplies = new Set();
             const acpCommand = agentCommand && s.provider !== 'codex';
@@ -3436,6 +3455,18 @@ export function createHub(
   sampler.unref();
   return {
     handle,
+    mcp: {
+      services,
+      notify: (id) => push.publish({kind:'mcp',id,version:1,provider:'MayPlane'}),
+      withMachine: serviceOptions.withMachine,
+      async dispatch(path, method, body, delegated) {
+        let response;
+        const handled = await handle('/api/hub/' + path, method, body,
+          (value) => { response = value; }, undefined, [], delegated);
+        assert(handled, 'Операция недоступна', 404);
+        return response;
+      },
+    },
     sessionLocation: (id) => workspaceLocation(id, 'session'),
     connectors,
     close() {

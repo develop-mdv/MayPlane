@@ -172,6 +172,8 @@ export function openStore(directory, key) {
     get,
     list,
     orderedServers,
+    encryptJson: (value) => seal(JSON.stringify(value), key),
+    decryptJson: (value) => JSON.parse(unseal(value, key)),
     serviceInputFields,
     saveChatAttachment(sessionId, { bytes, ...metadata }) {
       db.prepare('INSERT INTO chat_attachments VALUES (?, ?, ?, ?)')

@@ -83,3 +83,38 @@ jobs:
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
             -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- "$DEPLOY_HOST"
+
+      - name: Verify public MCP and OAuth after deployment
+        if: steps.revision.outputs.deploy == 'true' && vars.MAYPLANE_PUBLIC_URL != ''
+        env:
+          MAYPLANE_PUBLIC_URL: ${{ vars.MAYPLANE_PUBLIC_URL }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const base = process.env.MAYPLANE_PUBLIC_URL;
+          const url = new URL(base);
+          assert(url.protocol === 'https:' && url.origin === base, 'Expected a public HTTPS origin');
+          async function check(path, status, method = 'GET') {
+            const response = await fetch(base + path, {
+              method, redirect: 'error', signal: AbortSignal.timeout(15000),
+              headers: { Accept: 'application/json, text/event-stream' },
+            });
+            assert.equal(response.status, status, method + ' ' + path + ' returned ' + response.status);
+            console.log(method, path, status);
+            return response;
+          }
+          assert.equal((await (await check('/healthz', 200)).json()).ok, true);
+          const metadata = '/.well-known/oauth-protected-resource/mcp';
+          const resource = await (await check(metadata, 200)).json();
+          assert.equal(resource.resource, base + '/mcp');
+          assert.deepEqual(resource.authorization_servers, [base]);
+          const issuer = await (await check('/.well-known/oauth-authorization-server', 200)).json();
+          assert.equal(issuer.issuer, base);
+          assert.equal(issuer.registration_endpoint, base + '/oauth/register');
+          assert.equal(issuer.authorization_endpoint, base + '/oauth/authorize');
+          assert.equal(issuer.token_endpoint, base + '/oauth/token');
+          assert(issuer.code_challenge_methods_supported.includes('S256'));
+          const challenge = (await check('/mcp', 401, 'POST')).headers.get('www-authenticate');
+          assert(challenge?.includes('resource_metadata="' + base + metadata + '"'));
+          await check('/api/hub/mcp', 401);
+          JS

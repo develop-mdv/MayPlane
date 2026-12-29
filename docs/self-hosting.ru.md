@@ -211,6 +211,7 @@ npm start
 | Variable | `DEPLOY_HOST` | DNS-имя или IP SSH-сервера, без схемы и порта |
 | Variable | `DEPLOY_USER` | Отдельный пользователь на VPS, например `mayplane-deploy` |
 | Variable | `DEPLOY_PORT` | SSH-порт, по умолчанию `22` |
+| Variable | `MAYPLANE_PUBLIC_URL` | Необязательный публичный HTTPS-адрес панели без пути и завершающего слеша. Включает внешнюю проверку доступности панели, метаданных OAuth и защиты MCP после деплоя. |
 | Secret | `DEPLOY_SSH_KEY` | Приватный ключ деплоя целиком, вместе с BEGIN/END |
 | Secret | `DEPLOY_KNOWN_HOSTS` | Строка `known_hosts` с проверенным публичным ключом SSH-сервера |
 

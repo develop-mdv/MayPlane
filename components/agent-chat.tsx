@@ -482,7 +482,7 @@ export function NewSession({
   );
 }
 
-function ApprovalCard({
+export function ApprovalCard({
   approval: a,
   session,
   hub,
@@ -838,7 +838,8 @@ export function AgentChat({
   const live = currentDetail || session;
   const drafting = !!live?.serviceDrafting;
   const harnessEnabled = live?.harnessEnabled === true;
-  const autoApprove = live?.autoApprove === true;
+  const delegated = live?.mcpTurn === true && activeSession(live);
+  const autoApprove = !delegated && live?.autoApprove === true;
   const executionDisabled = disabled || changingExecution || !!session?.archived;
   const chatBusy =
     executionDisabled ||
@@ -1245,6 +1246,9 @@ export function AgentChat({
             if (!changingExecution) setAutoApproveDialog(null);
           }}
         >
+          {session.mcpConnectionName && (
+            <p className="mcp-warning">{t('External clients cannot send new tasks to this chat while auto-approve is on.')}</p>
+          )}
           <ErrorText error={executionError} />
           <div className="form-actions">
             <button
@@ -1256,7 +1260,7 @@ export function AgentChat({
             <button
               className="hub-button auto-approve-confirm"
               type="button"
-              disabled={executionDisabled}
+              disabled={executionDisabled || delegated}
               onClick={() => void changeExecution('autoApprove', true)}
             >
               {changingExecution ? t('Enabling…') : t('Enable auto-approve')}
@@ -1889,6 +1893,7 @@ export function AgentChat({
                           {([false, true] as const).map((automatic) => (
                             <button type="button" key={String(automatic)}
                               aria-pressed={automatic === autoApprove}
+                              disabled={automatic && delegated}
                               onClick={() => {
                                 setPermissionsOpen(false);
                                 chooseAutoApprove(automatic);
@@ -1897,7 +1902,7 @@ export function AgentChat({
                               <span>
                                 <strong>{automatic ? t('Auto-approve') : t('Ask first')}</strong>
                                 <small>{automatic
-                                  ? t('Approve eligible one-time tool requests automatically.')
+                                  ? delegated ? t('MCP tasks require manual approval.') : t('Approve eligible one-time tool requests automatically.')
                                   : t('Review each action that needs permission.')}</small>
                               </span>
                               {automatic === autoApprove && <Check size={15} />}

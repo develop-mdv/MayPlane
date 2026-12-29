@@ -14,6 +14,7 @@ English · [Русский](README.ru.md)
 
 ## What you can do
 
+- **Connect an external agent.** In **Settings → MCP**, choose machines, access rules and an expiry. Review requests and running chats in **Approvals**. [MCP guide](docs/mcp.md) (Russian).
 - **Code with an agent.** Run Codex, OpenCode, or Claude Code in a project folder. Review Git diffs and tool requests, and revise a prompt to continue in a new chat.
 - **Monitor your machines.** Connect Linux servers over SSH or pair a Windows, macOS, or Linux computer with an outbound connector. See CPU, RAM, disk, and network metrics.
 - **See what your applications are doing.** Discover Docker containers, Docker Compose services, and systemd units. View their status, HTTP health checks, and recent logs. Build a custom dashboard with metrics and a runbook.

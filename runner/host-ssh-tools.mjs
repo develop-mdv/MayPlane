@@ -118,7 +118,7 @@ function result(data, secrets = [], isError = false) {
   return { content: [{ type: 'text', text }], ...(isError ? { isError } : {}) };
 }
 
-function commandOperation(machine, args) {
+export function commandOperation(machine, args) {
   const command =
     typeof args.command === 'string' && args.command.replaceAll('\r\n', '\n');
   assert(
@@ -139,7 +139,7 @@ function commandOperation(machine, args) {
   };
 }
 
-async function executeCommand(
+export async function executeCommand(
   machine,
   command,
   secrets,

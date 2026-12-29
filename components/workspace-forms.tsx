@@ -11,6 +11,7 @@ import {
   KeyRound,
   Languages,
   LockKeyhole,
+  Plug,
   Plus,
   ShieldCheck,
   UsersRound,
@@ -23,6 +24,7 @@ import { ErrorText, Field, Modal, Submit } from './hub-ui';
 import { AccountsSettings } from './agent-accounts';
 import { PathField } from './path-picker';
 import { ReplySettings } from './reply-notifications';
+import { McpSettings } from './mcp-settings';
 import type { ReplyNotifications } from '@/hooks/use-reply-notifications';
 import { ServerForm } from './machines-panel';
 import { panelHostSshUser } from '@/lib/machine-connection.mjs';
@@ -140,7 +142,7 @@ export function NewProject({
     </Modal>
   );
 }
-export type SettingsSection = 'accounts' | 'access' | 'security' | 'notifications' | 'language';
+export type SettingsSection = 'accounts' | 'access' | 'security' | 'notifications' | 'language' | 'mcp';
 const settingsSections = [
   {
     id: 'accounts',
@@ -149,6 +151,7 @@ const settingsSections = [
     icon: UsersRound,
   },
   { id: 'notifications', label: 'Notifications', short: 'Notifications', icon: Bell },
+  { id: 'mcp', label: 'MCP', short: 'MCP', icon: Plug },
   { id: 'language', label: 'Language', short: 'Language', icon: Languages },
   { id: 'access', label: 'Panel access', short: 'Access', icon: KeyRound },
   {
@@ -186,6 +189,8 @@ export function SettingsPanel({
   ws,
   hub,
   notifications,
+  authorizeId,
+  onApprovals,
   section,
   onSection,
   onMachine,
@@ -193,6 +198,8 @@ export function SettingsPanel({
   ws: Workspace;
   hub: Hub;
   notifications: ReplyNotifications;
+  authorizeId: string;
+  onApprovals: () => void;
   section: SettingsSection;
   onSection: (value: SettingsSection) => void;
   onMachine: (id: string) => void;
@@ -248,6 +255,13 @@ export function SettingsPanel({
           </TabsContent>
           <TabsContent value="notifications">
             <ReplySettings notifications={notifications} />
+          </TabsContent>
+          <TabsContent value="mcp">
+            {section === 'mcp' && (
+              <McpSettings key={authorizeId} hub={hub} machines={ws.data.servers}
+                authorizeId={authorizeId} onApprovals={onApprovals}
+                onDismiss={() => onSection('mcp')} />
+            )}
           </TabsContent>
           <TabsContent value="language">
             <section className="settings-section">

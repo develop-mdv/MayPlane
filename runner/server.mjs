@@ -37,6 +37,7 @@ import {
   resolveLlmModel,
 } from './llm.mjs';
 import { domainName } from './managed-deploy.mjs';
+import { createPanelMcp } from './mcp-server.mjs';
 import { createHub } from './hub.mjs';
 import { createOwnerAuth } from './owner-auth.mjs';
 import { proxyFrontend, browserSecurityHeaders } from './web-proxy.mjs';
@@ -132,6 +133,7 @@ export function createApp({
       res.writeHead(421);
       return res.end('Адрес панели не распознан');
     }
+    if (mcp.matches(path)) return mcp.direct(req, res);
     if (!path.startsWith('/api/') && frontendUrl) {
       // The launch form needs the panel Origin on its cross-origin POST.
       if (launchDomain) res.setHeader('Referrer-Policy', 'strict-origin');
@@ -247,6 +249,8 @@ export function createApp({
           );
         }
       }
+      if (path === '/api/hub/mcp' || path.startsWith('/api/hub/mcp/'))
+        return await mcp.owner(path, req, body, send);
       if (connectorLan && path === '/api/hub/connector-lan') {
         if (req.method === 'GET') return send(connectorLan.state());
         if (req.method === 'POST') return send(await connectorLan.enable(body.address));
@@ -261,6 +265,7 @@ export function createApp({
           (value, status) => {
             for (const id of value?.deletedMachines || [])
               terminals.invalidate(id);
+            if (path === '/api/hub' && req.method === 'GET') value.mcpPending = mcp.pendingCount();
             send(value, status);
           },
           ownerSession?.id,
@@ -917,9 +922,16 @@ export function createApp({
       ...hubOptions.notificationOptions,
     },
   });
+  const mcp = createPanelMcp({
+    store, hub, server, publicUrl, origins, trustProxy, ownerAuth,
+    // In development Vite serves the owner UI separately from the runner.
+    uiOrigin: !frontendUrl && !publicUrl && origins.includes('http://localhost:3000')
+      ? 'http://localhost:3000' : '',
+  });
   const connectorLan = connectorLanOptions && createConnectorLan(store, hub.connectors, connectorLanOptions);
   server.once('listening', () => void connectorLan?.restore());
   server.once('close', () => {
+    mcp.close();
     servicePages.close();
     hub.close();
     void connectorLan?.close();
@@ -935,7 +947,7 @@ export function createApp({
     )
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
   });
-  return { server, engine, terminals, hub, auth, connectorLan, closeServicePages: servicePages.close };
+  return { server, engine, terminals, hub, auth, connectorLan, closeMcp: () => mcp.close(), closeServicePages: () => servicePages.close() };
 }
 if (
   process.argv[1] &&
@@ -943,7 +955,7 @@ if (
 ) {
   const config = runtimeConfig();
   const store = openStore(config.dataDir, config.key);
-  const { server, engine, terminals, hub, connectorLan, closeServicePages } = createApp({
+  const { server, engine, terminals, hub, connectorLan, closeMcp, closeServicePages } = createApp({
     store,
     ownerAuth: true,
     origins: config.origins,
@@ -964,6 +976,7 @@ if (
     ),
   );
   async function shutdown() {
+    closeMcp();
     hub.close();
     terminals.close();
     closeServicePages();
