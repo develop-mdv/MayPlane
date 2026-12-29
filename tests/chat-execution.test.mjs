@@ -14,7 +14,7 @@ import { visibleServiceChatInput } from '../lib/service-chat.mjs';
 import { createHub } from '../runner/hub.mjs';
 import { openStore } from '../runner/store.mjs';
 
-function agent(operation, modeProvider) {
+function agent(operation, modeProvider, acp = {}) {
   const input = new PassThrough();
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -28,11 +28,14 @@ function agent(operation, modeProvider) {
       { id: 'auto', name: 'Auto' }, { id: 'bypassPermissions', name: 'Bypass permissions' },
     ] : []),
   ];
-  const configuration = (currentValue) => [{
+  const configuration = (currentValue, model = 'native-model') => [{
     id: 'native-mode', category: 'mode', type: 'select', currentValue,
     options: nativeModes.map(({ id, name }) => ({ value: id, name })),
+  }, {
+    id: 'native-model', category: 'model', type: 'select', currentValue: model,
+    options: [{ value: 'native-model' }, { value: 'other-model' }],
   }];
-  const acpSetup = modeProvider === 'claude' ? { configOptions: configuration('default') }
+  const acpSetup = modeProvider === 'claude' ? { configOptions: configuration(acp.initialMode || 'default') }
     : modeProvider === 'opencode' ? { modes: { currentModeId: 'default', availableModes: nativeModes } }
     : {};
   const responses = {
@@ -56,7 +59,7 @@ function agent(operation, modeProvider) {
     const request = JSON.parse(bytes.toString());
     calls.push(request);
     if (request.method === 'session/set_config_option' && request.params.configId === 'native-mode')
-      reply(request.id, { configOptions: configuration(request.params.value) });
+      reply(request.id, { configOptions: configuration(request.params.value, acp.modelAfterMode) });
     else if (Object.hasOwn(responses, request.method))
       reply(request.id, responses[request.method]);
     events.emit('call', request);
@@ -70,7 +73,7 @@ function agent(operation, modeProvider) {
   return { input, stdout, stderr, events, calls, emit, reply, close() {} };
 }
 
-async function fixture(t, provider, notificationOptions, nativeModes = false) {
+async function fixture(t, provider, notificationOptions, { nativeModes, transport = 'local', acp } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mayplane-chat-execution-'));
   const store = openStore(dir, randomBytes(32));
   const machineId = randomUUID(),
@@ -78,14 +81,14 @@ async function fixture(t, provider, notificationOptions, nativeModes = false) {
   const processes = [];
   store.save(
     'servers',
-    { id: machineId, transport: 'local', platform: process.platform },
+    { id: machineId, transport, platform: process.platform },
     {},
   );
   const hub = createHub(server, store, {
     notificationOptions,
     resolveHome: async () => dir,
     openProcess: async (_, { operation }) => {
-      const p = agent(operation, nativeModes ? provider : undefined);
+      const p = agent(operation, nativeModes ? provider : undefined, acp);
       if (operation === 'agent') processes.push(p);
       return p;
     },
@@ -112,7 +115,7 @@ async function fixture(t, provider, notificationOptions, nativeModes = false) {
     provider,
     machineId,
   });
-  return { request, session, processes, store };
+  return { request, session, processes, store, mcp: hub.mcp };
 }
 
 function permission(id, codex, allow = true) {
@@ -138,6 +141,36 @@ function permission(id, codex, allow = true) {
       : 'session/request_permission',
   };
 }
+
+test('Codex activity checks skip transcript reads and one text burst saves once', async (t) => {
+  const { request, session, processes, store } = await fixture(t, 'codex', undefined, {
+    transport: 'connector',
+  });
+  const url = `/sessions/${session.id}`;
+  await request(url + '/message', 'POST', { message: 'Test streaming' });
+  const until = AbortSignal.timeout(5000);
+  while (!processes[0]?.calls.some(({ method }) => method === 'turn/start')) {
+    until.throwIfAborted();
+    await new Promise(setImmediate);
+  }
+  const reads = t.mock.method(store, 'get');
+  const writes = t.mock.method(store, 'save');
+  const params = { threadId: 'native-chat', turnId: 'native-turn', itemId: 'answer' };
+  processes[0].emit({ method: 'item/reasoning/textDelta', params: { ...params, delta: 'activity' } });
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal(writes.mock.callCount(), 0);
+  const parts = ['One ', 'complete ', 'message'];
+  processes[0].stdout.write(parts.map((delta) =>
+    JSON.stringify({ method: 'item/agentMessage/delta', params: { ...params, delta } }) + '\n',
+  ).join(''));
+  const sessionReads = reads.mock.calls.filter(({ arguments: [table, id] }) =>
+    table === 'settings' && id === session.id);
+  assert.equal(sessionReads.length, 1);
+  assert.equal(writes.mock.callCount(), 1);
+  reads.mock.restore();
+  writes.mock.restore();
+  assert.equal((await request(url)).data.messages.at(-1).content, parts.join(''));
+});
 
 test('active Codex and ACP turns outlast 30 minutes and expire after 30 minutes without progress', async (t) => {
   for (const provider of ['codex', 'opencode'])
@@ -667,10 +700,76 @@ test('editing starts a new native chat with text before the selected message', a
     });
 });
 
+test('MCP validates live ACP modes and model before prompting and interrupts permission bypass', async (t) => {
+  const acp = {};
+  const { session, mcp, processes, store } = await fixture(t, 'claude', undefined, {
+    nativeModes: true, transport: 'connector', acp,
+  });
+  const { machineId, provider } = session;
+  const connection = { id: randomUUID(), name: 'External agent', check() {} };
+  const invoke = (path, body = {}) => mcp.dispatch(path, 'POST', body, connection);
+  const create = (agentMode) => invoke('sessions', {
+    machineId, provider, agentMode, accountId: null, model: 'native-model',
+  });
+  const send = (s) => invoke(`sessions/${s.id}/message`, { message: 'Inspect the change' });
+  const prompts = () => processes.flatMap((p) => p.calls.filter(({ method }) => method === 'session/prompt'));
+  const until = async (condition) => {
+    const timeout = AbortSignal.timeout(5000);
+    while (!condition()) {
+      timeout.throwIfAborted();
+      await new Promise(setImmediate);
+    }
+  };
+  const catalog = await invoke(`machines/${machineId}/agents/${provider}/models`);
+  assert.deepEqual(catalog.agentModes, ['default', 'plan']);
+  for (const mode of ['auto', 'bypassPermissions', 'acceptEdits', 'custom'])
+    await assert.rejects(create(mode), { status: 403 });
+
+  acp.initialMode = 'bypassPermissions';
+  await assert.rejects(send(await create()), { status: 403 });
+  acp.initialMode = 'default';
+  acp.modelAfterMode = 'other-model';
+  await assert.rejects(send(await create('plan')), { status: 409 });
+  assert.equal(prompts().length, 0);
+
+  delete acp.modelAfterMode;
+  const chat = await create('plan');
+  assert.equal(chat.agentMode, 'plan');
+  await send(chat);
+  await until(() => prompts().length === 1);
+  const runtime = processes.at(-1);
+  const selection = runtime.calls.find(({ method }) => method === 'session/set_config_option');
+  assert.deepEqual(selection.params, { sessionId: 'native-chat', configId: 'native-mode', value: 'plan' });
+  assert.equal(prompts()[0].params.prompt[0].text, 'Inspect the change');
+  runtime.reply(prompts()[0].id, { stopReason: 'end_turn' });
+  const status = () => store.get('settings', chat.id).status;
+  await until(() => status() === 'idle');
+  await send(chat);
+  await until(() => prompts().length === 2);
+  runtime.emit({ method: 'session/update', params: {
+    sessionId: 'native-chat',
+    update: { sessionUpdate: 'current_mode_update', currentModeId: 'auto' },
+  } });
+  await until(() => status() === 'interrupted');
+  assert.equal(store.get('settings', chat.id).agentMode, 'plan');
+
+  const second = await create('plan');
+  await send(second);
+  await until(() => prompts().length === 3);
+  processes.at(-1).emit({ method: 'session/update', params: {
+    sessionId: 'native-chat',
+    update: { sessionUpdate: 'config_option_update', configOptions: [
+      { id: 'native-mode', category: 'mode', type: 'select', currentValue: 'plan' },
+      { id: 'native-model', category: 'model', type: 'select', currentValue: 'other-model' },
+    ] },
+  } });
+  await until(() => store.get('settings', second.id).status === 'interrupted');
+});
+
 test('native mode selection uses ACP settings or Codex collaboration mode without sending a slash prompt', async (t) => {
   for (const provider of ['codex', 'claude', 'opencode'])
     await t.test(provider, async (t) => {
-      const { request, session, processes } = await fixture(t, provider, undefined, true);
+      const { request, session, processes } = await fixture(t, provider, undefined, { nativeModes: true });
       const url = '/sessions/' + session.id;
       const discovery = await request(url + '/modes', 'POST');
       assert.equal(discovery.data.current, 'default');

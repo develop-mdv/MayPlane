@@ -518,3 +518,38 @@ test('URL elicitation is negotiated for status checks and cannot authorize a cha
     'New title',
   );
 });
+
+test('HTTP MCP advertises delegation settings and enforces the connection allowlist before approval', async (t) => {
+  const { id: serverId, other, create, rpc, call, owner } = await fixture(t);
+  const scope = { serverId, provider: 'codex' };
+  const { token } = await create('ask', {
+    agentPolicies: [{ ...scope, accountId: 'native', models: ['allowed'] }],
+  });
+  const { tools } = await rpc(token, 'tools/list');
+  const spec = tools.find((tool) => tool.name === 'create_task').inputSchema;
+  for (const key of ['agentMode', 'model', 'reasoning', 'accountId']) {
+    assert.ok(spec.properties[key]);
+    assert.ok(!spec.required.includes(key));
+  }
+  assert.ok(tools.some((tool) => tool.name === 'list_models'));
+  assert.equal(
+    (await call(token, 'list_accounts', scope)).items[0].requiresModel,
+    true,
+  );
+  for (const args of [
+    { ...scope, serverId: other },
+    { ...scope, provider: 'claude' },
+    { ...scope, model: 'other' },
+    { ...scope, accountId: randomUUID() },
+  ]) {
+    assert.equal((await call(token, 'list_models', args)).isError, true);
+  }
+  assert.equal((await owner()).approvals.length, 0);
+  const pending = await call(token, 'list_models', scope);
+  assert.equal(pending.status, 'pending');
+  assert.equal((await owner()).approvals[0].parameters.accountId, 'native');
+  const { token: readToken } = await create('read');
+  for (const name of ['list_accounts', 'list_models']) {
+    assert.equal((await call(readToken, name, scope)).isError, true);
+  }
+});

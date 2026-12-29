@@ -7,6 +7,7 @@ import { activeSession, providerNames, sessionLabels, type AgentSession, type Hu
 import { useMcp, type McpApproval } from '@/lib/mcp';
 import { ApprovalCard } from './agent-chat';
 import { AgentIcon } from './agent-icon';
+import { agentModeLabel } from './chat-agent-modes';
 import { ErrorText } from './hub-ui';
 import { useLanguage } from './language';
 
@@ -15,6 +16,7 @@ const actions: Record<string, string> = {
   get_chat_messages: 'Share chat messages',
   get_task_result: 'Share the agent’s reply',
   get_service_logs: 'Share service logs',
+  list_models: 'Load and share available models',
   create_task: 'Start an agent task',
   cancel_task: 'Stop an agent task',
   send_message: 'Send a message to an agent',
@@ -38,6 +40,7 @@ const statuses = {
 
 const argumentLabels: Record<string, string> = {
   name: 'Name', path: 'Folder', mode: 'Access mode', provider: 'Agent',
+  accountId: 'Agent account', model: 'Model', reasoning: 'Reasoning effort', agentMode: 'Agent mode',
   action: 'Action', source: 'Source number', url: 'Application URL', type: 'Source type',
   container: 'Container', stack: 'Compose project', component: 'Component', unit: 'Unit',
   environment: 'Environment', limit: 'Max. entries', offset: 'Offset', notes: 'Notes',
@@ -49,7 +52,7 @@ const fieldChoices: Record<string, Record<string, string>> = {
   type: { manual: 'Manual', docker: 'Docker', compose: 'Docker Compose', systemd: 'systemd' },
 };
 
-function RequestDetails({ item }: {item: McpApproval}) {
+function RequestDetails({ item, hub }: {item: McpApproval; hub: Hub}) {
   const { t } = useLanguage();
   if (!item.parameters || !item.target)
     return item.details ? <pre dir="ltr">{item.details}</pre> : null;
@@ -57,6 +60,12 @@ function RequestDetails({ item }: {item: McpApproval}) {
   if (item.tool === 'create_task' && !fields.mode)
     fields.mode = fields.provider === 'codex' && !fields.projectId ? 'read-only' : 'workspace-write';
   const display = (key: string, value: string | number) => {
+    if (key === 'agentMode') return t(agentModeLabel(String(value)));
+    if (key === 'accountId') {
+      if (value === 'native') return t('Machine account');
+      const account = hub.data.accounts?.find((a) => a.id === value);
+      if (account) return account.name + ' · ' + account.id.slice(0, 8);
+    }
     const choices = fieldChoices[key];
     return choices && Object.hasOwn(choices, value) ? t(choices[value]) : value;
   };
@@ -134,7 +143,7 @@ function ExternalRequest({
   );
   const details = (
     <>
-      <RequestDetails item={item} />
+      <RequestDetails item={item} hub={hub} />
       <ErrorText error={item.error || error} />
       {onOpen && (
         <button type="button" className="text-button" onClick={onOpen}>
@@ -153,8 +162,13 @@ function ExternalRequest({
     <article className="approval-card" data-focused={focused || undefined} tabIndex={-1}>
       {metadata}
       {details}
-      {item.category === 'delegate' && (
+      {item.tool === 'list_models' ? (
+        <p className="mcp-warning">{t('MayPlane may start the agent on this server to list models. The external client will receive the model catalog.')}</p>
+      ) : item.category === 'delegate' && (
         <p className="mcp-warning">{t('The agent runs as the machine user and may change files without asking again. Review the entire task before allowing it.')}</p>
+      )}
+      {item.category === 'delegate' && item.parameters?.accountId && item.parameters.accountId !== 'native' && (
+        <p className="mcp-warning">{t('Loading models or starting a task may copy this account’s credentials to the selected server.')}</p>
       )}
       {(item.category === 'logs' || item.category === 'chats') && (
         <p className="mcp-warning">{t('This will send the requested content to the external client and its AI provider.')}</p>
@@ -228,7 +242,7 @@ export function ApprovalCenter({
         <span className="mcp-request-copy">
           <strong>{session.title}</strong>
           <span>
-            {[providerNames[session.provider], machine?.name, project?.name,
+            {[providerNames[session.provider], session.model, machine?.name, project?.name,
               session.mcpConnectionName && 'MCP · ' + session.mcpConnectionName].filter(Boolean).join(' · ')}
           </span>
         </span>

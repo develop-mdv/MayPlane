@@ -1,9 +1,24 @@
 import { EventEmitter } from 'node:events';
 import { StringDecoder } from 'node:string_decoder';
 
+// Only combine ordinary text notifications. Extra fields may carry information
+// about the individual delta, so forward unfamiliar shapes unchanged.
+function plainCodexText(message) {
+  const p = message?.params;
+  return (
+    message?.method === 'item/agentMessage/delta' &&
+    Object.keys(message).every((key) => ['jsonrpc', 'method', 'params'].includes(key)) &&
+    typeof p?.threadId === 'string' && p.threadId &&
+    typeof p.turnId === 'string' && p.turnId &&
+    typeof p.itemId === 'string' && p.itemId &&
+    typeof p.delta === 'string' &&
+    Object.keys(p).length === 4
+  );
+}
+
 // Both Codex app-server and ACP use newline-delimited JSON-RPC over stdio.
 export class AgentRpc extends EventEmitter {
-  constructor(process, { timeout = 30000 } = {}) {
+  constructor(process, { timeout = 30000, coalesceCodexText = false } = {}) {
     super();
     this.process = process;
     this.pending = new Map();
@@ -17,17 +32,43 @@ export class AgentRpc extends EventEmitter {
       this.buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
       if (this.buffer.length > 8 * 1024 * 1024)
         return this.close(new Error('Превышен размер события агента'));
-      let end;
+      // Flush before the next distinct event and before returning from this
+      // stdout callback. No timers or text pending across reads or RPC replies.
+      let end, text;
+      const flush = () => {
+        if (text && !this.dead) this.emit('message', text);
+        text = undefined;
+      };
       while (!this.dead && (end = this.buffer.indexOf('\n')) >= 0) {
         const line = this.buffer.slice(0, end);
         this.buffer = this.buffer.slice(end + 1);
-        if (!line.trim()) continue;
+        if (!line.trim()) {
+          flush();
+          continue;
+        }
         let message;
         try {
           message = JSON.parse(line);
         } catch {
+          flush();
           continue;
         }
+        if (coalesceCodexText && plainCodexText(message)) {
+          const next = message.params;
+          if (text && text.jsonrpc === message.jsonrpc &&
+              text.params.threadId === next.threadId &&
+              text.params.turnId === next.turnId &&
+              text.params.itemId === next.itemId) {
+            text.params.delta += next.delta;
+          } else {
+            flush();
+            text = message;
+          }
+          continue;
+        }
+        flush();
+        if (this.dead) break;
+        if (!message) continue;
         if (message.id !== undefined && !message.method) {
           const request = this.pending.get(message.id);
           if (!request) continue;
@@ -40,6 +81,7 @@ export class AgentRpc extends EventEmitter {
           }
         } else this.emit('message', message);
       }
+      flush();
     });
     process.events.on('error', (error) => this.close(error));
     process.events.on('close', () =>

@@ -37,7 +37,9 @@ export async function setAcpMode(runtime, modeId) {
   });
   if (Array.isArray(result?.configOptions))
     runtime.modelState = { ...runtime.modelState, configOptions: result.configOptions };
-  else if (!modes.configId)
+  // Legacy ACP replies can be empty. Preserve any explicit current_mode_update
+  // received while waiting instead of assuming a conflicting switch succeeded.
+  else if (!modes.configId && acpModes(runtime).current === modes.current)
     runtime.modelState = {
       ...runtime.modelState,
       modes: { ...runtime.modelState.modes, currentModeId: modeId },

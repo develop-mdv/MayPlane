@@ -9,6 +9,7 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createHub } from '../runner/hub.mjs';
 import { createMcpAccess } from '../runner/mcp-access.mjs';
+import { visibleTools } from '../runner/mcp-catalog.mjs';
 import { openStore } from '../runner/store.mjs';
 
 // Exercise the real session lifecycle and AgentRpc framing without a model,
@@ -30,6 +31,32 @@ function codex(calls) {
         return reply({});
       case 'account/read':
         return reply({ requiresOpenaiAuth: false });
+      case 'account/login/start':
+        return reply({ type: 'apiKey' });
+      case 'model/list':
+        return reply({
+          data: [
+            { id: 'private-default', isDefault: true },
+            {
+              id: 'selected',
+              description: 'private CLI metadata',
+              supportedReasoningEfforts: [
+                { reasoningEffort: 'high' },
+                { reasoningEffort: 'low' },
+              ],
+              defaultReasoningEffort: 'low',
+            },
+            { id: 'fixture-machine-key' },
+          ],
+        });
+      case 'collaborationMode/list':
+        return reply({
+          data: [
+            { mode: 'default' },
+            { mode: 'plan' },
+            { mode: 'bypassPermissions' },
+          ],
+        });
       case 'thread/start':
       case 'thread/resume':
         return reply({ thread: { id: threadId } });
@@ -93,7 +120,7 @@ function codex(calls) {
   };
 }
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mayplane-mcp-delegate-'));
   const store = openStore(dir, randomBytes(32));
   const machineId = randomUUID();
@@ -110,8 +137,14 @@ async function fixture(t) {
   );
   const calls = [];
   const hub = createHub(new EventEmitter(), store, {
+    ...options,
     openProcess: async (machine, options) => {
       assert.equal(machine.id, machineId);
+      if (options.operation === 'profile-clear') {
+        const proc = codex(calls);
+        setImmediate(() => proc.close());
+        return proc;
+      }
       assert.equal(options.operation, 'agent');
       assert.equal(options.provider, 'codex');
       return codex(calls);
@@ -147,8 +180,9 @@ async function fixture(t) {
     name: 'Checkout',
     path: '/srv/checkout',
   });
-  const connection = (name) =>
-    access.create({ name, mode: 'ask', machineIds: [machineId] }).connection;
+  const connection = (name, agentPolicies) =>
+    access.create({ name, mode: 'ask', machineIds: [machineId], agentPolicies })
+      .connection;
   const external = connection('External planner');
   const call = (tool, args) => access.call(external, tool, args);
   const poll = ({ operationId }) => call('get_operation', { operationId });
@@ -168,6 +202,8 @@ async function fixture(t) {
   };
   return {
     calls,
+    store,
+    machineId,
     access,
     task,
     owner,
@@ -371,4 +407,292 @@ test('an owner follow-up cannot be resumed or read as the prior delegated turn',
   });
   assert.equal(decision.status, 'failed');
   assert.equal(calls.filter((x) => x.method === 'turn/start').length, 2);
+});
+
+test('MCP catalog and exact approved settings reach the real Codex turn and visible chat', async (t) => {
+  const {
+    calls,
+    machineId: serverId,
+    task,
+    owner,
+    access,
+    connection,
+  } = await fixture(t);
+  const c = connection('Limited', [
+    { serverId, provider: 'codex', accountId: 'native', models: ['selected'] },
+  ]);
+  const call = (key, args) => access.call(c, key, args);
+  const accept = async (item) => {
+    assert.equal(item.status, 'pending');
+    const result = await access.decide(item.operationId, {
+      decision: 'accept',
+    });
+    assert.equal(result.status, 'completed', JSON.stringify(result));
+    return call('get_operation', { operationId: item.operationId });
+  };
+  const query = { projectId: task.projectId, provider: 'codex' };
+  const pending = await call('list_models', query);
+  assert.equal(calls.length, 0);
+  assert.equal(access.snapshot().approvals[0].parameters.accountId, 'native');
+  const { result: catalog } = await accept(pending);
+  assert.deepEqual(catalog.items, [
+    { id: 'selected', reasoning: ['high', 'low'], defaultReasoning: 'low' },
+  ]);
+  assert.equal(catalog.requiresModel, true);
+  assert.deepEqual(catalog.agentModes, ['default', 'plan']);
+  assert.doesNotMatch(
+    JSON.stringify(catalog),
+    /private|fixture-machine-key|bypassPermissions/,
+  );
+  assert.ok(!calls.some((x) => x.method === 'turn/start'));
+  for (const selection of [
+    {},
+    { model: 'private-default' },
+    { model: 'selected', agentMode: 'build' },
+    { model: 'selected', agentMode: 'bypassPermissions' },
+    { reasoning: 'low' },
+    { model: 'selected', accountId: randomUUID() },
+  ])
+    await assert.rejects(call('create_task', { ...task, ...selection }));
+  await assert.rejects(
+    call('list_models', { ...query, model: 'private-default' }),
+  );
+  await assert.rejects(call('list_models', { ...query, provider: 'claude' }));
+  const invalid = await call('create_task', {
+    ...task,
+    model: 'selected',
+    reasoning: 'ultra',
+  });
+  assert.equal(
+    (await access.decide(invalid.operationId, { decision: 'accept' })).status,
+    'failed',
+  );
+  assert.equal((await owner('')).sessions.length, 0);
+  const settings = {
+    model: 'selected',
+    reasoning: 'high',
+    agentMode: 'plan',
+    accountId: 'native',
+  };
+  const create = await call('create_task', { ...task, ...settings });
+  assert.equal(access.snapshot().approvals[0].parameters.agentMode, 'plan');
+  const { chatId, result } = await accept(create);
+  const status = await until(
+    () => call('get_task_status', { chatId }),
+    (x) => x.awaitingOwner,
+  );
+  for (const [k, v] of Object.entries(settings)) {
+    assert.equal(status[k], v);
+    assert.equal(result[k], v);
+  }
+  const chat = (await owner('')).sessions[0];
+  assert.equal(chat.agentMode, 'plan');
+  assert.equal(chat.model, 'selected');
+  assert.equal(chat.reasoning, 'high');
+  assert.equal(chat.accountId, null);
+  const turn = calls.find((x) => x.method === 'turn/start').params;
+  assert.equal(turn.model, 'selected');
+  assert.equal(turn.effort, 'high');
+  assert.equal(turn.collaborationMode.mode, 'plan');
+  assert.equal(turn.collaborationMode.settings.model, 'selected');
+  assert.equal(turn.collaborationMode.settings.reasoning_effort, 'high');
+});
+
+test('account discovery is scoped, omits identity and credentials, and fails closed on re-login', async (t) => {
+  const {
+    external,
+    call,
+    access,
+    store,
+    machineId: serverId,
+    connection,
+    calls,
+    task,
+  } = await fixture(t);
+  const query = { serverId, provider: 'codex' };
+  const accountId = randomUUID();
+  const account = {
+    id: accountId,
+    provider: 'codex',
+    recordType: 'agent_account',
+    status: 'connected',
+    name: 'private alias',
+    email: 'private@example.test',
+    authGeneration: 3,
+  };
+  store.save('settings', account, { credentials: 'private key' });
+  const read = access.create({
+    name: 'Read',
+    mode: 'read',
+    machineIds: [serverId],
+  }).connection;
+  for (const key of ['list_accounts', 'list_models']) {
+    assert.ok(!visibleTools(read).some((t) => t.name === key));
+    await assert.rejects(access.call(read, key, query));
+  }
+  assert.ok(
+    visibleTools(external).find((t) => t.name === 'list_accounts').annotations
+      .readOnlyHint,
+  );
+  const native = await call('list_accounts', query);
+  assert.deepEqual(native.items, [
+    {
+      accountId: 'native',
+      provider: 'codex',
+      isDefault: true,
+      requiresModel: false,
+    },
+  ]);
+  await assert.rejects(call('create_task', { ...task, accountId }));
+  await assert.rejects(
+    call('list_accounts', { ...query, serverId: randomUUID() }),
+  );
+  const rule = { ...query, accountId, models: [] };
+  for (const invalid of [
+    [rule, rule],
+    [{ ...rule, provider: 'claude' }],
+    [{ ...rule, serverId: randomUUID() }],
+    [{ ...rule, models: [''] }],
+    [{ ...rule, models: null }],
+    [{ ...rule, accountId: randomUUID() }],
+    [null],
+    null,
+  ])
+    assert.throws(() => connection('Invalid', invalid));
+  const c = connection('Dedicated', [rule]);
+  const allowed = await access.call(c, 'list_accounts', query);
+  assert.deepEqual(allowed.items, [
+    { accountId, provider: 'codex', isDefault: false, requiresModel: false },
+  ]);
+  assert.equal(
+    (await access.call(c, 'list_accounts', { ...query, provider: 'claude' }))
+      .total,
+    0,
+  );
+  await assert.rejects(access.call(c, 'create_task', task));
+  await assert.rejects(
+    access.call(c, 'create_task', { ...task, accountId: 'native' }),
+  );
+  const pending = await access.call(c, 'create_task', { ...task, accountId });
+  assert.doesNotMatch(
+    JSON.stringify([c, allowed, access.snapshot(), pending]),
+    /private/,
+  );
+  store.save(
+    'settings',
+    { ...account, authGeneration: 4 },
+    { credentials: 'replacement' },
+  );
+  assert.equal(
+    (await access.decide(pending.operationId, { decision: 'accept' })).status,
+    'failed',
+  );
+  assert.equal((await access.call(c, 'list_accounts', query)).total, 0);
+  await assert.rejects(access.call(c, 'list_models', { ...query, accountId }));
+  assert.equal(calls.length, 0);
+});
+
+test('an owner change before approval invalidates continuation of a delegated task', async (t) => {
+  const { task, store, call, access, approve } = await fixture(t);
+  const { chatId } = await approve(
+    await call('create_task', {
+      ...task,
+      model: 'selected',
+      reasoning: 'high',
+    }),
+  );
+  await until(
+    () => call('get_task_status', { chatId }),
+    (x) => x.awaitingOwner,
+  );
+  const pending = await call('send_message', {
+    chatId,
+    message: 'second turn',
+  });
+  const args = access.snapshot().approvals[0].parameters;
+  assert.equal(args.model, 'selected');
+  assert.equal(args.reasoning, 'high');
+  assert.equal(args.accountId, 'native');
+  const { secret, ...s } = store.get('settings', chatId);
+  store.save('settings', { ...s, reasoning: 'low' }, secret);
+  assert.equal((await call('get_task_status', { chatId })).reasoning, 'high');
+  assert.equal(
+    (await access.decide(pending.operationId, { decision: 'accept' })).status,
+    'failed',
+  );
+});
+
+test('approved saved account authenticates the probe and chat without disclosing credentials to MCP', async (t) => {
+  const {
+    task,
+    calls,
+    store,
+    access,
+    machineId: serverId,
+    connection,
+  } = await fixture(t);
+  const accountId = randomUUID();
+  store.save(
+    'settings',
+    {
+      id: accountId,
+      provider: 'codex',
+      recordType: 'agent_account',
+      status: 'connected',
+      name: 'private alias',
+      authGeneration: 1,
+    },
+    { credentials: { OPENAI_API_KEY: 'private fixture key' } },
+  );
+  const c = connection('Limited', [
+    { serverId, provider: 'codex', accountId, models: ['selected'] },
+  ]);
+  const pending = await access.call(c, 'create_task', {
+    ...task,
+    accountId,
+    model: 'selected',
+  });
+  const accepted = await access.decide(pending.operationId, {
+    decision: 'accept',
+  });
+  assert.equal(accepted.status, 'completed');
+  const result = await access.call(c, 'get_operation', {
+    operationId: pending.operationId,
+  });
+  assert.equal(result.result.accountId, accountId);
+  assert.equal(store.get('settings', result.chatId).accountId, accountId);
+  assert.deepEqual(
+    calls
+      .filter((p) => p.method === 'account/login/start')
+      .map((p) => p.params.apiKey),
+    ['private fixture key', 'private fixture key'],
+  );
+  assert.doesNotMatch(
+    JSON.stringify([pending, accepted, result, access.snapshot()]),
+    /private/,
+  );
+});
+
+test('revocation while resolving the working directory prevents opening a model probe', async (t) => {
+  const started = Promise.withResolvers(),
+    home = Promise.withResolvers();
+  const {
+    calls,
+    machineId: serverId,
+    access,
+    call,
+    external,
+  } = await fixture(t, {
+    resolveHome() {
+      started.resolve();
+      return home.promise;
+    },
+  });
+  const pending = await call('list_models', { serverId, provider: 'codex' });
+  const approval = access.decide(pending.operationId, { decision: 'accept' });
+  await started.promise;
+  access.revoke(external.id);
+  home.resolve('/srv/user');
+  await assert.rejects(approval);
+  assert.equal(calls.length, 0);
 });

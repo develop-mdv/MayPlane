@@ -1,6 +1,7 @@
 import { AgentRpc } from './agent-rpc.mjs';
 import { randomUUID } from 'node:crypto';
 import { assert } from './security.mjs';
+import { acpModes, availableAgentModes } from './chat-agent-modes.mjs';
 
 const choice = (id, name, description) => ({
   id,
@@ -102,8 +103,8 @@ export async function setAcpSelection(rpc, runtime, model, reasoning = '') {
           : { modelId: model }),
       },
     );
-    if (result.configOptions) runtime.modelState = result;
-    else if (result.models) runtime.modelState = result;
+    if (result.configOptions || result.models)
+      runtime.modelState = { ...runtime.modelState, ...result };
     else if (!options.modelConfig)
       runtime.modelState = {
         ...runtime.modelState,
@@ -131,7 +132,8 @@ export async function setAcpSelection(rpc, runtime, model, reasoning = '') {
       configId: options.effortConfig,
       value: effectiveReasoning,
     });
-    if (result.configOptions) runtime.modelState = result;
+    if (result.configOptions)
+      runtime.modelState = { ...runtime.modelState, ...result };
   }
   return acpOptions(runtime.modelState);
 }
@@ -179,9 +181,16 @@ export function createModelCatalog({
     machine,
     provider,
     cwd,
-    { model = '', refresh = false, accountId = null } = {},
+    {
+      model = '',
+      refresh = false,
+      accountId = null,
+      includeAgentModes = false,
+      check,
+    } = {},
   ) {
     assert(!isClosed(), 'Исполнитель останавливается', 503);
+    check?.();
     assert(
       typeof model === 'string' && model.length <= 500,
       'Некорректная модель',
@@ -202,14 +211,27 @@ export function createModelCatalog({
     }
     if (entry.pending) {
       await entry.pending;
-      return get(machine, provider, cwd, { model, accountId });
+      return get(machine, provider, cwd, {
+        model,
+        accountId,
+        includeAgentModes,
+        check,
+      });
     }
+    // ACP can expose different options after a model switch. Only reuse the
+    // last probed mode list for the matching model. Codex presets are global.
+    const modeKey = provider === 'codex' ? '' : model;
+    const response = () =>
+      includeAgentModes
+        ? { ...entry.catalog, agentModes: entry.agentModes }
+        : entry.catalog;
     if (
       !refresh &&
       entry.expiresAt > Date.now() &&
+      (!includeAgentModes || entry.modeKey === modeKey) &&
       (!model || provider === 'codex' || entry.variants.has(model))
     )
-      return entry.catalog;
+      return response();
     assert(
       probes.size + opening < 4,
       'Слишком много одновременных проверок моделей. Повторите позже.',
@@ -225,7 +247,9 @@ export function createModelCatalog({
             provider,
             accountId,
             entry.profileId,
+            check,
           );
+        check?.();
         opened = await openProcess(
           machine,
           {
@@ -261,6 +285,7 @@ export function createModelCatalog({
           msg.params?.update?.sessionUpdate === 'config_option_update'
         )
           runtime.modelState = {
+            ...runtime.modelState,
             configOptions: msg.params.update.configOptions,
           };
       });
@@ -275,15 +300,23 @@ export function createModelCatalog({
         25000,
       );
       try {
-        let catalog;
+        let catalog, modes;
         if (provider === 'codex') {
           await rpc.request('initialize', {
             clientInfo: { name: 'mayplane', version: '0.2.0' },
-            ...(accountId ? { capabilities: { experimentalApi: true } } : {}),
+            ...(accountId || includeAgentModes
+              ? { capabilities: { experimentalApi: true } }
+              : {}),
           });
           rpc.notify('initialized');
-          if (accountId) await authenticateAccount?.(rpc, accountId);
+          if (accountId) await authenticateAccount?.(rpc, accountId, check);
           catalog = await codexModels(rpc);
+          if (includeAgentModes) {
+            // Mode discovery is optional on older app-servers.
+            modes =
+              (await availableAgentModes({ provider, rpc }).catch(() => null))
+                ?.options || [];
+          }
         } else {
           const init = await rpc.request('initialize', {
             protocolVersion: 1,
@@ -322,6 +355,7 @@ export function createModelCatalog({
           const selected = available
             ? await setAcpSelection(rpc, runtime, model)
             : initial;
+          modes = acpModes(runtime).options;
           if (available)
             entry.variants.set(
               model,
@@ -348,8 +382,10 @@ export function createModelCatalog({
             );
         }
         entry.catalog = { ...catalog, updatedAt: new Date().toISOString() };
+        entry.modeKey = modes ? modeKey : undefined;
+        entry.agentModes = modes?.map(({ id }) => id);
         entry.expiresAt = Date.now() + 60000;
-        return entry.catalog;
+        return response();
       } finally {
         clearTimeout(deadline);
         probes.delete(rpc);
