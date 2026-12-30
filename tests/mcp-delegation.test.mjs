@@ -120,7 +120,7 @@ function codex(calls) {
   };
 }
 
-async function fixture(t, options = {}) {
+async function fixture(t, { grantActive, ...options } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mayplane-mcp-delegate-'));
   const store = openStore(dir, randomBytes(32));
   const machineId = randomUUID();
@@ -153,6 +153,7 @@ async function fixture(t, options = {}) {
   const access = createMcpAccess({
     store,
     hub: hub.mcp,
+    grantActive,
     ownerVersion: () => 1,
     panelUrl: () => 'https://panel.example',
   });
@@ -214,6 +215,150 @@ async function fixture(t, options = {}) {
     external,
   };
 }
+
+async function oauthFixture(t, options) {
+  const grants = new Map();
+  const fixtureData = await fixture(t, {
+    ...options,
+    grantActive: (id, connectionId) => grants.get(id) === connectionId,
+  });
+  const { access, external } = fixtureData;
+  const addSession = () => {
+    const grantId = randomUUID();
+    grants.set(grantId, external.id);
+    return {
+      grantId,
+      call: (tool, args = {}) =>
+        access.call({ ...external, grantId }, tool, args),
+      poll: ({ operationId }) =>
+        access.call({ ...external, grantId }, 'get_operation', { operationId }),
+    };
+  };
+  return { ...fixtureData, first: addSession(), second: addSession(), grants };
+}
+
+test('OAuth sessions sharing a connection do not share requests, results or temporary decisions', async (t) => {
+  const { access, first, second, call, poll } = await oauthFixture(t);
+  const a = await first.call('list_chats');
+  const b = await second.call('list_chats');
+  const direct = await call('list_chats', {});
+  assert.equal(new Set([a, b, direct].map((x) => x.operationId)).size, 3);
+  assert.equal((await first.call('list_chats')).operationId, a.operationId);
+  assert.equal(access.pendingCount(), 3);
+  await assert.rejects(second.poll(a), { status: 404 });
+  await assert.rejects(first.poll(direct), { status: 404 });
+  await assert.rejects(poll(b), { status: 404 });
+  await access.decide(a.operationId, { decision: 'accept', minutes: 30 });
+  assert.equal((await first.poll(a)).status, 'completed');
+  await assert.rejects(second.poll(a), { status: 404 });
+  await assert.rejects(poll(a), { status: 404 });
+  await access.decide(b.operationId, { decision: 'decline' });
+  await access.decide(direct.operationId, { decision: 'decline' });
+  assert.equal((await first.call('list_chats')).status, 'completed');
+  assert.equal((await second.call('list_chats')).status, 'pending');
+  assert.equal((await call('list_chats', {})).status, 'pending');
+});
+
+test('OAuth grant owns delegated chats across access token refresh and cannot adopt legacy tasks', async (t) => {
+  const {
+    access,
+    first,
+    second,
+    external,
+    call,
+    approve,
+    task,
+    store,
+    grants,
+  } = await oauthFixture(t);
+  const pending = await first.call('create_task', task);
+  const other = await second.call('create_task', task);
+  await access.decide(pending.operationId, {
+    decision: 'accept',
+    grantId: second.grantId,
+  });
+  const response = await first.poll(pending);
+  const { chatId } = response;
+  assert.ok(chatId);
+  assert.equal(store.get('settings', chatId).mcpGrantId, first.grantId);
+  assert.ok(!JSON.stringify(response).includes(first.grantId));
+  const renewed = { ...access.connection(external.id), grantId: first.grantId };
+  await until(
+    () => access.call(renewed, 'get_task_status', { chatId }),
+    (s) => s.awaitingOwner,
+  );
+  assert.equal((await first.call('list_agents')).tasks.items[0].chatId, chatId);
+  assert.equal((await second.call('list_agents')).tasks.total, 0);
+  assert.equal((await call('list_agents', {})).tasks.total, 0);
+  for (const [tool, args] of [
+    ['get_task_status', { chatId }],
+    ['get_task_result', { chatId }],
+    ['send_message', { chatId, message: 'Continue' }],
+    ['cancel_task', { chatId }],
+  ]) {
+    await assert.rejects(second.call(tool, args), { status: 403 });
+    await assert.rejects(call(tool, args), { status: 403 });
+  }
+  const legacy = await approve(await call('create_task', task));
+  await assert.rejects(
+    first.call('get_task_status', { chatId: legacy.chatId }),
+    { status: 403 },
+  );
+  // Reading another chat still uses the separate, owner-controlled chats rule.
+  const read = await second.call('get_chat_messages', { chatId });
+  assert.equal(read.status, 'pending');
+  const stop = await first.call('cancel_task', { chatId });
+  grants.delete(first.grantId);
+  access.cancelGrant(first.grantId);
+  await assert.rejects(
+    access.decide(stop.operationId, { decision: 'accept' }),
+    { status: 409 },
+  );
+  await assert.rejects(first.poll(pending), { status: 403 });
+  assert.equal((await second.poll(other)).status, 'pending');
+  assert.equal((await second.poll(read)).status, 'pending');
+  assert.equal(
+    (await call('get_task_status', { chatId: legacy.chatId })).chatId,
+    legacy.chatId,
+  );
+  assert.equal(
+    (await access.decide(other.operationId, { decision: 'accept' })).status,
+    'completed',
+  );
+});
+
+test('a grant expiring before approval or being revoked during work blocks only that grant', async (t) => {
+  const started = Promise.withResolvers(),
+    home = Promise.withResolvers();
+  const {
+    access,
+    first,
+    second,
+    grants,
+    machineId: serverId,
+    calls,
+  } = await oauthFixture(t, {
+    resolveHome() {
+      started.resolve();
+      return home.promise;
+    },
+  });
+  const scope = { serverId, provider: 'codex' };
+  const expired = await first.call('list_models', scope);
+  const pending = await second.call('list_models', scope);
+  grants.delete(first.grantId);
+  await assert.rejects(
+    access.decide(expired.operationId, { decision: 'accept' }),
+    { status: 409 },
+  );
+  assert.equal(access.pendingCount(), 1);
+  const decision = access.decide(pending.operationId, { decision: 'accept' });
+  await started.promise;
+  access.cancelGrant(second.grantId);
+  home.resolve('/srv/user');
+  assert.equal((await decision).status, 'failed');
+  assert.equal(calls.length, 0);
+});
 
 async function until(read, check) {
   const end = Date.now() + 5000;

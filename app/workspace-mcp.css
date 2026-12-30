@@ -69,6 +69,41 @@
 }
 .mcp-consent > button { justify-self: start; }
 .mcp-consent .mcp-access { padding-block: 12px; border-block: 1px solid var(--border); }
+.mcp-renewal, .mcp-session {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: var(--type-label);
+  overflow-wrap: anywhere;
+}
+.mcp-renewal .mcp-check { padding: 0 0 6px; font-weight: 550; }
+.mcp-sessions, .mcp-session, .mcp-revoke {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+}
+.mcp-sessions { padding: 0 18px 18px; }
+.mcp-session { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; }
+.mcp-session > .mcp-line, .mcp-session > p { grid-column: 1; }
+.mcp-session > details { grid-column: 1 / -1; }
+.mcp-session p, .mcp-revoke p {
+  color: var(--muted-foreground);
+  font-size: var(--type-label);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.mcp-session .mcp-line { margin-bottom: 4px; }
+.mcp-session .mcp-line strong { font-weight: 550; }
+.mcp-session .mcp-line .mcp-status { max-width: 100%; }
+.mcp-session details > summary {
+  cursor: pointer;
+  width: fit-content;
+  color: #b6d4c0;
+  padding-block: 5px;
+}
+.mcp-session .mcp-uri { margin-top: 8px; }
+.mcp-session > .hub-button { grid-column: 2; grid-row: 1 / 3; align-self: start; }
 .mcp-uri { display: grid; gap: 5px; }
 .mcp-uri code, .mcp-endpoint details code {
   display: block;
@@ -264,6 +299,11 @@
   .mcp-copy input { font-size: 16px; }
   .mcp-consent .form-actions, .mcp-connection .form-actions { flex-wrap: wrap; }
   .mcp-connection .form-actions { padding-inline: 12px; }
+  .mcp-sessions { padding-inline: 12px; }
+  .mcp-session { grid-template-columns: minmax(0, 1fr); }
+  .mcp-session .mcp-line { gap: 6px; }
+  .mcp-session > .hub-button { grid-area: auto; margin-top: 5px; justify-self: start; }
+  .mcp-access dl > div { flex-wrap: wrap; gap: 3px 12px; }
 }
 @media (max-width: 460px) {
   .mcp-rules .hub-field { grid-template-columns: minmax(0, 1fr); gap: 5px; }
@@ -323,6 +363,7 @@
   line-height: 1.55;
 }
 .hub-modal > .hub-form.mcp-form > .form-actions,
+.hub-modal > .hub-form.mcp-revoke > .form-actions,
 .hub-modal > .mcp-relay-confirm > .form-actions {
   flex-wrap: wrap;
   margin-inline: 0;

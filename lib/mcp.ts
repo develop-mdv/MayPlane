@@ -12,6 +12,19 @@ export type McpAgentPolicy = {
   accountId: string;
   models: string[];
 };
+export type McpOAuthClient = {
+  name: string;
+  redirectUri: string;
+  resource: string;
+  offlineAccess: boolean;
+};
+export type McpOAuthSession = McpOAuthClient & {
+  id: string;
+  createdAt?: string;
+  lastUsedAt?: string;
+  expiresAt?: string;
+  accessExpiresAt: string;
+};
 export type McpConnection = {
   id: string;
   name: string;
@@ -22,7 +35,8 @@ export type McpConnection = {
   createdAt: string;
   expiresAt?: string;
   lastUsedAt?: string;
-  oauthClient?: { name: string; redirectUri: string; resource: string; offlineAccess: boolean };
+  oauthClient?: McpOAuthClient;
+  oauthClients?: McpOAuthSession[];
 };
 export type McpApproval = {
   id: string;
@@ -56,7 +70,7 @@ export type McpSnapshot = {
   approvals: McpApproval[];
   history: McpApproval[];
   nativeApprovals: Array<{ sessionId: string; approvals: AgentApproval[] }>;
-  oauth?: { id: string; name: string; redirectUri: string; resource: string; offlineAccess?: boolean };
+  oauth?: { id: string; name: string; redirectUri: string; resource: string; offlineAccess?: boolean; canRefresh: boolean };
 };
 
 // Only offer the current instance URL once its WebSocket is connected.

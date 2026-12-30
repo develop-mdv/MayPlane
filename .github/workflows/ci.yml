@@ -82,7 +82,7 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" | ssh -T -i "$ssh_dir/key" -p "$DEPLOY_PORT" -l "$DEPLOY_USER" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-            -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- "$DEPLOY_HOST"
+            -o ConnectTimeout=15 -o ConnectionAttempts=3 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- "$DEPLOY_HOST"
 
       - name: Verify public MCP and OAuth after deployment
         if: steps.revision.outputs.deploy == 'true' && vars.MAYPLANE_PUBLIC_URL != ''
@@ -97,13 +97,19 @@ jobs:
           async function check(path, status, method = 'GET') {
             const response = await fetch(base + path, {
               method, redirect: 'error', signal: AbortSignal.timeout(15000),
-              headers: { Accept: 'application/json, text/event-stream' },
+              headers: {
+                Accept: 'application/json, text/event-stream',
+                ...(path === '/healthz' ? { 'X-MayPlane-Expected-Revision': process.env.GITHUB_SHA } : {}),
+              },
             });
             assert.equal(response.status, status, method + ' ' + path + ' returned ' + response.status);
             console.log(method, path, status);
             return response;
           }
-          assert.equal((await (await check('/healthz', 200)).json()).ok, true);
+          const health = await check('/healthz', 200);
+          assert.equal((await health.json()).ok, true);
+          assert.equal(health.headers.get('x-mayplane-revision-match'), 'true', 'The running panel must match the tested commit');
+          console.log('Verified running revision', process.env.GITHUB_SHA);
           const metadata = '/.well-known/oauth-protected-resource/mcp';
           const resource = await (await check(metadata, 200)).json();
           assert.equal(resource.resource, base + '/mcp');

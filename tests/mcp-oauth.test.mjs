@@ -29,6 +29,7 @@ function fixture(t, base = relay) {
       db,
       active: (id) => owner.active && id === 'granted',
       ownerVersion: () => owner.version,
+      connectionExpiry: () => owner.deadline ?? Number.MAX_SAFE_INTEGER,
       panelUrl: () => panel,
     });
   const auth = makeServer();
@@ -101,8 +102,13 @@ function fixture(t, base = relay) {
     assert.match(next.hash, /^#mcp-authorize=[a-f0-9-]{36}$/);
     return next.hash.split('=')[1];
   }
-  function approve(id, params) {
-    const answer = auth.decide({ id, allow: true, connectionId: 'granted' });
+  function approve(id, params, allowRefresh) {
+    const answer = auth.decide({
+      id,
+      allow: true,
+      connectionId: 'granted',
+      allowRefresh,
+    });
     const next = new URL(answer.redirectUri);
     assert.equal(next.searchParams.get('iss'), base);
     assert.equal(next.searchParams.get('state'), params.state);
@@ -223,6 +229,7 @@ test('unapproved flows cannot issue tokens or redirect to an unregistered callba
     resource,
     redirectUri: callback,
     offlineAccess: true,
+    canRefresh: true,
   });
   assert.throws(
     () => auth.decide({ id, connectionId: 'unknown', allow: true }),
@@ -484,43 +491,158 @@ test('public registration throttling persists across restarts without evicting a
   );
 });
 
-test('consent immediately replaces the old token family and outstanding codes for the connection', async (t) => {
+test('one connection supports independent sessions, including two sign-ins by one client', async (t) => {
   const { auth, send, setup, ask, approve, resource } = fixture(t);
-  const old = await setup();
-  const issued = (await send(token, approve(await ask(old), old))).json;
-  assert.equal(auth.authenticate(issued.access_token, relay), 'granted');
-  assert.deepEqual(auth.clientsByConnection().get('granted'), {
-    name: 'Demo client',
-    redirectUri: callback,
-    resource,
-    offlineAccess: true,
-  });
-  const abandoned = approve(await ask(old), old);
-  assert.equal(auth.authenticate(issued.access_token, relay), null);
-  assert.equal(auth.clientsByConnection().size, 0);
+  const a = await setup();
+  const b = await setup({ client_name: 'Another client' });
+  const first = (await send(token, approve(await ask(a), a, true))).json;
+  const secondCode = approve(await ask(a), a, true);
+  const other = (await send(token, approve(await ask(b), b, true))).json;
+  const second = (await send(token, secondCode)).json;
+  const sessions = auth.clientsByConnection().get('granted');
+  assert.equal(sessions.length, 3);
+  assert.equal(new Set(sessions.map((s) => s.id)).size, 3);
+  assert.ok(
+    sessions.every(
+      (s) => s.resource === resource && s.offlineAccess && !s.expiresAt,
+    ),
+  );
+  assert.equal(sessions[1].name, 'Another client');
+  assert.doesNotMatch(JSON.stringify(sessions), /mpoa_|mpor_|_hash|client_id/);
+  const { grantId } = auth.resolve(second.access_token, relay);
+  auth.touch(grantId);
+  assert.ok(
+    auth
+      .clientsByConnection()
+      .get('granted')
+      .find((s) => s.id === grantId).lastUsedAt,
+  );
+  assert.throws(() => auth.revokeSession('other', grantId), { status: 404 });
+  auth.revokeSession('granted', grantId);
+  assert.equal(auth.authenticate(second.access_token, relay), null);
   assert.equal(
     (
       await send(token, {
         resource,
-        client_id: old.client_id,
+        client_id: a.client_id,
         grant_type: 'refresh_token',
-        refresh_token: issued.refresh_token,
+        refresh_token: second.refresh_token,
       })
     ).json.error,
     'invalid_grant',
   );
-  const current = await setup({ client_name: 'Replacement' });
-  current.scope = 'mcp';
-  const accepted = approve(await ask(current), current);
-  assert.equal((await send(token, abandoned)).json.error, 'invalid_grant');
-  const fresh = await send(token, accepted);
-  assert.equal(auth.authenticate(fresh.json.access_token, relay), 'granted');
-  assert.deepEqual(auth.clientsByConnection().get('granted'), {
-    name: 'Replacement',
-    redirectUri: callback,
+  for (const session of [first, other])
+    assert.equal(auth.authenticate(session.access_token, relay), 'granted');
+  assert.equal(auth.clientsByConnection().get('granted').length, 2);
+  auth.revoke('granted');
+  assert.equal(auth.clientsByConnection().size, 0);
+});
+
+test('owner-approved mcp-only refresh survives restarts, long idle periods and over 4096 rotations', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { auth, send, ask, setup, approve, makeServer, resource, db } =
+    fixture(t);
+  const params = await setup();
+  params.scope = 'mcp';
+  const id = await ask(params);
+  assert.equal(auth.info(id).canRefresh, true);
+  const session = (await send(token, approve(id, params, true))).json;
+  assert.equal(session.scope, 'mcp');
+  assert.equal(session.expires_in, 3600);
+  assert.match(session.refresh_token, /^mpor_/);
+  const initial = auth.resolve(session.access_token, relay);
+  t.mock.timers.tick(210 * 86400000);
+  const server = makeServer();
+  assert.equal(server.authenticate(session.access_token, relay), null);
+  db.prepare('UPDATE mcp_oauth_grants SET rotations=4096').run();
+  const refresh = {
+    grant_type: 'refresh_token',
+    client_id: params.client_id,
+    refresh_token: session.refresh_token,
     resource,
-    offlineAccess: false,
-  });
+  };
+  const renewed = await send(token, refresh, { server });
+  assert.equal(renewed.status, 200);
+  assert.equal(renewed.json.scope, 'mcp');
+  assert.equal(renewed.json.expires_in, 3600);
+  assert.notEqual(renewed.json.refresh_token, session.refresh_token);
+  assert.deepEqual(server.resolve(renewed.json.access_token, relay), initial);
+  const sibling = (await send(token, approve(await ask(params), params, true)))
+    .json;
+  assert.equal(
+    (await send(token, refresh, { server })).json.error,
+    'invalid_grant',
+  );
+  assert.equal(server.authenticate(renewed.json.access_token, relay), null);
+  assert.equal(server.authenticate(sibling.access_token, relay), 'granted');
+});
+
+test('renewal requires compatible registration, explicit consent and an active connection', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { auth, send, ask, setup, approve, owner, resource } = fixture(t);
+  const basic = await setup({ grant_types: ['authorization_code'] });
+  basic.scope = 'mcp';
+  const id = await ask(basic);
+  assert.equal(auth.info(id).canRefresh, false);
+  assert.throws(() => approve(id, basic, true), { status: 400 });
+  assert.equal(
+    (await send(token, approve(id, basic, false))).json.refresh_token,
+    undefined,
+  );
+  const params = await setup();
+  params.scope = 'mcp';
+  for (const flag of [false, undefined]) {
+    const session = (
+      await send(token, approve(await ask(params), params, flag))
+    ).json;
+    assert.equal(session.refresh_token, undefined);
+  }
+  owner.deadline = Date.now() + 3700000;
+  const short = (await send(token, approve(await ask(params), params, true)))
+    .json;
+  const rotate = (refresh_token) =>
+    send(token, {
+      grant_type: 'refresh_token',
+      client_id: params.client_id,
+      resource,
+      refresh_token,
+    });
+  t.mock.timers.tick(3600000);
+  const renewed = (await rotate(short.refresh_token)).json;
+  assert.equal(renewed.expires_in, 100);
+  t.mock.timers.tick(100000);
+  assert.equal(
+    (await rotate(renewed.refresh_token)).json.error,
+    'invalid_grant',
+  );
+  assert.equal(auth.authenticate(renewed.access_token, relay), null);
+});
+
+test('legacy grant migration preserves its original deadline and spent refresh tokens', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { db, send, ask, setup, approve, makeServer, resource } = fixture(t);
+  const params = await setup();
+  const first = (await send(token, approve(await ask(params), params))).json;
+  const rotate = {
+    grant_type: 'refresh_token',
+    resource,
+    client_id: params.client_id,
+    refresh_token: first.refresh_token,
+  };
+  const current = (await send(token, rotate)).json;
+  db.exec(
+    'DROP TABLE mcp_oauth_activity; CREATE UNIQUE INDEX old_unique_connection ON mcp_oauth_grants(connection_id)',
+  );
+  const upgraded = makeServer();
+  const [legacy] = upgraded.clientsByConnection().get('granted');
+  assert.equal(Date.parse(legacy.expiresAt), Date.now() + 30 * 86400000);
+  assert.equal(upgraded.authenticate(current.access_token, relay), 'granted');
+  assert.equal(
+    (await send(token, rotate, { server: upgraded })).json.error,
+    'invalid_grant',
+  );
+  assert.equal(upgraded.authenticate(current.access_token, relay), null);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
 test('HTTP OAuth consent requires owner CSRF; the resulting scoped bearer cannot use the panel API', async (t) => {
@@ -534,7 +656,14 @@ test('HTTP OAuth consent requires owner CSRF; the resulting scoped bearer cannot
     {},
   );
   const origins = [];
-  const app = createApp({ store, origins, ownerAuth: true, engine: {} });
+  const revision = 'a'.repeat(40);
+  const app = createApp({
+    store,
+    origins,
+    ownerAuth: true,
+    engine: {},
+    revision,
+  });
   t.after(async () => {
     app.terminals.close();
     app.hub.close();
@@ -544,6 +673,16 @@ test('HTTP OAuth consent requires owner CSRF; the resulting scoped bearer cannot
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + app.server.address().port;
+  for (const expected of ['', 'b'.repeat(40), revision]) {
+    const health = await fetch(base + '/healthz', {
+      headers: expected ? { 'X-MayPlane-Expected-Revision': expected } : {},
+    });
+    assert.equal(
+      health.headers.get('x-mayplane-revision-match'),
+      expected === revision ? 'true' : null,
+    );
+    assert.deepEqual(await health.json(), { ok: true });
+  }
   const resource = base + '/mcp';
   origins.push(base);
   const ownerApi = '/api/hub/mcp';
@@ -617,7 +756,12 @@ test('HTTP OAuth consent requires owner CSRF; the resulting scoped bearer cannot
     headers: ownerHeaders,
   });
   assert.equal((await pending.json()).oauth.redirectUri, callback);
-  const grant = { id, connectionId: connection.id, allow: true };
+  const grant = {
+    id,
+    connectionId: connection.id,
+    allow: true,
+    allowRefresh: true,
+  };
   const decide = ownerApi + '/authorize';
   assert.equal(
     (await json(decide, grant, { origin: base, cookie })).status,
@@ -640,7 +784,9 @@ test('HTTP OAuth consent requires owner CSRF; the resulting scoped bearer cannot
     }),
   });
   assert.equal(response.status, 200);
-  const authorization = 'Bearer ' + (await response.json()).access_token;
+  const credentials = await response.json();
+  assert.ok(credentials.refresh_token);
+  const authorization = 'Bearer ' + credentials.access_token;
   const headers = { authorization };
   const tools = await json('/mcp', rpc, headers);
   assert.equal(tools.status, 200);
@@ -648,6 +794,29 @@ test('HTTP OAuth consent requires owner CSRF; the resulting scoped bearer cannot
   assert.ok(names.includes('list_servers'));
   assert.ok(!names.includes('server_exec'));
   assert.equal((await fetch(base + ownerApi, { headers })).status, 401);
+  const state = await (
+    await fetch(base + ownerApi, { headers: ownerHeaders })
+  ).json();
+  const session = state.connections[0].oauthClients[0];
+  assert.ok(session.offlineAccess && session.lastUsedAt);
+  assert.ok(!JSON.stringify(state).includes(credentials.refresh_token));
+  const sessionUrl =
+    base +
+    ownerApi +
+    '/connections/' +
+    connection.id +
+    '/sessions/' +
+    session.id;
+  const remove = (headers) =>
+    fetch(sessionUrl, {
+      method: 'DELETE',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  assert.equal((await remove({ origin: base, cookie })).status, 403);
+  assert.equal((await remove(headers)).status, 401);
+  assert.equal((await remove(ownerHeaders)).status, 200);
+  assert.equal((await json('/mcp', rpc, headers)).status, 401);
   const revoked = await fetch(
     base + ownerApi + '/connections/' + connection.id,
     {

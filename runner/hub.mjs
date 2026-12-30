@@ -2237,6 +2237,7 @@ export function createHub(
         machineId: m.id,
         ...(location ? { serviceId: body.serviceId } : {}),
         ...(delegated ? { mcpConnectionId: delegated.id, mcpConnectionName: delegated.name } : {}),
+        ...(delegated?.grantId ? { mcpGrantId: delegated.grantId } : {}),
         ...(delegated && body.agentMode ? { agentMode: body.agentMode } : {}),
         ...(sshTarget ? { sshTarget } : {}),
         cwd: projectPath(p?.path || location?.cwd || (!location && body.cwd) || (await resolveHome(m)), m.platform || 'linux'),
@@ -2745,7 +2746,8 @@ export function createHub(
         if (delegated) {
           delegated.check();
           assert(
-            s.mcpConnectionId === delegated.id && !s.nativeSource && !s.autoApprove &&
+            s.mcpConnectionId === delegated.id && s.mcpGrantId === delegated.grantId &&
+            !s.nativeSource && !s.autoApprove &&
             !s.serviceDrafting && !body.message.trim().startsWith('/') &&
             (s.agentMode === undefined || mcpAgentModes(s.provider).includes(s.agentMode)),
             'Для этой задачи нужен отдельный обычный чат без автоподтверждения.', 403,

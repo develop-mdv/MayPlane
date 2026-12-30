@@ -140,7 +140,14 @@ function chatBinding(chat) {
     chat.serviceDrafting,
     chat.nativeSource,
     chat.mcpConnectionId,
+    ...(chat.mcpGrantId ? [chat.mcpGrantId] : []),
   ];
+}
+
+// A refreshed bearer keeps its grant. A second login (even by the same
+// client) cannot inherit another session's tasks or a static token's tasks.
+function ownsTask(c, chat) {
+  return chat.mcpConnectionId === c.id && chat.mcpGrantId === c.grantId;
 }
 
 export function createMcpTools({
@@ -281,7 +288,7 @@ export function createMcpTools({
     if (serverId && !readable(c, serverId)) unavailable();
     const m = serverId && store.get('servers', serverId);
     if (serverId && !m) unavailable();
-    if (chat && key !== 'get_chat_messages' && chat.mcpConnectionId !== c.id)
+    if (chat && key !== 'get_chat_messages' && !ownsTask(c, chat))
       unavailable();
     if (['send_message', 'get_task_result'].includes(key) && !chat.mcpTurn)
       unavailable();
@@ -397,7 +404,12 @@ export function createMcpTools({
       (!a.serverId || a.serverId === x.machineId) &&
       (!a.projectId || a.projectId === x.projectId);
     const invoke = (path, body, method = 'POST', verify = check) =>
-      dispatch(path, method, body, { id: c.id, name: c.name, check: verify });
+      dispatch(path, method, body, {
+        id: c.id,
+        name: c.name,
+        grantId: c.grantId,
+        check: verify,
+      });
     const secrets = Object.values(m?.secret || {}).filter(
       (x) => typeof x === 'string',
     );
@@ -489,10 +501,7 @@ export function createMcpTools({
           })),
           tasks: page(
             records('session').filter(
-              (x) =>
-                scope(x) &&
-                x.mcpConnectionId === c.id &&
-                active.includes(x.status),
+              (x) => scope(x) && ownsTask(c, x) && active.includes(x.status),
             ),
             a,
             (s) => chatCard(s, true),
@@ -559,7 +568,7 @@ export function createMcpTools({
               check();
               const current = record(c, s.id, 'session');
               if (
-                current.mcpConnectionId !== c.id ||
+                !ownsTask(c, current) ||
                 digest(chatBinding(current)) !== expected
               )
                 unavailable();

@@ -51,6 +51,7 @@ import { sameSshConnectionSlot } from '../lib/machine-connection.mjs';
 
 export function createApp({
   store,
+  revision,
   token,
   origins = [],
   publicUrl = '',
@@ -128,6 +129,8 @@ export function createApp({
       res.writeHead(auth && !auth.configured() ? 503 : 200, {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
+        ...(revision && req.headers['x-mayplane-expected-revision'] === revision
+          ? { 'X-MayPlane-Revision-Match': 'true' } : {}),
       });
       return res.end(JSON.stringify({ ok: !auth || auth.configured() }));
     }
