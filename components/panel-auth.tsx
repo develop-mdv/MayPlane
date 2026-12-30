@@ -21,6 +21,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { panelCsrf, setPanelCsrf } from '@/lib/panel-session';
+import { panelJson } from '@/lib/panel-request';
 import { CopyButton, ErrorText, Field, Submit } from './hub-ui';
 
 type OwnerSession = {
@@ -48,7 +49,7 @@ async function authRequest<T = OwnerSession>(
   path: string,
   body?: Record<string, string>,
 ): Promise<T> {
-  const response = await fetch('/api/auth/' + path, {
+  return panelJson<T>('/api/auth/' + path, {
     method: body ? 'POST' : 'GET',
     credentials: 'same-origin',
     cache: 'no-store',
@@ -56,12 +57,7 @@ async function authRequest<T = OwnerSession>(
       ? { 'Content-Type': 'application/json', 'X-MayPlane-CSRF': panelCsrf() }
       : {},
     ...(body ? { body: JSON.stringify(body) } : {}),
-    signal: AbortSignal.timeout(20000),
-  });
-  const value = (await response.json()) as OwnerSession & { error?: string };
-  if (!response.ok)
-    throw new Error(value.error || 'Failed to contact the panel');
-  return value as T;
+  }, 20000);
 }
 
 export function PanelAuth({ children }: { children: ReactNode }) {
@@ -89,20 +85,40 @@ export function PanelAuth({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     let active = true;
+    let checking = false;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout>;
     const check = () => {
-      void refresh().catch((e: Error) => {
-        if (active) setError(e.message);
-      });
+      if (checking) return;
+      checking = true;
+      clearTimeout(timer);
+      // Only the session GET is retried. Never repeat login or credential changes.
+      const request = refresh();
+      const expected = generation.current;
+      void request
+        .then(() => { failures = 0; })
+        .catch((e: Error & { status?: number }) => {
+          if (!active || expected !== generation.current) return;
+          const denied = e.status && e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status);
+          failures = denied ? 0 : failures + 1;
+          if (denied || failures > 1) setError(e.message);
+        })
+        .finally(() => {
+          checking = false;
+          if (active) timer = setTimeout(check, failures
+            ? Math.min(15000, 1000 * 2 ** Math.min(failures - 1, 4))
+            : 60000);
+        });
     };
-    const initial = setTimeout(check, 0);
-    const timer = setInterval(check, 60000);
+    timer = setTimeout(check, 0);
     window.addEventListener('mayplane:unauthorized', check);
+    window.addEventListener('online', check);
     return () => {
       active = false;
       invalidate();
-      clearTimeout(initial);
-      clearInterval(timer);
+      clearTimeout(timer);
       window.removeEventListener('mayplane:unauthorized', check);
+      window.removeEventListener('online', check);
       setPanelCsrf('');
     };
   }, [refresh, invalidate]);

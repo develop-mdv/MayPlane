@@ -28,6 +28,7 @@ import {
   LockKeyhole,
 } from 'lucide-react';
 import { useChatHistory } from '@/hooks/use-chat-history';
+import { timeoutMessage } from '@/lib/panel-request';
 import { WindowedList } from './windowed-list';
 import { ChatRow, type MessageEdit } from './chat-row';
 import { useBrowserDictation } from '@/hooks/use-browser-dictation';
@@ -801,6 +802,7 @@ export function AgentChat({
   }, [api, customizeServiceId, sessionId]);
   const currentDetail = detail?.id === session?.id ? detail : null;
   const live = currentDetail || session;
+  const agentError = live?.authError || currentDetail?.errorMessage || '';
   const drafting = !!live?.serviceDrafting;
   const harnessEnabled = live?.harnessEnabled === true;
   const delegated = live?.mcpTurn === true && activeSession(live);
@@ -1310,8 +1312,12 @@ export function AgentChat({
           }
         }}
       >
-        {session && !currentDetail && !detailError ? (
-          <output className="workspace-loading"><LoaderCircle className="spin" size={18} />{' ' + t('Loading messages…')}</output>
+        {session && !currentDetail ? (
+          detailError ? (
+            <div className="workspace-loading"><ErrorText error={detailError} /></div>
+          ) : (
+            <output className="workspace-loading"><LoaderCircle className="spin" size={18} />{' ' + t('Loading messages…')}</output>
+          )
         ) : !messages.length && !batches.length && !customizations.length && !currentDetail?.approvals.length && !activeSession(live) && !detailError ? (
           <div className="chat-welcome">
             <div className="welcome-mark">
@@ -1465,7 +1471,9 @@ export function AgentChat({
             error={
               missingCustomization ? t('The card is not available from this chat.') : commandUnavailable
                 ? t('The /services command is available after updating the MayPlane server part.')
-                : error || detailError || live?.authError || currentDetail?.errorMessage || ''
+                : error || (currentDetail && detailError) || (timeoutMessage(agentError)
+                    ? t('The agent did not respond in time. Check the last message before trying again.')
+                    : agentError)
             }
           />
           <ErrorText error={dictation.error} />

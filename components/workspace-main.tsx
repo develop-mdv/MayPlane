@@ -38,6 +38,7 @@ import {
   SquarePen,
   Terminal,
   LoaderCircle,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { Dialog as Drawer } from '@base-ui/react/dialog';
@@ -238,11 +239,13 @@ export default function WorkspaceMain() {
   const sectionName =
     t([...sections, approvals, settings].find((item) => item.id === view)?.label || settings.label);
   const ownerName = owner.user?.username || t('Owner');
-  const connectionLabel = ws.initializing
-    ? t('Connection…')
-    : connected
-      ? t('Panel online')
-      : t('No connection');
+  const connectionLabel = ws.reconnecting
+    ? t('Reconnecting…')
+    : ws.initializing
+      ? t('Connection…')
+      : connected
+        ? t('Panel online')
+        : t('No connection');
   const listLoading =
     (ws.initializing && !ws.error) || (connected && !hub.ready && !hub.error);
   const closeToast = useCallback(() => setToast(''), []);
@@ -679,7 +682,7 @@ export default function WorkspaceMain() {
             <span className="owner-summary">
               <strong>{ownerName}</strong>
               <small>
-                <i className={connected ? 'live-dot' : 'offline-dot'} />
+                <i className={connected && !ws.reconnecting ? 'live-dot' : 'offline-dot'} />
                 {connectionLabel}
               </small>
             </span>
@@ -778,7 +781,7 @@ export default function WorkspaceMain() {
                     >
                       <settings.icon size={18} />
                       <i
-                        className={`rail-status ${connected ? 'live-dot' : 'offline-dot'}`}
+                        className={`rail-status ${connected && !ws.reconnecting ? 'live-dot' : 'offline-dot'}`}
                         aria-hidden="true"
                       />
                       {navigationExpanded && <span>{t(settings.label)}</span>}
@@ -846,6 +849,19 @@ export default function WorkspaceMain() {
             )}
           </div>
           <div className="header-actions">
+            {ws.reconnecting && (
+              <output className="panel-reconnect">
+                <button
+                  type="button"
+                  title={t('Retry connection now')}
+                  aria-label={t('Reconnecting…') + ' ' + t('Retry connection now')}
+                  onClick={ws.feed.retry}
+                >
+                  <WifiOff aria-hidden="true" size={15} />
+                  <span>{t('Reconnecting…')}</span>
+                </button>
+              </output>
+            )}
             {mobile && !inConversation && view !== 'approvals' && (
               <button type="button" className="icon-button mobile-approvals"
                 aria-label={approvalsLabel} title={approvalsLabel}
@@ -978,7 +994,7 @@ export default function WorkspaceMain() {
         )}
         {error && (
           <div className="connection-banner" role="alert">
-            <span>{error}</span>
+            <span>{t(error)}</span>
             <button aria-label={t('Closing the mistake')} onClick={() => setError('')}>
               <X size={15} />
             </button>

@@ -546,6 +546,25 @@ button {
 .header-actions {
   gap: 8px;
 }
+.workspace-app .panel-reconnect button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--type-caption);
+  white-space: nowrap;
+}
+.workspace-app .panel-reconnect button:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+@media (max-width: 1250px) {
+  .panel-reconnect button span { display: none; }
+}
 .private-label {
   display: flex;
   align-items: center;
