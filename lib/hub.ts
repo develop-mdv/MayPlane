@@ -56,6 +56,8 @@ export type AgentSession = {
   id: string;
   mcpConnectionName?: string;
   mcpTurn?: boolean;
+  mcpTurnId?: string;
+  mcpAutoApprove?: boolean;
   pendingApprovalCount?: number;
   projectId: string | null;
   serviceId?: string;

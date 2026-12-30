@@ -700,6 +700,71 @@ test('editing starts a new native chat with text before the selected message', a
     });
 });
 
+test('MCP auto-approval selects only one-time ACP actions on the approved turn', async (t) => {
+  for (const provider of ['claude', 'opencode'])
+    await t.test(provider, async (t) => {
+      const { session, mcp, processes, request, store } = await fixture(t, provider, undefined, {
+        nativeModes: true, transport: 'connector',
+      });
+      const connection = { id: randomUUID(), name: 'External agent', check() {} };
+      const chat = await mcp.dispatch('sessions', 'POST', {
+        machineId: session.machineId, provider, accountId: null,
+        agentMode: provider === 'claude' ? 'default' : 'plan',
+      }, connection);
+      const url = '/sessions/' + chat.id;
+      const read = () => store.get('settings', chat.id);
+      const until = async (condition) => {
+        const timeout = AbortSignal.timeout(5000);
+        while (!condition()) {
+          timeout.throwIfAborted();
+          await new Promise(setImmediate);
+        }
+      };
+      await mcp.dispatch('sessions/' + chat.id + '/message', 'POST', { message: 'Inspect the change' }, {
+        ...connection, turn: { connectionId: connection.id, autoApprove: true, checkActive() {} },
+      });
+      const prompts = () => processes.at(-1)?.calls.filter((m) => m.method === 'session/prompt');
+      await until(() => prompts()?.length === 1);
+      const agent = processes.at(-1);
+      agent.emit(permission('eligible', false));
+      assert.deepEqual(agent.calls.filter((m) => m.id === 'eligible').map((m) => m.result), [
+        { outcome: { outcome: 'selected', optionId: 'once' } },
+      ]);
+      assert.deepEqual(read().secret.approvals, []);
+
+      const tagged = permission('tagged', false);
+      tagged.params.toolCall = { _meta: provider === 'claude'
+        ? { claudeCode: { toolName: 'AskUserQuestion' } }
+        : { 'opencode/child-session': { id: 'child', title: 'Helper' } } };
+      agent.emit(tagged);
+      // Reusing the same pending RPC id with an eligible action must not
+      // answer the original prompt automatically.
+      agent.emit(permission('tagged', false));
+      agent.emit(permission('persistent-only', false, false));
+      const missing = permission('unidentified', false);
+      delete missing.params.sessionId;
+      agent.emit(missing);
+      const pending = read().secret.approvals;
+      assert.deepEqual(pending.map((a) => a.id), ['tagged', 'persistent-only', 'unidentified']);
+      for (const { id, version } of pending) {
+        assert.ok(!agent.calls.some((m) => m.id === id));
+        await request(url + '/approval', 'POST', { id, version, decision: 'no' });
+      }
+      agent.reply(prompts()[0].id, { stopReason: 'end_turn' });
+      await until(() => read().status === 'idle');
+      assert.equal(read().mcpAutoApprove, undefined);
+      assert.equal(read().mcpTurnId, undefined);
+      assert.notEqual(read().autoApprove, true);
+
+      await request(url + '/message', 'POST', { message: 'Owner follow-up' });
+      await until(() => prompts()?.length === 2);
+      agent.emit(permission('manual', false));
+      assert.deepEqual(read().secret.approvals.map((a) => a.id), ['manual']);
+      assert.ok(!agent.calls.some((m) => m.id === 'manual'));
+      await request(url + '/stop', 'POST');
+    });
+});
+
 test('MCP validates live ACP modes and model before prompting and interrupts permission bypass', async (t) => {
   const acp = {};
   const { session, mcp, processes, store } = await fixture(t, 'claude', undefined, {

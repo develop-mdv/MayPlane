@@ -409,6 +409,7 @@ export function createMcpTools({
         name: c.name,
         grantId: c.grantId,
         check: verify,
+        turn: ctx.turn,
       });
     const secrets = Object.values(m?.secret || {}).filter(
       (x) => typeof x === 'string',

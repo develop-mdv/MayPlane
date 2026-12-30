@@ -8,6 +8,9 @@ const minute = 60_000;
 const iso = (ms) => new Date(ms).toISOString();
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const maxResult = 300_000;
+const startsTurn = (item) =>
+  item.category === 'delegate' &&
+  ['create_task', 'send_message'].includes(item.tool);
 
 export function createMcpAccess({
   store,
@@ -143,6 +146,7 @@ export function createMcpAccess({
     );
     for (const item of controllers.values())
       if (item.connectionId === id) item.abort();
+    hub.revokeTurnAccess?.((turn) => turn.connectionId === id);
     clean();
   }
   function decode(row) {
@@ -166,7 +170,13 @@ export function createMcpAccess({
       grantId: _grantId,
       ...view
     } = item;
-    return { ...view, parameters: { ..._args, ...item.parameters } };
+    return {
+      ...view,
+      ...(item.status === 'pending' && startsTurn(item)
+        ? { allowAutoApproveTurn: true }
+        : {}),
+      parameters: { ..._args, ...item.parameters },
+    };
   }
   function externalView(item) {
     return {
@@ -253,11 +263,25 @@ export function createMcpAccess({
     controller.relayResource = item.relayResource;
     controller.grantId = c.grantId;
     controllers.set(id, controller);
+    const checkGrant = () => {
+      controller.signal.throwIfAborted();
+      checkActive(c);
+    };
     const ctx = {
       signal: controller.signal,
+      // Only the owner's decision supplies this flag. The agent can outlive
+      // this HTTP operation, so recheck its grant on every automatic decision.
+      turn: startsTurn(item)
+        ? {
+            connectionId: c.id,
+            grantId: c.grantId,
+            relayResource: item.relayResource,
+            autoApprove: item.autoApproveTurn === true,
+            checkActive: checkGrant,
+          }
+        : undefined,
       check() {
-        controller.signal.throwIfAborted();
-        checkActive(c);
+        checkGrant();
         // The freshly validated target can be reused only on the synchronous
         // first call. Re-resolve it after any wait, including owner review.
         const current = initial || tools.prepare(c, tool, args);
@@ -316,7 +340,7 @@ export function createMcpAccess({
     checkActive(c);
     return item;
   }
-  async function decide(id, { decision, minutes }) {
+  async function decide(id, { decision, minutes, autoApproveTurn }) {
     assert(['accept', 'decline'].includes(decision), 'Выберите решение');
     clean();
     const row = db
@@ -340,15 +364,23 @@ export function createMcpAccess({
         (minutes === 30 && item.allowTemporary && decision === 'accept'),
       'Недопустимое временное разрешение',
     );
+    assert(
+      autoApproveTurn === undefined ||
+        (typeof autoApproveTurn === 'boolean' &&
+          decision === 'accept' &&
+          startsTurn(item)),
+      'Автоаппрув доступен только при подтверждении задачи или сообщения агенту.',
+    );
+    if (autoApproveTurn === true) item.autoApproveTurn = true;
     const status = decision === 'accept' ? 'running' : 'denied';
     // Claim exactly once, synchronously before starting any I/O. A crash
     // produces an indeterminate failure at startup and never replays a write.
     assert(
       db
         .prepare(
-          "UPDATE mcp_requests SET status=? WHERE id=? AND status='pending' AND expires>?",
+          "UPDATE mcp_requests SET status=?,payload=? WHERE id=? AND status='pending' AND expires>?",
         )
-        .run(status, id, Date.now()).changes,
+        .run(status, encryptJson(item), id, Date.now()).changes,
       'Запрос уже закрыт',
       409,
     );
@@ -374,6 +406,7 @@ export function createMcpAccess({
     }
     for (const controller of controllers.values())
       if (matches(controller)) controller.abort();
+    hub.revokeTurnAccess?.(matches);
   }
   function cancelRelay(resource) {
     cancelWhere((request) => request.relayResource === resource);
@@ -507,6 +540,7 @@ export function createMcpAccess({
     close() {
       stopped = true;
       for (const controller of controllers.values()) controller.abort();
+      hub.revokeTurnAccess?.(() => true);
     },
   };
 }
