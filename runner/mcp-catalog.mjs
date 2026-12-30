@@ -155,7 +155,7 @@ add(
 );
 add(
   'create_task',
-  'Start a native agent in a new visible MayPlane chat. Specify projectId OR serverId (home directory). For deployment or configuration describe the exact intended change. Owner review required.',
+  'Start a native agent in a new visible MayPlane chat. Specify projectId OR serverId (home directory). For deployment or configuration describe the exact intended change. Owner review required. Only the owner can enable automatic tool approvals for this turn in MayPlane.',
   {
     projectId: id,
     serverId: id,
@@ -175,7 +175,7 @@ add(
 );
 add(
   'send_message',
-  'Continue a chat started by this connection. Owner review required.',
+  'Continue a chat started by this connection. Owner review required. Automatic tool approvals do not carry over from a previous turn.',
   { chatId: id, message },
   ['chatId', 'message'],
   'delegate',

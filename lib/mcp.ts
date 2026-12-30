@@ -52,6 +52,8 @@ export type McpApproval = {
   createdAt: string;
   expiresAt: string;
   allowTemporary?: boolean;
+  allowAutoApproveTurn?: boolean;
+  autoApproveTurn?: boolean;
   chatId?: string;
   error?: string;
 };

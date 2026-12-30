@@ -703,7 +703,10 @@ export function AgentChat({
   const [sharedFields, setSharedFields] = useState<ChatServiceFieldSelection | null>(null);
   const [nativeMode, setNativeMode] = useState('workspace-write');
   const [changingExecution, setChangingExecution] = useState(false);
-  const [autoApproveDialog, setAutoApproveDialog] = useState<string | null>(null);
+  const [autoApproveDialog, setAutoApproveDialog] = useState<{
+    sessionId: string;
+    mcpTurnId?: string;
+  } | null>(null);
   const [executionError, setExecutionError] = useState('');
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [editing, setEditing] = useState<MessageEdit | null>(null);
@@ -806,7 +809,13 @@ export function AgentChat({
   const drafting = !!live?.serviceDrafting;
   const harnessEnabled = live?.harnessEnabled === true;
   const delegated = live?.mcpTurn === true && activeSession(live);
-  const autoApprove = !delegated && live?.autoApprove === true;
+  const mcpTurnId = delegated ? live.mcpTurnId : undefined;
+  const autoApprove = delegated ? live.mcpAutoApprove === true : live?.autoApprove === true;
+  const canChangeApprovals = !delegated || !!mcpTurnId;
+  const confirmingAutoApprove = !!autoApproveDialog && canChangeApprovals &&
+    autoApproveDialog.sessionId === sessionId && autoApproveDialog.mcpTurnId === mcpTurnId;
+  // A confirmation opened in a different turn must never apply to this one.
+  if (autoApproveDialog && !confirmingAutoApprove) setAutoApproveDialog(null);
   const executionDisabled = disabled || changingExecution || !!session?.archived;
   const chatBusy =
     executionDisabled ||
@@ -973,12 +982,17 @@ export function AgentChat({
   ) {
     if (!session || executionDisabled) return;
     const enablingAuto = key === 'autoApprove' && value;
+    if (key === 'autoApprove' && (!canChangeApprovals || (value && !confirmingAutoApprove))) return;
     setChangingExecution(true);
     setExecutionError('');
     try {
       await hub.mutate<AgentSession>(
         `/sessions/${session.id}/execution`,
-        { [key]: value, ...(enablingAuto ? { confirmAutoApprove: true } : {}) },
+        {
+          [key]: value,
+          ...(enablingAuto ? { confirmAutoApprove: true } : {}),
+          ...(key === 'autoApprove' && mcpTurnId ? { mcpTurnId } : {}),
+        },
         'PATCH',
       );
       await reload();
@@ -990,10 +1004,10 @@ export function AgentChat({
     }
   }
   function chooseAutoApprove(automatic: boolean) {
-    if (!session || automatic === autoApprove) return;
+    if (!session || !canChangeApprovals || automatic === autoApprove) return;
     if (automatic) {
       setExecutionError('');
-      setAutoApproveDialog(session.id);
+      setAutoApproveDialog({ sessionId: session.id, mcpTurnId });
     } else void changeExecution('autoApprove', false);
   }
   async function clearServiceCard() {
@@ -1196,15 +1210,17 @@ export function AgentChat({
           onAttach={(selection) => { setSharedFields(selection); setFieldPickerOpen(false); }}
           onClose={() => setFieldPickerOpen(false)} />
       )}
-      {session && autoApproveDialog === session.id && (
+      {session && confirmingAutoApprove && (
         <Modal
-          title={t('Turn on auto-approve?')}
+          title={delegated ? t('Turn on auto-approve for this MCP turn?') : t('Turn on auto-approve?')}
           description={t('New eligible tool requests will be approved once per action. Open requests, SSH actions, and sign-ins still need your response.')}
           onClose={() => {
             if (!changingExecution) setAutoApproveDialog(null);
           }}
         >
-          {session.mcpConnectionName && (
+          {delegated ? (
+            <p className="mcp-warning">{t('Even in read-only mode, auto-approved commands can run with the machine user’s permissions and change files outside the project. The next MCP message needs separate approval.')}</p>
+          ) : session.mcpConnectionName && (
             <p className="mcp-warning">{t('External clients cannot send new tasks to this chat while auto-approve is on.')}</p>
           )}
           <ErrorText error={executionError} />
@@ -1218,7 +1234,7 @@ export function AgentChat({
             <button
               className="hub-button auto-approve-confirm"
               type="button"
-              disabled={executionDisabled || delegated}
+              disabled={executionDisabled}
               onClick={() => void changeExecution('autoApprove', true)}
             >
               {changingExecution ? t('Enabling…') : t('Enable auto-approve')}
@@ -1480,7 +1496,7 @@ export function AgentChat({
           {live?.authError && (
             <button className="hub-button" type="button" onClick={onAccounts}>{t('Connect the account in the settings')}</button>
           )}
-          {autoApproveDialog !== session.id && <ErrorText error={executionError} />}
+          {!confirmingAutoApprove && <ErrorText error={executionError} />}
           <div className="composer-entry">
             {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The file picker provides the keyboard alternative to dropping files. */}
             <form
@@ -1782,7 +1798,7 @@ export function AgentChat({
                         data-auto={autoApprove} disabled={executionDisabled}
                         title={t('Action approvals')} aria-label={t('Action approvals')}>
                         {autoApprove ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
-                        <span>{live?.agentMode ? t(agentModeLabel(live.agentMode))
+                        <span>{!delegated && live?.agentMode ? t(agentModeLabel(live.agentMode))
                           : autoApprove ? t('Auto-approve') : t('Ask first')}</span>
                         <ChevronDown size={12} />
                       </PopoverTrigger>
@@ -1799,7 +1815,7 @@ export function AgentChat({
                           {([false, true] as const).map((automatic) => (
                             <button type="button" key={String(automatic)}
                               aria-pressed={automatic === autoApprove}
-                              disabled={automatic && delegated}
+                              disabled={!canChangeApprovals}
                               onClick={() => {
                                 setPermissionsOpen(false);
                                 chooseAutoApprove(automatic);
@@ -1808,7 +1824,9 @@ export function AgentChat({
                               <span>
                                 <strong>{automatic ? t('Auto-approve') : t('Ask first')}</strong>
                                 <small>{automatic
-                                  ? delegated ? t('MCP tasks require manual approval.') : t('Approve eligible one-time tool requests automatically.')
+                                  ? !canChangeApprovals ? t('MCP tasks require manual approval.')
+                                    : delegated ? t('Approve new one-time tool requests until this turn ends.')
+                                    : t('Approve eligible one-time tool requests automatically.')
                                   : t('Review each action that needs permission.')}</small>
                               </span>
                               {automatic === autoApprove && <Check size={15} />}

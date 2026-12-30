@@ -14,13 +14,28 @@ import { openStore } from '../runner/store.mjs';
 
 // Exercise the real session lifecycle and AgentRpc framing without a model,
 // paid account, local CLI, network listener or commands on a target machine.
-function codex(calls) {
+function codex(calls, { secondCommand, unboundFirst } = {}) {
   const events = new EventEmitter();
   const input = new PassThrough();
   const stdout = new PassThrough();
   const emit = (packet) => stdout.write(JSON.stringify(packet) + '\n');
   const threadId = 'fake-native-thread';
   let turn = 0;
+  const request = (id) =>
+    setImmediate(() =>
+      emit({
+        id,
+        method: 'item/commandExecution/requestApproval',
+        params: {
+          threadId,
+          turnId:
+            unboundFirst && id === 'request-' + turn
+              ? undefined
+              : 'turn-' + turn,
+          command: 'git status --short',
+        },
+      }),
+    );
   input.on('data', (bytes) => {
     const packet = JSON.parse(bytes.toString());
     calls.push(packet);
@@ -63,18 +78,14 @@ function codex(calls) {
       case 'turn/start': {
         const turnId = 'turn-' + ++turn;
         reply({ turn: { id: turnId } });
-        return setImmediate(() =>
-          emit({
-            id: 'request-' + turn,
-            method: 'item/commandExecution/requestApproval',
-            params: { threadId, turnId, command: 'git status --short' },
-          }),
-        );
+        return request('request-' + turn);
       }
       case 'turn/interrupt':
         return reply({});
       default:
         if (!packet.method && packet.result?.decision === 'accept') {
+          if (secondCommand && packet.id === 'request-' + turn)
+            return request('next-' + turn);
           const turnId = 'turn-' + turn;
           setImmediate(() => {
             emit({
@@ -120,7 +131,7 @@ function codex(calls) {
   };
 }
 
-async function fixture(t, { grantActive, ...options } = {}) {
+async function fixture(t, { grantActive, agent, ...options } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mayplane-mcp-delegate-'));
   const store = openStore(dir, randomBytes(32));
   const machineId = randomUUID();
@@ -147,7 +158,7 @@ async function fixture(t, { grantActive, ...options } = {}) {
       }
       assert.equal(options.operation, 'agent');
       assert.equal(options.provider, 'codex');
-      return codex(calls);
+      return codex(calls, agent);
     },
   });
   const access = createMcpAccess({
@@ -163,11 +174,11 @@ async function fixture(t, { grantActive, ...options } = {}) {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const owner = async (path, body) => {
+  const owner = async (path, body, method = body ? 'POST' : 'GET') => {
     let response;
     const ok = await hub.handle(
       '/api/hub' + path,
-      body ? 'POST' : 'GET',
+      method,
       body || {},
       (value) => {
         response = value;
@@ -496,6 +507,7 @@ test('delegated tasks are real project chats with distinct owner, native and res
   assert.equal((await status()).status, 'approval');
   await approve(stop);
   assert.equal((await status()).status, 'interrupted');
+  assert.equal((await owner(path)).mcpTurnId, undefined);
   assert.ok(
     calls.some(
       (x) => x.method === 'turn/interrupt' && x.params.turnId === 'turn-2',
@@ -503,6 +515,171 @@ test('delegated tasks are real project chats with distinct owner, native and res
   );
   assert.equal(access.snapshot().nativeApprovals.length, 0);
 });
+
+test('only an owner accepting a specific task can grant turn auto-approval', async (t) => {
+  const { task, access, call, calls } = await fixture(t);
+  for (const field of ['autoApprove', 'autoApproveTurn', 'mcpAutoApprove'])
+    await assert.rejects(call('create_task', { ...task, [field]: true }));
+  const pending = await call('create_task', task);
+  for (const decision of [
+    { decision: 'decline', autoApproveTurn: true },
+    { decision: 'accept', autoApproveTurn: 'true' },
+    { decision: 'accept', autoApproveTurn: true, minutes: 30 },
+  ])
+    await assert.rejects(access.decide(pending.operationId, decision));
+  const models = await call('list_models', {
+    projectId: task.projectId,
+    provider: task.provider,
+  });
+  const request = access
+    .snapshot()
+    .approvals.find((x) => x.id === models.operationId);
+  assert.notEqual(request.allowAutoApproveTurn, true);
+  await assert.rejects(
+    access.decide(models.operationId, {
+      decision: 'accept',
+      autoApproveTurn: true,
+    }),
+  );
+  assert.equal(access.pendingCount(), 2);
+  assert.equal(calls.length, 0);
+});
+
+function waitForChat(owner, path, ...statuses) {
+  return until(
+    () => owner(path),
+    (x) => statuses.includes(x.status),
+  );
+}
+
+test('MCP auto-approval covers just the approved turn and leaves a record for the owner', async (t) => {
+  const { task, access, call, calls, owner, approve } = await fixture(t);
+  const start = await call('create_task', task);
+  assert.equal(access.snapshot().approvals[0].allowAutoApproveTurn, true);
+  const acceptTurn = async ({ operationId }) => {
+    const result = await access.decide(operationId, {
+      decision: 'accept',
+      autoApproveTurn: true,
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(
+      access.snapshot().history.find((x) => x.id === operationId)
+        .autoApproveTurn,
+      true,
+    );
+    const detail = await waitForChat(
+      owner,
+      '/sessions/' + result.chatId,
+      'idle',
+      'approval',
+    );
+    assert.equal(detail.status, 'idle');
+    assert.equal(detail.mcpTurnId, undefined);
+    assert.notEqual(detail.mcpAutoApprove, true);
+    assert.notEqual(detail.autoApprove, true);
+    assert.ok(
+      detail.messages.some(
+        (x) => x.role === 'system' && x.id.endsWith(':auto-approval'),
+      ),
+    );
+    return result.chatId;
+  };
+  const chatId = await acceptTurn(start);
+  assert.deepEqual(calls.find((x) => x.id === 'request-1').result, {
+    decision: 'accept',
+  });
+  const followup = { chatId, message: 'Continue' };
+  await assert.rejects(
+    call('send_message', { ...followup, autoApproveTurn: true }),
+  );
+  const next = await call('send_message', followup);
+  assert.equal(next.status, 'pending');
+  assert.equal(access.snapshot().approvals[0].allowAutoApproveTurn, true);
+  await approve(next);
+  const path = '/sessions/' + chatId;
+  const manual = await waitForChat(owner, path, 'approval');
+  assert.notEqual(manual.mcpAutoApprove, true);
+  assert.ok(!calls.some((x) => x.id === 'request-2'));
+  const { id, version } = manual.approvals[0];
+  await owner(path + '/approval', { id, version, decision: 'accept' });
+  await waitForChat(owner, path, 'idle');
+  assert.equal(await acceptTurn(await call('send_message', followup)), chatId);
+  await owner(path + '/message', { message: 'A new owner turn' });
+  const personal = await waitForChat(owner, path, 'approval');
+  assert.equal(personal.mcpTurnId, undefined);
+  assert.ok(!calls.some((x) => x.id === 'request-4'));
+});
+
+test('an owner can change auto-approval only for the current MCP turn, never for a pending prompt', async (t) => {
+  const { task, call, calls, approve, owner } = await fixture(t, {
+    agent: { secondCommand: true },
+  });
+  const { chatId } = await approve(await call('create_task', task));
+  const path = '/sessions/' + chatId;
+  const patch = (body) => owner(path + '/execution', body, 'PATCH');
+  const waiting = await waitForChat(owner, path, 'approval');
+  const { mcpTurnId } = waiting;
+  assert.ok(mcpTurnId);
+  assert.equal(
+    (await call('get_task_status', { chatId })).mcpTurnId,
+    undefined,
+  );
+  const enable = { autoApprove: true, confirmAutoApprove: true };
+  await assert.rejects(patch(enable));
+  await assert.rejects(patch({ ...enable, mcpTurnId: randomUUID() }));
+  await assert.rejects(patch({ autoApprove: true, mcpTurnId }));
+  assert.equal((await patch({ ...enable, mcpTurnId })).mcpAutoApprove, true);
+  assert.notEqual(
+    (await patch({ autoApprove: false, mcpTurnId })).mcpAutoApprove,
+    true,
+  );
+  await patch({ ...enable, mcpTurnId });
+  assert.ok(!calls.some((x) => x.id === 'request-1'));
+  const { id, version } = waiting.approvals[0];
+  await owner(path + '/approval', { id, version, decision: 'accept' });
+  await waitForChat(owner, path, 'idle');
+  assert.deepEqual(calls.find((x) => x.id === 'next-1').result, {
+    decision: 'accept',
+  });
+  await assert.rejects(patch({ ...enable, mcpTurnId }));
+  await approve(
+    await call('send_message', { chatId, message: 'Another turn' }),
+  );
+  const next = await waitForChat(owner, path, 'approval');
+  assert.notEqual(next.mcpTurnId, mcpTurnId);
+  await assert.rejects(patch({ ...enable, mcpTurnId }));
+});
+
+for (const reason of ['revoked', 'expired']) {
+  test(`automatic decisions require a native turn ID and stop when OAuth is ${reason}`, async (t) => {
+    const { task, access, first, grants, calls, owner } = await oauthFixture(
+      t,
+      {
+        agent: { secondCommand: true, unboundFirst: true },
+      },
+    );
+    const pending = await first.call('create_task', task);
+    const { chatId } = await access.decide(pending.operationId, {
+      decision: 'accept',
+      autoApproveTurn: true,
+    });
+    const path = '/sessions/' + chatId;
+    // The first native prompt lacks a turn ID and must remain manual.
+    const waiting = await waitForChat(owner, path, 'approval', 'idle');
+    assert.equal(waiting.approvals[0]?.id, 'request-1');
+    assert.equal(waiting.mcpAutoApprove, true);
+    assert.ok(!calls.some((x) => x.id === 'request-1'));
+    grants.delete(first.grantId);
+    if (reason === 'revoked') access.cancelGrant(first.grantId);
+    const { id, version } = waiting.approvals[0];
+    await owner(path + '/approval', { id, version, decision: 'accept' });
+    // The second prompt has the correct identity but its grant is no longer live.
+    const after = await waitForChat(owner, path, 'approval', 'idle');
+    assert.equal(after.approvals[0]?.id, 'next-1');
+    assert.notEqual(after.mcpAutoApprove, true);
+    assert.ok(!calls.some((x) => x.id === 'next-1'));
+  });
+}
 
 test('rejecting a delegated task or revoking a pending connection never opens a native process', async (t) => {
   const { access, task, call, calls, owner, poll, external } = await fixture(t);

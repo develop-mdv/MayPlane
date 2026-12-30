@@ -104,6 +104,7 @@ function ExternalRequest({
 }) {
   const { t, locale } = useLanguage();
   const [temporary, setTemporary] = useState(false);
+  const [autoApproveTurn, setAutoApproveTurn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = item.status === 'pending';
@@ -111,6 +112,9 @@ function ExternalRequest({
     day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
   });
   const allowTemporary = item.allowTemporary && item.category !== 'delegate' && item.category !== 'machines';
+  const allowAutoApproveTurn = pending && item.allowAutoApproveTurn === true &&
+    (item.tool === 'create_task' || item.tool === 'send_message');
+  const withAutoApprove = allowAutoApproveTurn && autoApproveTurn;
   async function decide(decision: 'accept' | 'decline') {
     setBusy(true);
     setError('');
@@ -118,6 +122,7 @@ function ExternalRequest({
       await hub.api('/hub/mcp/approvals/' + encodeURIComponent(item.id), 'POST', {
         decision,
         ...(decision === 'accept' && temporary && allowTemporary ? { minutes: 30 } : {}),
+        ...(decision === 'accept' && withAutoApprove ? { autoApproveTurn: true } : {}),
       });
       await Promise.all([onDone(), hub.refresh()]);
     } catch (reason) {
@@ -134,6 +139,7 @@ function ExternalRequest({
       <span className="mcp-request-copy">
         <strong>{action ? t(action) + (pending && item.target ? '' : target) : item.summary}</strong>
         <span>MCP · <bdi>{item.connectionName}</bdi> · <code>{item.tool}</code></span>
+        {item.autoApproveTurn && <span className="mcp-warning">{t('Auto-approve authorized for this turn')}</span>}
       </span>
       <span className="mcp-request-meta">
         <span className={'mcp-status ' + item.status}>{t(statuses[item.status])}</span>
@@ -164,7 +170,7 @@ function ExternalRequest({
       {details}
       {item.tool === 'list_models' ? (
         <p className="mcp-warning">{t('MayPlane may start the agent on this server to list models. The external client will receive the model catalog.')}</p>
-      ) : item.category === 'delegate' && (
+      ) : item.category === 'delegate' && !withAutoApprove && (
         <p className="mcp-warning">{t('The agent runs as the machine user and may change files without asking again. Review the entire task before allowing it.')}</p>
       )}
       {item.category === 'delegate' && item.parameters?.accountId && item.parameters.accountId !== 'native' && (
@@ -175,6 +181,18 @@ function ExternalRequest({
       )}
       {item.category === 'machines' && (
         <p className="mcp-warning">{t('Check the target machine and the full action. SSH commands run with the connected account’s permissions.')}</p>
+      )}
+      {allowAutoApproveTurn && (
+        <>
+          <label className="mcp-check">
+            <input type="checkbox" checked={autoApproveTurn} disabled={busy}
+              onChange={(event) => setAutoApproveTurn(event.target.checked)} />
+            {t('Auto-approve agent actions for this turn only')}
+          </label>
+          {autoApproveTurn && (
+            <p className="mcp-warning">{t('Even in read-only mode, auto-approved commands can run with the machine user’s permissions and change files outside the project. The next MCP message needs separate approval.')}</p>
+          )}
+        </>
       )}
       {allowTemporary && (
         <label className="mcp-check">
@@ -190,7 +208,8 @@ function ExternalRequest({
         </button>
         <button type="button" className="hub-button primary" disabled={busy} onClick={() => void decide('accept')}>
           {busy ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />}
-          {temporary && allowTemporary ? t('Allow for 30 minutes') : t('Allow once')}
+          {withAutoApprove ? t('Allow for this turn')
+            : temporary && allowTemporary ? t('Allow for 30 minutes') : t('Allow once')}
         </button>
       </div>
     </article>

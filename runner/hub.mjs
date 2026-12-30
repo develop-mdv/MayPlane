@@ -254,6 +254,11 @@ export function createHub(
   const extensionChecks = new Map();
   const openingTasks = new Map();
   const workspaceTurns = new Set();
+  // The live grant stays in memory. A persisted UI flag alone never confers
+  // authority, including after a restart or if the same chat is resumed.
+  const mcpTurns = new Map();
+  const activeMcpTurn = (s) =>
+    s.mcpTurn && ['connecting', 'running', 'approval'].includes(s.status);
   const records = (kind, settings = store.list('settings')) =>
     settings.filter((x) => x.recordType === kind)
       .map((x) => {
@@ -289,6 +294,11 @@ export function createHub(
         );
     }
     if (record.recordType === 'session') {
+      if (!activeMcpTurn(record)) {
+        mcpTurns.delete(record.id);
+        delete record.mcpTurnId;
+        delete record.mcpAutoApprove;
+      }
       const { title, ...data } = record;
       record.secret.title = title || record.secret.title || 'Диалог';
       store.save('settings', data, record.secret, chatOnly);
@@ -452,6 +462,46 @@ export function createHub(
       (!params.turnId || !runtime.turnId || params.turnId === runtime.turnId) &&
       (!params.sessionId || params.sessionId === runtime.nativeId)
     );
+  }
+  function revokeTurnAccess(matches) {
+    for (const [id, turn] of mcpTurns) {
+      if (!matches(turn)) continue;
+      mcpTurns.delete(id);
+      if (canUpdateSession(id))
+        updateSession(id, (s) => {
+          delete s.mcpTurnId;
+          delete s.mcpAutoApprove;
+        });
+    }
+  }
+  function checkTurnAccess(s) {
+    const turn = mcpTurns.get(s.id);
+    assert(turn && turn.id === s.mcpTurnId && turn.connectionId === s.mcpConnectionId &&
+      turn.grantId === s.mcpGrantId, 'Ход MCP уже завершён или доступ отозван.', 409);
+    try {
+      turn.checkActive();
+    } catch (error) {
+      revokeTurnAccess((entry) => entry === turn);
+      throw error;
+    }
+  }
+  function canAutoApprove(session, runtime, params) {
+    if (!session.mcpTurn) return session.autoApprove === true;
+    if (!session.mcpAutoApprove || !session.mcpTurnId ||
+        session.mcpTurnId !== runtime.changeTurn?.id) return false;
+    // Missing identities, late requests and child agents need a manual decision.
+    if (runtime.provider === 'codex') {
+      if (!runtime.turnId || params.turnId !== runtime.turnId ||
+          !runtime.nativeId || params.threadId !== runtime.nativeId) return false;
+    } else if (!runtime.nativeId || params.sessionId !== runtime.nativeId ||
+        params.toolCall?._meta?.['opencode/child-session']) return false;
+    try {
+      checkTurnAccess(session);
+      checkDelegatedRuntime(runtime, session);
+      return true;
+    } catch {
+      return false;
+    }
   }
   function clearTurnTimer(runtime) {
     if (!runtime) return;
@@ -829,14 +879,16 @@ export function createHub(
         (!runtime.turnTimer || session.archived ||
           (!currentTurnEvent(runtime, p) && !runtime.subagents.has(p.sessionId))))
         return runtime.rpc.reject(id);
+      // Re-sending a pending RPC after the owner changed modes must not
+      // retroactively turn its outstanding prompt into an automatic answer.
+      if (approval && session.secret.approvals.some((a) => a.id === String(id))) return;
       if (
         approval &&
-        !session.mcpTurn &&
-        session.autoApprove === true &&
         !session.archived &&
         runtime.turnTimer &&
         ['running', 'approval'].includes(session.status) &&
-        currentTurnEvent(runtime, p)
+        currentTurnEvent(runtime, p) &&
+        canAutoApprove(session, runtime, p)
       ) {
         const response = automaticApproval(method, p);
         if (response) {
@@ -2549,6 +2601,25 @@ export function createHub(
         return true;
       }
       if (sm[2] === 'execution' && method === 'PATCH') {
+        assert(!delegated, 'Только владелец может изменить режим выполнения.', 403);
+        // A delayed confirmation must never become the persistent setting of
+        // an ordinary chat or apply to a later message in this chat.
+        if (Object.hasOwn(body, 'mcpTurnId') ||
+            (activeMcpTurn(s) && Object.hasOwn(body, 'autoApprove'))) {
+          assert(activeMcpTurn(s) && !s.archived &&
+            s.mcpTurnId && body.mcpTurnId === s.mcpTurnId,
+            'Ход MCP изменился. Обновите чат.', 409);
+          assert(typeof body.autoApprove === 'boolean' && !Object.hasOwn(body, 'harnessEnabled'),
+            'Укажите режим подтверждения для текущего хода.');
+          if (body.autoApprove) {
+            assert(body.confirmAutoApprove === true, 'Подтвердите включение автоаппрува');
+            checkTurnAccess(s);
+          }
+          send(publicRecord(updateSession(s.id, (session) => {
+            session.mcpAutoApprove = body.autoApprove;
+          })));
+          return true;
+        }
         const changes = {};
         for (const key of ['harnessEnabled', 'autoApprove']) {
           if (!Object.hasOwn(body, key)) continue;
@@ -2572,7 +2643,6 @@ export function createHub(
         if (!onlyRevoking)
           assert(
             !nativeChanges.has(s.id) &&
-              !(s.mcpTurn && changes.autoApprove && ['running', 'connecting', 'approval'].includes(s.status)) &&
               (changes.harnessEnabled === undefined ||
                 (!modelChanges.has(s.id) && !['running', 'connecting', 'approval'].includes(s.status))),
             'Дождитесь завершения хода или остановите чат',
@@ -2823,6 +2893,7 @@ export function createHub(
           ...mention, start: start - messageOffset, end: end - messageOffset,
         }));
         if (s.accountId) accounts.connected(s.accountId, s.provider);
+        const userMessageId = randomUUID();
         updateSession(s.id, (x) => {
           if (x.nativeHandoffPending) {
             x.mode = s.mode;
@@ -2830,6 +2901,10 @@ export function createHub(
           }
           if (x.mcpConnectionId) {
             x.mcpTurn = !!delegated;
+            if (delegated?.turn) {
+              x.mcpTurnId = userMessageId;
+              x.mcpAutoApprove = delegated.turn.autoApprove;
+            }
             // Report the approved turn, never later edits by the owner.
             if (delegated) x.mcpSelection = {
               accountId: x.accountId || 'native', model: x.model || null,
@@ -2852,7 +2927,7 @@ export function createHub(
           )
             x.title = (message || files[0]?.name || 'Диалог').slice(0, 70);
         });
-        const userMessageId = randomUUID();
+        if (delegated?.turn) mcpTurns.set(s.id, { ...delegated.turn, id: userMessageId });
         const transfer = files.length ? new AbortController() : null;
         if (transfer) pendingFiles.set(s.id, transfer);
         const existingRuntime = runtimes.get(s.id);
@@ -3174,7 +3249,7 @@ export function createHub(
         pendingFiles.get(s.id)?.abort();
         const r = runtimes.get(s.id);
         const closeAfterStop = r?.serviceTurn || r?.harnessTurn || r?.sshTurn ||
-          r?.autoApproved > 0 || s.autoApprove === true;
+          r?.autoApproved > 0 || s.autoApprove === true || s.mcpTurn;
         if (r) {
           r.cancelled = true;
           r.serviceTurn?.inventory?.abort();
@@ -3564,6 +3639,7 @@ export function createHub(
     handle,
     mcp: {
       services,
+      revokeTurnAccess,
       notify: (id) => {
         store.events.emit('change', 'hub');
         return push.publish({kind:'mcp',id,version:1,provider:'MayPlane'});
@@ -3594,6 +3670,7 @@ export function createHub(
       clearInterval(sampler);
       for (const r of runtimes.values()) r.rpc?.close();
       workspaceTurns.clear();
+      mcpTurns.clear();
       for (const transfer of pendingFiles.values()) transfer.abort();
       for (const id of stagedFiles.keys()) releaseStagedFiles(id);
       for (const t of tasks.values()) {
