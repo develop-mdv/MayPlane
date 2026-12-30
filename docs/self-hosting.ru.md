@@ -198,7 +198,9 @@ npm start
 
 ## CI/CD через GitHub Actions
 
-`Check MayPlane` запускает тесты, проверку типов, сборку и production smoke test на PR и при push. После merge или прямого push в `main` проверки выполняются для нового коммита этой ветки, затем `Deploy MayPlane` обновляет уже установленную панель по SSH. При красном CI деплой пропускается. Если в очереди появился более новый коммит `main`, старый job пропустит обновление. Если ветка сдвинется после этой проверки и сервер скачает другой SHA, установщик прервёт обновление до переключения версии.
+Автодеплой относится только к production-панели проекта `develop-mdv/MayPlane`. Обычная установка на своём сервере не включает его и сохраняет выбранный канал обновлений.
+
+`Check MayPlane` запускает тесты, проверку типов, сборку и production smoke test на PR и при push. После push в `main` задание `Deploy MayPlane` обновляет уже установленную панель только после успешного `check` и только для актуального SHA ветки. Обновление перезапускает панель и прерывает активные ходы агентов и консоли.
 
 ### Настройки GitHub
 
@@ -206,18 +208,37 @@ npm start
 2. Если нужны прямые push, оставьте **Require a pull request before merging** выключенным и список **Bypass** пустым. Для прямого push сначала опубликуйте тот же коммит во временной или рабочей ветке, дождитесь зелёного `check`, затем отправьте SHA в `main` fast-forward. После этого проверки в `main` выполнятся снова. Если хотите проводить все изменения через PR, включите **Require a pull request before merging**. [Правила для pull request](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging)
 3. В **Settings → Environments** создайте `production`. В **Deployment branches and tags** разрешите только ветку `main`. Для автоматического запуска оставьте **Required reviewers** выключенным. Добавьте переменные и секреты в самом окружении. [Настройка окружения GitHub Actions](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
+В окружении `production` задайте переменную `MAYPLANE_DEPLOY_MODE`. Значение `pull` включает опрос с VPS, а `ssh` или отсутствие переменной оставляет деплой по SSH. Переменная `MAYPLANE_PUBLIC_URL` обязательна для `pull` и необязательна для `ssh`. Укажите публичный HTTPS-адрес панели без пути и завершающего слеша, например `https://panel.example.com`.
+
+При заданном адресе GitHub Actions проверяет на `/healthz` совпадение запущенной версии с проверенным SHA, затем проверяет метаданные OAuth и защиту MCP. Логин панели, ключ базы и настройки TLS остаются на VPS. Если на сервере отсутствует база или учётная запись владельца, автообновление остановится.
+
+### Режим pull без входящего SSH
+
+Для VPS с установленной панелью нужны systemd, `/usr/bin/python3`, `curl` и исходящий доступ к GitHub по HTTPS. Из доверенной копии репозитория выполните команды ниже. Для обновления самой службы повторно запустите установочный скрипт из проверенной новой версии.
+
+```sh
+sudo bash ops/deploy/install-poller.sh
+systemctl status mayplane-deploy-poll.timer
+sudo journalctl -u mayplane-deploy-poll.service -n 80
+```
+
+Раз в две минуты таймер запускает службу, которая обращается к публичному API GitHub без токена. Ключ SSH для деплоя не нужен. Служба привязана к `develop-mdv/MayPlane` и `.github/workflows/ci.yml`. Она устанавливает точный SHA после push в `main`, когда проверка `check` прошла успешно и разрешённое окружением `production` задание `Deploy MayPlane` уже выполняется в режиме `pull`.
+
+GitHub Actions ждёт до 25 минут. Установщик должен успешно завершить эту попытку, а панель дважды подтвердить нужный SHA на `/healthz` с интервалом 15 секунд. При откате успешного подтверждения не будет. Служба запускает установку один раз на каждую попытку запуска workflow. При ошибке проверьте журнал службы, устраните причину и выберите **Actions → Check MayPlane → последний push в main → Re-run failed jobs**.
+
+Чтобы вернуться к SSH, сначала подготовьте доступ по инструкции ниже. Выполните `sudo systemctl disable --now mayplane-deploy-poll.timer`, дождитесь завершения `mayplane-deploy-poll.service` и переключите `MAYPLANE_DEPLOY_MODE` на `ssh`.
+
+### Режим SSH
+
+Добавьте в окружение `production` настройки доступа к VPS.
+
 | Где | Имя | Значение |
 | --- | --- | --- |
 | Variable | `DEPLOY_HOST` | DNS-имя или IP SSH-сервера, без схемы и порта |
 | Variable | `DEPLOY_USER` | Отдельный пользователь на VPS, например `mayplane-deploy` |
 | Variable | `DEPLOY_PORT` | SSH-порт, по умолчанию `22` |
-| Variable | `MAYPLANE_PUBLIC_URL` | Необязательный публичный HTTPS-адрес панели без пути и завершающего слеша. Включает внешнюю проверку доступности панели, метаданных OAuth и защиты MCP после деплоя. |
 | Secret | `DEPLOY_SSH_KEY` | Приватный ключ деплоя целиком, вместе с BEGIN/END |
 | Secret | `DEPLOY_KNOWN_HOSTS` | Строка `known_hosts` с проверенным публичным ключом SSH-сервера |
-
-CI использует встроенный `GITHUB_TOKEN`. Логин панели, ключ базы и настройки TLS остаются на VPS. Если на сервере отсутствует база или учётная запись владельца, автообновление остановится. Первый вход и восстановление доступа настраиваются с консоли VPS.
-
-### Однократная настройка VPS
 
 Для существующей установки один раз выполните `sudo bash /opt/mayplane/panel/current/scripts/install.sh --update` после появления этой версии в `main`, чтобы сервер получил поддержку обновления по SHA. Для новой установки сразу используйте актуальную инструкцию выше. SSH-сервер должен быть доступен GitHub-hosted runner.
 
@@ -257,7 +278,7 @@ mayplane-deploy ALL=(root) NOPASSWD: /usr/local/sbin/mayplane-deploy ""
 panel.example.com ssh-ed25519 AAAA...
 ```
 
-Первый запуск после настройки можно сделать через **Actions → Check MayPlane → последний push в main → Re-run failed jobs**, если ранее упал деплой. Результат проверки `/healthz` виден в логе `Deploy MayPlane`. Обновление перезапускает панель и прерывает активные ходы агентов и консоли.
+Первый запуск после настройки можно сделать через **Actions → Check MayPlane → последний push в main → Re-run failed jobs**, если ранее упал деплой. Результат проверки `/healthz` виден в логе `Deploy MayPlane`.
 
 ## Собственный reverse proxy
 

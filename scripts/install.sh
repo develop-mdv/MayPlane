@@ -571,10 +571,12 @@ release_git=(runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_
 "${release_git[@]}" init --quiet
 for attempt in 1 2 3; do
   # Retry transient transport failures without retrying activation or migrations.
-  transport=()
+  transport=() address_family=()
   if ((attempt > 1)); then transport=(-c http.version=HTTP/1.1); fi
+  # Keep dual-stack support, with an IPv4 fallback on the final retry.
+  if ((attempt == 3)); then address_family=(-4); fi
   if timeout 180 "${release_git[@]}" "${transport[@]}" -c http.lowSpeedTime=25 -c http.lowSpeedLimit=100 \
-      fetch --quiet --depth 1 --no-tags "$REPO" "$release_ref"; then break; fi
+      fetch "${address_family[@]}" --quiet --depth 1 --no-tags "$REPO" "$release_ref"; then break; fi
   ((attempt < 3)) || fail "Could not download MayPlane $release_version from GitHub"
   sleep "$((attempt * 2))"
 done

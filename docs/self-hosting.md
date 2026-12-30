@@ -65,6 +65,22 @@ systemctl status mayplane
 sudo journalctl -u mayplane -u mayplane-proxy -n 80
 ```
 
+### Optional production deployment from GitHub Actions
+
+This deployment is specific to the project's production panel. Ordinary self-hosted installs keep their selected update channel. In the GitHub `production` environment, `MAYPLANE_DEPLOY_MODE=ssh` (the default) uses inbound SSH. To use outbound polling, set `MAYPLANE_DEPLOY_MODE=pull` and set `MAYPLANE_PUBLIC_URL` to the public HTTPS origin without a trailing slash, such as `https://panel.example.com`.
+
+On the production VPS with an existing panel, systemd, `/usr/bin/python3` and `curl`, run the installer from a trusted checkout. Repeat this step to upgrade the polling service.
+
+```sh
+sudo bash ops/deploy/install-poller.sh
+systemctl status mayplane-deploy-poll.timer
+sudo journalctl -u mayplane-deploy-poll.service -n 80
+```
+
+Every two minutes the service queries the public GitHub API over HTTPS without credentials. It only follows pushes to `main` in `develop-mdv/MayPlane` via `.github/workflows/ci.yml`. Deployment requires a successful `check` and an in-progress `Deploy MayPlane` job approved for `production` in pull mode. Actions waits up to 25 minutes for the installer to finish successfully for this run attempt and for `/healthz` to confirm the tested SHA twice, 15 seconds apart. It then checks OAuth metadata and MCP access controls. The service tries each workflow run attempt once. After resolving a failure, select **Re-run failed jobs** on the latest push to `main`.
+
+To restore SSH deployment, configure SSH first, run `sudo systemctl disable --now mayplane-deploy-poll.timer`, wait for `mayplane-deploy-poll.service` to finish and set `MAYPLANE_DEPLOY_MODE=ssh`.
+
 ## Run from a checkout
 
 Install **Node.js 24 LTS** and Git. Clone the release with the first two lines, or open your existing checkout and start with `npm ci`.

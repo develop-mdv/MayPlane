@@ -1,0 +1,10 @@
+[Unit]
+Description=Check GitHub Actions for an authorized MayPlane deployment
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=2min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
