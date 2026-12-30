@@ -254,10 +254,8 @@ export function createHub(
   const extensionChecks = new Map();
   const openingTasks = new Map();
   const workspaceTurns = new Set();
-  const records = (kind) =>
-    store
-      .list('settings')
-      .filter((x) => x.recordType === kind)
+  const records = (kind, settings = store.list('settings')) =>
+    settings.filter((x) => x.recordType === kind)
       .map((x) => {
         if (kind !== 'session') return x;
         const session = x.status === 'approval' ? store.get('settings', x.id) : null;
@@ -269,7 +267,7 @@ export function createHub(
           ...(pending ? { pendingApprovalCount: session.secret.approvals.length } : {}),
         };
       });
-  const save = (record) => {
+  const save = (record, chatOnly = false) => {
     if (['session', 'workspace', 'service'].includes(record.recordType)) {
       assert(
         !deletingMachines.has(record.machineId) &&
@@ -292,10 +290,8 @@ export function createHub(
     }
     if (record.recordType === 'session') {
       const { title, ...data } = record;
-      store.save('settings', data, {
-        ...record.secret,
-        title: title || record.secret?.title || 'Диалог',
-      });
+      record.secret.title = title || record.secret.title || 'Диалог';
+      store.save('settings', data, record.secret, chatOnly);
     } else store.save('settings', record, record.secret || {});
   };
   const load = (id, kind) => {
@@ -334,8 +330,8 @@ export function createHub(
     refreshMachine: services.refreshMachine,
   });
   const sshMcp = createHostSshMcp(hostSshTools);
-  const sessions = () =>
-    records('session').map((s) => ({
+  const sessions = (settings) =>
+    records('session', settings).map((s) => ({
       ...s,
       cwd:
         s.cwd ||
@@ -365,7 +361,7 @@ export function createHub(
       const full = load(s.id, 'session');
       full.status = 'interrupted';
       full.secret.approvals = [];
-      full.secret.messages.push({
+      store.history.edit(full, {
         id: randomUUID(),
         role: 'system',
         content:
@@ -388,13 +384,15 @@ export function createHub(
   function saveMachine(m) {
     store.save('servers', m, m.secret || {});
   }
-  function updateSession(id, update) {
+  const fragments = new Map();
+  function updateSession(id, update, chatOnly = false) {
+    if (!chatOnly) flushFragments(id);
     const session = load(id, 'session');
     const previousReply = session.replyVersion;
     const previousApproval = session.secret.approvalVersion;
     update(session);
     session.updatedAt = now();
-    save(session);
+    save(session, chatOnly);
     if (!session.archived && (previousReply !== session.replyVersion ||
         previousApproval !== session.secret.approvalVersion)) {
       const event = previousReply !== session.replyVersion
@@ -406,36 +404,41 @@ export function createHub(
     }
     return session;
   }
-  function addMessage(
-    id,
-    role,
-    content,
-    itemId = randomUUID(),
-    append = false,
-    metadata,
-  ) {
+  // Combine consecutive deltas for one item. Flush synchronously at item,
+  // approval, completion, cancellation and shutdown boundaries.
+  function flushFragments(id) {
+    const pending = fragments.get(id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    fragments.delete(id);
+    if (pending.content && canUpdateSession(id)) commitMessage(pending);
+  }
+  function commitMessage({ id, role, content, itemId, append, metadata }) {
+    const previous = store.history.find(id, itemId);
+    const item = previous || { id: itemId, role, content: '', createdAt: now() };
+    const limit = metadata?.serviceOutput || metadata?.serviceCustomizationOutput
+      ? maxServiceProposalSize + 16384 : 262144;
+    const text = (append ? item.content : '') + content;
+    item.content = text.slice(-limit);
+    Object.assign(item, metadata);
+    if (append && previous && previous.role === role && canUpdateSession(id)) {
+      store.history.updateText(id, item, text.length <= limit);
+      store.events.emit('change', 'chat', id);
+    } else updateSession(id, (s) => store.history.edit(s, item), role === 'assistant' || role === 'tool');
+  }
+  function addMessage(id, role, content, itemId = randomUUID(), append = false, metadata) {
     if (!content && !metadata?.attachments?.length) return;
-    const old = [];
-    updateSession(id, (s) => {
-      const found = s.secret.messages.find((m) => m.id === itemId);
-      if (found) found.content = (append ? found.content : '') + content;
-      else
-        s.secret.messages.push({ id: itemId, role, content, createdAt: now() });
-      if (s.secret.messages.length > 2000)
-        old.push(...s.secret.messages.splice(0, s.secret.messages.length - 2000));
-      const last = s.secret.messages.find((m) => m.id === itemId);
-      if (last) {
-        const limit = metadata?.serviceOutput || metadata?.serviceCustomizationOutput
-          ? maxServiceProposalSize + 16384
-          : 262144;
-        last.content = last.content.slice(-limit);
-        if (metadata) Object.assign(last, metadata);
-      }
-    });
-    for (const message of old) {
-      for (const file of message.attachments || []) store.deleteChatAttachment(id, file.id);
-      if (message.attachments?.length) releaseStagedFiles(id, message.id);
+    const pending = fragments.get(id);
+    if (append && pending?.itemId === itemId && pending.role === role) {
+      pending.content += content;
+      if (pending.content.length >= 16384) flushFragments(id);
+      return;
     }
+    flushFragments(id);
+    const item = { id, role, content, itemId, append, metadata };
+    if (!append) return commitMessage(item);
+    commitMessage(item);
+    fragments.set(id, { ...item, content: '', timer: setTimeout(() => flushFragments(id), 70) });
   }
   function serviceTurnFor(runtime, params, turnId = params.turnId) {
     const turn = runtime.serviceTurn;
@@ -596,12 +599,12 @@ export function createHub(
   }
   function markCompletedReply(session, turn) {
     if (!turn) return;
-    const { messages } = session.secret;
+    const { messages } = store.history.turn(session, turn.replyMessages).secret;
     const answer = messages.findLast(
       (message) => turn.replyMessages.has(message.id) && message.content.trim(),
     );
     if (!answer) return;
-    const prompt = messages.find((message) => message.id === turn.id);
+    const prompt = store.history.find(session.id, turn.id);
     session.secret.replyPreview = prompt?.serviceFieldLabels?.length
       ? null
       : notificationPreview(answer.content) || notificationPreview(prompt?.content);
@@ -610,7 +613,7 @@ export function createHub(
   function closeHarnessTurn(runtime, session, complete = false) {
     if (!runtime?.harnessTurn) return;
     finishHarnessTurn(
-      session,
+      store.history.turn(session, runtime.harnessTurn.messages),
       runtime.harnessTurn,
       complete && !runtime.cancelled,
     );
@@ -636,7 +639,8 @@ export function createHub(
   async function checkConversationSources(runtime, turn) {
     if (!turn || runtime.serviceTurn !== turn || runtime.cancelled ||
         !canUpdateSession(runtime.sessionId)) return;
-    const session = load(runtime.sessionId, 'session');
+    flushFragments(runtime.sessionId);
+    const session = store.history.turn(load(runtime.sessionId, 'session'), turn.messages);
     const proposal = serviceConversationProposal(session, turn.messages);
     turn.batchProposal = proposal;
     let groups;
@@ -678,10 +682,11 @@ export function createHub(
     if (!turn || runtime.serviceTurn !== turn) return;
     runtime.serviceTurn = null;
     if (session.status === 'interrupted' || runtime.cancelled) return;
-    if (complete && session.secret.messages.some((message) => turn.messages.has(message.id) && message.content.trim())) {
-      if (turn.customization && !turn.batchProposal) addCustomizationDraft(session, turn, services);
+    const current = store.history.turn(session, turn.messages);
+    if (complete && current.secret.messages.some((message) => turn.messages.has(message.id) && message.content.trim())) {
+      if (turn.customization && !turn.batchProposal) addCustomizationDraft(current, turn, services);
       else {
-        addServiceConversationBatch(session, turn.messages, (fields, machineId, serviceId) => {
+        addServiceConversationBatch(current, turn.messages, (fields, machineId, serviceId) => {
           const { selected, target, previous } = resolveConversationCard(session, turn, machineId, serviceId);
           return services.chatDraft(fields, session, selected, target, previous);
         });
@@ -692,8 +697,7 @@ export function createHub(
       ? 'Агент завершил ход без ответа. Можно продолжить следующим сообщением.'
       : notice;
     if (content) {
-      session.secret.messages.push({ id: randomUUID(), role: 'system', content, createdAt: now() });
-      session.secret.messages = session.secret.messages.slice(-2000);
+      store.history.edit(session, { id: randomUUID(), role: 'system', content, createdAt: now() });
     }
   }
   function saveExtensions(runtime, extensions) {
@@ -846,16 +850,16 @@ export function createHub(
           return runtime.rpc.respond(id, response);
         }
       }
+      flushFragments(sid);
       const fileChange = method === 'item/fileChange/requestApproval'
-        ? session.secret.messages.find((item) => item.id === p.itemId && item.role === 'tool')
-        : null;
+        ? store.history.find(sid, p.itemId) : null;
       updateSession(sid, (s) => {
         requestApproval(s, {
           id: String(id),
           rpcId: id,
           method,
           params: authorization ? { authorization } :
-            fileChange ? { ...p, changePreview: fileChange.content.slice(0, 16000) } : p,
+            fileChange?.role === 'tool' ? { ...p, changePreview: fileChange.content.slice(0, 16000) } : p,
           ...(approval ? { choices: permissionChoices(method, p) } : {}),
           ...(typeof childTitle === 'string' ? { subagent: childTitle.slice(0, 150) } : {}),
           kind: authorization ? 'authorization' : input ? 'input' : 'permission',
@@ -1458,6 +1462,7 @@ export function createHub(
     }
   }
   function snapshot() {
+    const settings = store.list('settings');
     return {
       accounts: accounts.list(),
       tasks: [...tasks.values()]
@@ -1469,8 +1474,8 @@ export function createHub(
           operation,
           status,
         })),
-      projects: records('workspace'),
-      services: services.list(),
+      projects: records('workspace', settings),
+      services: services.list(settings),
       capabilities: {
         replyPush: true,
         serviceChat: true,
@@ -1484,7 +1489,7 @@ export function createHub(
         chatAttachments: true,
         hostSsh: true,
       },
-      sessions: sessions().sort((a, b) =>
+      sessions: sessions(settings).sort((a, b) =>
         b.updatedAt.localeCompare(a.updatedAt),
       ),
       providers: Object.entries(providers).map(([id, p]) => ({
@@ -1723,10 +1728,12 @@ export function createHub(
       secrets: [],
     };
     tasks.set(t.id, t);
+    store.events.emit('change', 'hub');
     const finish = (code) => {
       if (t.status !== 'running') return;
       clearTimeout(t.timer);
       t.status = code === 0 ? 'success' : 'error';
+      store.events.emit('change', 'hub');
       if (code === 0 && ['install', 'update', 'login', 'logout'].includes(operation)) {
         for (const r of runtimes.values())
           if (r.machineId === m.id && r.provider === provider) r.rpc?.close();
@@ -1879,6 +1886,8 @@ export function createHub(
         throw error;
       }
       services.forgetServices(result.deletedServices);
+      store.events.emit('change', 'hub');
+      store.events.emit('change', 'state');
       for (const id of result.deletedChats) releaseStagedFiles(id);
       if (plan.kind === 'machine') {
         services.forgetMachine(plan.id);
@@ -1908,7 +1917,7 @@ export function createHub(
       (work.projectId ? load(work.projectId, 'workspace').path : undefined);
     return { target, cwd };
   }
-  async function handle(path, method, body, send, ownerId, attachments = [], delegated) {
+  async function handle(path, method, body, send, ownerId, attachments = [], delegated, query = new URLSearchParams()) {
     if (!path.startsWith('/api/hub')) return false;
     if (path === '/api/hub/notifications/push') {
       push.handle(method, body, ownerId, send);
@@ -1942,7 +1951,10 @@ export function createHub(
         const turn = secret.fileChanges?.find((item) => item.id === history[2]);
         assert(turn, 'Отчёт об изменениях больше не доступен', 404);
         send(turn);
-      } else send({ turns: agentChangeSummaries(secret) });
+      } else send({ turns: agentChangeSummaries({
+        fileChanges: secret.fileChanges,
+        messages: (secret.fileChanges || []).map(({ id }) => store.history.find(history[1], id)).filter(Boolean),
+      }) });
       return true;
     }
     const removal = path.match(
@@ -1959,6 +1971,12 @@ export function createHub(
     if (await accounts.handle(path, method, body, send)) return true;
     delegated?.check();
     if (await services.handle(path, method, body, send)) return true;
+    if (path === '/api/hub/service-updates' && method === 'GET') {
+      const ids = new Set(query.getAll('id'));
+      assert(ids.size > 0 && ids.size <= 64, 'Invalid service selection');
+      send({ services: services.list().filter((s) => ids.has(s.id)) });
+      return true;
+    }
     if (path === '/api/hub' && method === 'GET') {
       send(snapshot());
       return true;
@@ -2370,17 +2388,31 @@ export function createHub(
       /^\/api\/hub\/sessions\/([a-f0-9-]+)(?:\/(message|stop|approval|execution|extensions|modes|fork))?$/,
     );
     if (sm) {
-      const s = load(sm[1], 'session');
+      const id = sm[1];
+      const binding = sessionBinding.get(id);
+      assert(binding, 'Объект не найден', 404);
       assert(
-        !deletingSessions.has(s.id) && !deletingMachines.has(s.machineId),
+        !deletingSessions.has(id) && !deletingMachines.has(binding.machineId),
         'Чат удаляется',
         409,
       );
+      const reading = !sm[2] && method === 'GET';
+      if (reading && query.has('tool')) {
+        send({ content: store.history.tool(id, Number(query.get('tool'))) });
+        return true;
+      }
+      const page = reading && (query.has('limit') || query.has('before') || query.has('since'))
+        ? store.history.window(id, query) : null;
+      if (page && (page.unchanged || page.messagesOnly || query.has('before'))) {
+        send({ id, ...page });
+        return true;
+      }
+      const s = load(id, 'session');
       if (!sm[2] && method === 'DELETE') {
         send(await removeObject(removalPlan(store, 'chat', s.id), body));
         return true;
       }
-      if (!sm[2] && method === 'GET') {
+      if (reading) {
         send({
           ...publicRecord(s),
           serviceCardId: inheritedServiceCard(s),
@@ -2390,7 +2422,7 @@ export function createHub(
           cwd:
             s.cwd ||
             (s.projectId ? load(s.projectId, 'workspace').path : undefined),
-          messages: s.secret.messages,
+          ...(page || { messages: store.history.recentMessages(s.id) }),
           changedTurns: (s.secret.fileChanges || []).map((item) => item.id),
           serviceBatches: s.secret.serviceBatches || [],
           serviceCustomizations: s.secret.serviceCustomizations || [],
@@ -2588,9 +2620,7 @@ export function createHub(
           );
           if (accountId && !s.profileId) {
             assert(
-              !s.secret.messages.some((m) =>
-                ['assistant', 'tool'].includes(m.role),
-              ),
+              !s.secret.historyHints?.hasAgent,
               'Этот чат использует прежний профиль машины. Создайте новый чат с выбранным аккаунтом; история этого чата сохранится.',
               409,
             );
@@ -2674,8 +2704,8 @@ export function createHub(
             409,
           );
           s.cwd = target?.path || oldCwd;
-          if (s.cwd !== oldCwd && s.secret.messages.length)
-            s.secret.messages.push({
+          if (s.cwd !== oldCwd && s.secret.historyHints?.hasMessages)
+            store.history.edit(s, {
               id: randomUUID(),
               role: 'system',
               content: `Рабочая папка диалога изменена: ${s.cwd}`,
@@ -2818,7 +2848,7 @@ export function createHub(
           if (multiCard || cardTarget) x.serviceCardId = cardTarget?.service.id ?? null;
           if (
             !x.customTitle &&
-            !x.secret.messages.some((m) => m.role === 'user')
+            !x.secret.historyHints?.hasUser
           )
             x.title = (message || files[0]?.name || 'Диалог').slice(0, 70);
         });
@@ -3240,6 +3270,7 @@ export function createHub(
         requested.size === current.length && current.every((id) => requested.has(id)),
       'Укажите порядок всех серверов');
       store.save('settings', { id: 'machine-order', ids: body.ids }, {});
+      store.events.emit('change', 'state');
       send({ ok: true });
       return true;
     }
@@ -3509,6 +3540,7 @@ export function createHub(
       }
       if (method === 'POST' && tm[2] === 'stop') {
         t.status = 'error';
+        store.events.emit('change', 'hub');
         clearTimeout(t.timer);
         t.process.close();
         send({ ok: true });
@@ -3532,7 +3564,10 @@ export function createHub(
     handle,
     mcp: {
       services,
-      notify: (id) => push.publish({kind:'mcp',id,version:1,provider:'MayPlane'}),
+      notify: (id) => {
+        store.events.emit('change', 'hub');
+        return push.publish({kind:'mcp',id,version:1,provider:'MayPlane'});
+      },
       withMachine: serviceOptions.withMachine,
       async dispatch(path, method, body, delegated) {
         let response;
@@ -3547,6 +3582,8 @@ export function createHub(
     close() {
       nativeSessions.close();
       if (closed) return;
+      for (const id of fragments.keys()) flushFragments(id);
+      store.events.emit('shutdown');
       closed = true;
       push.close();
       sshMcp.close();

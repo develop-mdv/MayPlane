@@ -21,14 +21,15 @@ import {
   Slash,
   ShieldAlert,
   ArrowUpRight,
-  FileDiff,
   Mic,
   Paperclip,
   RefreshCw,
   Puzzle,
   LockKeyhole,
-  Pencil,
 } from 'lucide-react';
+import { useChatHistory } from '@/hooks/use-chat-history';
+import { WindowedList } from './windowed-list';
+import { ChatRow, type MessageEdit } from './chat-row';
 import { useBrowserDictation } from '@/hooks/use-browser-dictation';
 import type { Server } from '@/lib/domain';
 import {
@@ -38,9 +39,7 @@ import {
   sessionLabels,
   type Hub,
   type AgentSession,
-  type SessionDetail,
   type AgentApproval,
-  type AgentMessage,
   type HubProject,
   type HubService,
   type AgentProvider,
@@ -49,17 +48,13 @@ import {
 } from '@/lib/hub';
 import {
   chatCommandQuery,
-  serviceChatBlock,
-  serviceChatCommand,
   splitServiceChatCommand,
 } from '@/lib/service-chat.mjs';
-import { serviceCustomizationBlock } from '@/lib/service-customization.mjs';
 import { serviceChatLocation, serviceHasChat } from '@/lib/service-workspace.mjs';
 import { panelHostSshUser } from '@/lib/machine-connection.mjs';
-import { harnessReport } from '@/lib/chat-harness.mjs';
-import { CopyButton, ErrorText, Field, Modal, Submit } from './hub-ui';
+import { ErrorText, Field, Modal, Submit } from './hub-ui';
 import { AgentModelSelector, ChatModelSettings } from './agent-model-selector';
-import { AccountSelect } from './agent-accounts';
+import { AccountSelect } from './account-select';
 import { AgentLimitsControl } from './agent-limits';
 import { AgentIcon } from './agent-icon';
 import { ChatExtensions } from './chat-extensions';
@@ -74,10 +69,9 @@ import { ServiceCustomizationCard } from './service-customization';
 import { ChatServiceFields, type ChatServiceFieldSelection } from './chat-service-fields';
 import { PathField } from './path-picker';
 import { ChatEditor, type ChatEditorHandle, type DraftMention } from './chat-editor';
-import { DraftAttachmentChip, SentAttachments, type DraftAttachment } from './chat-attachments';
+import { DraftAttachmentChip, type DraftAttachment } from './chat-attachments';
 import { chatAttachmentLimit, clipboardFiles } from '@/lib/chat-attachments.mjs';
 import { MentionPicker, mentionOptions } from './chat-mentions';
-import { ChatMarkdown } from './chat-markdown';
 import { ChatAgentModes, agentModeLabel } from './chat-agent-modes';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import type { WorkspaceFileReference } from '@/lib/workspace-files';
@@ -690,19 +684,17 @@ export function AgentChat({
   onOpenFile: (file: WorkspaceFileReference) => void;
   disabled: boolean;
 }) {
-  const { t, locale } = useLanguage();
+  const { t } = useLanguage();
   const api = hub.api;
   const sessionId = session?.id;
   const [customizeServiceId, setCustomizeServiceId] = useState(() => initialCustomizeServiceId ||
     (sessionId ? chatCustomization.get(api)?.get(sessionId) || '' : ''));
-  const [detail, setDetail] = useState<SessionDetail | null>(null),
-    [composition, setComposition] = useState<ChatDraft>(() => {
+  const [composition, setComposition] = useState<ChatDraft>(() => {
       const saved = (sessionId && chatDrafts.get(api)?.get(sessionId)) || emptyChatDraft;
       const text = customizeServiceId ? splitServiceChatCommand(saved.text)?.content ?? saved.text : saved.text;
       return text === saved.text ? saved : { ...saved, text, mentions: shiftMentions(saved.mentions, text.length - saved.text.length) };
     }),
     [error, setError] = useState(''),
-    [detailError, setDetailError] = useState(''),
     [sending, setSending] = useState(false),
     [changingMode, setChangingMode] = useState(false);
   const [nativeHandoff, setNativeHandoff] = useState(false);
@@ -713,9 +705,13 @@ export function AgentChat({
   const [autoApproveDialog, setAutoApproveDialog] = useState<string | null>(null);
   const [executionError, setExecutionError] = useState('');
   const [permissionsOpen, setPermissionsOpen] = useState(false);
-  const [editing, setEditing] = useState<{ message: AgentMessage; text: string; offset: number } | null>(null);
+  const [editing, setEditing] = useState<MessageEdit | null>(null);
   const [forking, setForking] = useState(false);
   const [editError, setEditError] = useState('');
+  const startEdit = useCallback((edit: MessageEdit) => {
+    setEditError('');
+    setEditing(edit);
+  }, []);
   const [composerFocused, setComposerFocused] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsId = useId();
@@ -767,43 +763,12 @@ export function AgentChat({
       attachments: [...attachments, ...files.map((file) => ({ id: ++nextAttachmentId, file }))],
     });
   }
-  async function reload() {
-    if (!sessionId) return;
-    const s = await api<SessionDetail>(`/hub/sessions/${sessionId}`);
-    if (mounted.current && s.id === sessionId) {
-      setDetail(s);
-      setDetailError('');
-      setError('');
-    }
-  }
+  const { detail, detailError, reload, earlier, loadingOlder, olderError } =
+    useChatHistory(hub, sessionId, scroller, () => { follow.current = false; });
   useEffect(() => {
-    if (!sessionId) return;
     mounted.current = true;
-    let alive = true;
-    let loading = false;
-    const poll = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const s = await api<SessionDetail>(`/hub/sessions/${sessionId}`);
-        if (alive) {
-          setDetail(s);
-          setDetailError('');
-        }
-      } catch (e) {
-        if (alive) setDetailError((e as Error).message);
-      } finally {
-        loading = false;
-      }
-    };
-    void poll();
-    const timer = setInterval(poll, 1200);
-    return () => {
-      alive = false;
-      mounted.current = false;
-      clearInterval(timer);
-    };
-  }, [sessionId, api]);
+    return () => { mounted.current = false; };
+  }, []);
   useEffect(() => {
     if (follow.current)
       bottom.current?.scrollIntoView({ behavior: 'instant', block: 'end' });
@@ -897,15 +862,14 @@ export function AgentChat({
     try {
       const path = `/hub/sessions/${sessionId}`;
       await api(path + '/extensions', 'POST', {});
-      const next = await api<SessionDetail>(path);
-      if (mounted.current) setDetail(next);
+      await reload();
     } catch (reason) {
       if (mounted.current) setExtensionsError((reason as Error).message);
     } finally {
       loadingExtensions.current = false;
       if (mounted.current) setExtensionsLoading(false);
     }
-  }, [api, sessionId]);
+  }, [api, sessionId, reload]);
   useEffect(() => {
     if ((commandMenuOpen || extensionsOpen) && canLoadExtensions &&
       currentDetail && !agentExtensions && !extensionsLoading && !extensionsError) {
@@ -1010,20 +974,12 @@ export function AgentChat({
     setChangingExecution(true);
     setExecutionError('');
     try {
-      const updated = await hub.mutate<AgentSession>(
+      await hub.mutate<AgentSession>(
         `/sessions/${session.id}/execution`,
         { [key]: value, ...(enablingAuto ? { confirmAutoApprove: true } : {}) },
         'PATCH',
       );
-      setDetail((current) =>
-        current?.id === updated.id
-          ? {
-              ...current,
-              autoApprove: updated.autoApprove,
-              harnessEnabled: updated.harnessEnabled,
-            }
-          : current,
-      );
+      await reload();
       if (enablingAuto) setAutoApproveDialog(null);
     } catch (reason) {
       setExecutionError((reason as Error).message);
@@ -1175,7 +1131,7 @@ export function AgentChat({
   const messages = currentDetail?.messages || [];
   const batches = currentDetail?.serviceBatches || [];
   const customizations = currentDetail?.serviceCustomizations || [];
-  const messageIds = new Set(messages.map((message) => message.id));
+  const messageIds = useMemo(() => new Set(detail?.messages.map((message) => message.id)), [detail?.messages]);
   function renderServiceBatch(batch: ServiceConversationBatch) {
     return (
       session && (
@@ -1350,6 +1306,7 @@ export function AgentChat({
             follow.current =
               el.scrollHeight - el.scrollTop - el.clientHeight < 100;
             onReadingLatest(follow.current);
+            if (el.scrollTop < 300 && !follow.current && !olderError) void earlier();
           }
         }}
       >
@@ -1451,92 +1408,33 @@ export function AgentChat({
           </div>
         ) : (
           <div className="conversation">
-            {messages.map((m) => {
-              const content = m.harnessOutput
-                ? (harnessReport(m.content)?.text ?? m.content)
-                : m.content;
-              const text = m.serviceCustomizationOutput
-                ? (serviceCustomizationBlock(content)?.text ?? serviceChatBlock(content)?.text ?? content)
-                : m.serviceOutput
-                ? (serviceChatBlock(content)?.text ?? content)
-                : content;
-              const canCopy = m.role === 'user' || m.role === 'assistant';
-              const copyText = m.role === 'user' && m.command
-                ? (text ? `${m.command} ${text}` : m.command)
-                : text;
-              return (
-                <article key={m.id} className={`chat-message ${m.role}`}>
-                  {m.role === 'tool' ? (
-                    <details>
-                      <summary>
-                        <Terminal size={14} />{t('Agent\'s action')}<ChevronDown size={13} />
-                      </summary>
-                      <pre>{m.content}</pre>
-                    </details>
-                  ) : (
-                    <>
-                      <div className="message-author">
-                        {m.role === 'user'
-                          ? t('You')
-                          : m.role === 'system'
-                            ? t('System')
-                            : providerNames[session!.provider]}
-                        <time>
-                          {new Date(m.createdAt).toLocaleTimeString(locale, {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </time>
-                      </div>
-                      {m.role === 'user' &&
-                        m.command === serviceChatCommand && (
-                          <div className="message-command">
-                            <ServiceCommandTag />
-                          </div>
-                        )}
-                      {text && (
-                        <ChatMarkdown
-                          text={text}
-                          mentions={m.mentions}
-                          root={live?.cwd || project?.path || machine?.homePath}
-                          onOpenFile={onOpenFile}
-                        />
-                      )}
-                      {!!m.attachments?.length && <SentAttachments sessionId={session!.id} files={m.attachments} />}
-                      {!!m.serviceFieldLabels?.length && <p className="hub-note">{t('Shared service fields') + ' · ' + m.serviceFieldLabels.join(', ')}</p>}
-                      {m.role === 'user' && currentDetail?.changedTurns?.includes(m.id) && (
-                        <button type="button" className="text-button chat-turn-changes" onClick={() => onOpenChanges(m.id)}>
-                          <FileDiff size={14} />{' ' + t('Changes from this request')}</button>
-                      )}
-                      {batches
-                        .filter((batch) => batch.messageId === m.id)
-                        .map(renderServiceBatch)}
-                      {customizations.filter((draft) => draft.messageId === m.id).map(renderCustomization)}
-                      {((canCopy && copyText) || (canEdit && m.role === 'user')) && (
-                        <div className="message-actions">
-                          {canCopy && copyText && <CopyButton value={copyText} />}
-                          {canEdit && m.role === 'user' && (
-                            <button type="button" className="icon-button" aria-label={t('Edit message')} title={t('Edit message')}
-                              onClick={() => {
-                                setEditError('');
-                                setEditing({ message: m, text: copyText, offset: copyText.length - text.length });
-                              }}><Pencil size={15} /></button>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </article>
-              );
-            })}
+            {currentDetail?.hasOlder && (
+              <div className="chat-previous">
+                {olderError && <ErrorText error={olderError} />}
+                <button className="text-button" disabled={loadingOlder} onClick={() => void earlier()}>
+                  {loadingOlder ? t('Loading earlier messages…') : t('Load earlier messages')}
+                </button>
+              </div>
+            )}
+            <WindowedList items={messages} position={(m) => m.position}>{(m) => {
+              const related = batches.filter((batch) => batch.messageId === m.id);
+              const drafts = customizations.filter((draft) => draft.messageId === m.id);
+              return <ChatRow key={m.id} message={m} id={session!.id} provider={session!.provider}
+                api={api} root={live?.cwd || project?.path || machine?.homePath}
+                canEdit={!!canEdit} onEdit={startEdit} onOpenFile={onOpenFile}
+                onOpenChanges={onOpenChanges} changed={currentDetail?.changedTurns?.includes(m.id)}
+                cards={related.length || drafts.length
+                  ? <>{related.map(renderServiceBatch)}{drafts.map(renderCustomization)}</> : null}
+              />;
+            }}</WindowedList>
             {batches
-              .filter((batch) => !messageIds.has(batch.messageId))
+              .filter((batch) => !currentDetail?.hasOlder && !messageIds.has(batch.messageId))
               .map((batch) => (
                 <article key={batch.id} className="chat-message assistant">
                   {renderServiceBatch(batch)}
                 </article>
               ))}
-            {customizations.filter((draft) => !messageIds.has(draft.messageId)).map((draft) => (
+            {customizations.filter((draft) => !currentDetail?.hasOlder && !messageIds.has(draft.messageId)).map((draft) => (
               <article key={draft.id} className="chat-message assistant">
                 {renderCustomization(draft)}
               </article>

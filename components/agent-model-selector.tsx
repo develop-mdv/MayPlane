@@ -26,7 +26,7 @@ import {
   CommandList,
 } from './ui/command';
 import { ErrorText } from './hub-ui';
-import { AccountSelect } from './agent-accounts';
+import { AccountSelect } from './account-select';
 
 const effortNames: Record<string, string> = {
   none: 'No reasoning',
@@ -108,6 +108,8 @@ function ModelList({
   );
 }
 
+const catalogs = new WeakMap<Hub['api'], Map<string, { expires: number; value: ModelCatalog }>>();
+
 export function AgentModelSelector({
   hub,
   machineId,
@@ -143,7 +145,7 @@ export function AgentModelSelector({
     [loading, setLoading] = useState(false),
     [error, setError] = useState('');
   const generation = useRef(0),
-    pending = useRef(false),
+    pending = useRef<AbortController | null>(null),
     modelRef = useRef(model),
     loadCallback = useRef(onLoading);
   useEffect(() => {
@@ -152,14 +154,26 @@ export function AgentModelSelector({
   }, [model, onLoading]);
   const invalidate = useCallback(() => {
     generation.current++;
-    pending.current = false;
+    pending.current?.abort();
+    pending.current = null;
   }, []);
   const api = hub.api;
   const load = useCallback(
     async (refresh = false) => {
       if (!machineId || pending.current) return;
       const request = ++generation.current;
-      pending.current = true;
+      const key = JSON.stringify([machineId, provider, projectId, serviceId, sessionId, cwd, accountId, modelRef.current]);
+      const cache = catalogs.get(api) || new Map();
+      catalogs.set(api, cache);
+      const cached = cache.get(key);
+      if (!refresh && cached && cached.expires > Date.now()) {
+        setCatalog(cached.value);
+        setError('');
+        setLoading(false);
+        loadCallback.current?.(false);
+        return;
+      }
+      pending.current = new AbortController();
       setLoading(true);
       loadCallback.current?.(true);
       setError('');
@@ -168,13 +182,18 @@ export function AgentModelSelector({
           `/hub/machines/${machineId}/agents/${provider}/models`,
           'POST',
           { projectId, serviceId, sessionId, cwd, accountId, model: modelRef.current, refresh },
+          pending.current.signal,
         );
-        if (request === generation.current) setCatalog(next);
+        if (request === generation.current) {
+          if (cache.size >= 24) cache.delete(cache.keys().next().value);
+          cache.set(key, { value: next, expires: Date.now() + 30000 });
+          setCatalog(next);
+        }
       } catch (e) {
         if (request === generation.current) setError((e as Error).message);
       } finally {
         if (request === generation.current) {
-          pending.current = false;
+          pending.current = null;
           setLoading(false);
           loadCallback.current?.(false);
         }

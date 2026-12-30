@@ -337,7 +337,7 @@ export function createMcpTools({
       selection?.account,
       chat && chatBinding(chat),
       key === 'cancel_task' &&
-        chat.secret.messages.findLast((x) => x.role === 'user')?.id,
+        chat.secret.historyHints?.lastUser,
     ]);
     const address =
       m && isSshMachine(m)
@@ -525,11 +525,7 @@ export function createMcpTools({
         );
       case 'get_chat_messages':
       case 'get_task_result': {
-        let messages = chat.secret.messages.filter(
-          (x) =>
-            ['user', 'assistant'].includes(x.role) &&
-            typeof x.content === 'string',
-        );
+        let messages = store.history.conversation(chat.id, key === 'get_task_result' ? 1 : a.limit || 10);
         if (key === 'get_task_result')
           messages = messages
             .slice(messages.findLastIndex((x) => x.role === 'user') + 1)

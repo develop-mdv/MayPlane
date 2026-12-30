@@ -98,6 +98,9 @@ export type ChatAttachment = {
   imageType: string | null;
 };
 export type AgentMessage = {
+  position: number;
+  revision: number;
+  appendFrom?: number;
   attachments?: ChatAttachment[];
   serviceFieldLabels?: string[];
   id: string;
@@ -152,6 +155,10 @@ export type AgentApproval = {
   };
 };
 export type SessionDetail = AgentSession & {
+  epoch: string;
+  revision: number;
+  delta: boolean;
+  hasOlder: boolean;
   agentExtensions?: AgentExtensions | null;
   sshTargets?: (ChatReference & { name?: string; unavailable?: boolean })[];
   changedTurns?: string[];
@@ -458,7 +465,7 @@ export const activeSession = (session?: AgentSession | null) =>
 const emptyHub: HubSnapshot = { projects: [], sessions: [], services: [] };
 
 export function useHub(ws: Workspace) {
-  const { connection, api } = ws;
+  const { connection, api, feed } = ws;
   const [snapshot, setSnapshot] = useState<{
     source: typeof connection;
     data: HubSnapshot;
@@ -480,33 +487,30 @@ export function useHub(ws: Workspace) {
     const requests = sequence.current;
     requests.source = connection;
     if (!connection) return;
-    let alive = true,
-      loading = false;
-    const poll = async () => {
-      if (loading) return;
-      loading = true;
+    const stop = feed.watch('hub', async (signal, topics) => {
       const expected = requests.version;
-      try {
-        const next = await api<HubSnapshot>('/hub');
-        if (alive && expected === requests.version) {
-          setSnapshot({ source: connection, data: next });
-          setError('');
-        }
-      } catch (e) {
-        if (alive && expected === requests.version) setError((e as Error).message);
-      } finally {
-        loading = false;
+      const ids = topics?.filter((item) => item.startsWith('service:')).map((item) => item.slice(8));
+      if (ids?.length && ids.length <= 64 && !topics?.includes('hub')) {
+        const query = new URLSearchParams();
+        for (const id of ids) query.append('id', id);
+        const update = await api<{ services: HubService[] }>('/hub/service-updates?' + query, 'GET', undefined, signal);
+        const changed = new Map(update.services.map((service) => [service.id, service]));
+        if (!signal.aborted && expected === requests.version)
+          setSnapshot((prev) => prev?.source === connection ? {
+            ...prev, data: { ...prev.data, services: prev.data.services.map((s) => changed.get(s.id) || s) },
+          } : prev);
+        return;
       }
-    };
-    void poll();
-    const timer = setInterval(poll, 3000);
+      const next = await api<HubSnapshot>('/hub', 'GET', undefined, signal);
+      if (!signal.aborted && expected === requests.version)
+        setSnapshot({ source: connection, data: next });
+    }, setError, 4000);
     return () => {
-      alive = false;
+      stop();
       requests.source = null;
       ++requests.version;
-      clearInterval(timer);
     };
-  }, [connection, api]);
+  }, [connection, api, feed]);
   const mutate = useCallback(
     async <T>(
       path: string,
@@ -519,6 +523,6 @@ export function useHub(ws: Workspace) {
     },
     [api, refresh],
   );
-  return { data: data || emptyHub, error, ready: !!data, refresh, mutate, api };
+  return { data: data || emptyHub, error, ready: !!data, refresh, mutate, api, feed };
 }
 export type Hub = ReturnType<typeof useHub>;

@@ -11,7 +11,7 @@ import {
   type ModelCatalog,
 } from '@/lib/hub';
 import type { McpAgentPolicy } from '@/lib/mcp';
-import { AccountSelect } from './agent-accounts';
+import { AccountSelect } from './account-select';
 import { ErrorText, Field } from './hub-ui';
 import { useLanguage } from './language';
 import { WorkspaceSelect } from './workspace-select';

@@ -1,7 +1,7 @@
 'use client';
 
 import { useLanguage } from '@/components/language';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Archive,
   ChevronDown,
@@ -159,6 +159,17 @@ export function ProjectNavigation({
   const { t } = useLanguage();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [expandedChats, setExpandedChats] = useState<Set<string>>(new Set());
+  const byProject = useMemo(() => {
+    const groups = new Map<string | null, AgentSession[]>();
+    for (const chat of sessions) {
+      if (!!chat.archived !== archive) continue;
+      const key = chat.projectId || null;
+      const group = groups.get(key);
+      if (group) group.push(chat);
+      else groups.set(key, [chat]);
+    }
+    return groups;
+  }, [archive, sessions]);
   const selectedProject = sessions.find(
     (s) => s.id === selectedSession,
   )?.projectId;
@@ -185,9 +196,7 @@ export function ProjectNavigation({
     });
   }
   function chatList(projectId: string | null, emptyLabel: string) {
-    const items = sessions.filter(
-      (s) => (s.projectId || null) === projectId && !!s.archived === archive,
-    );
+    const items = byProject.get(projectId) || [];
     const listKey = `${archive}:${projectId ?? 'loose'}`;
     const showAll =
       expandedChats.has(listKey) ||

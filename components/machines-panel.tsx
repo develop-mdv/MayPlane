@@ -47,7 +47,7 @@ import { formatBytes, resourceSummary } from '@/lib/machine-metrics.mjs';
 const MachineMetrics = lazy(() =>
   import('./machine-metrics').then((m) => ({ default: m.MachineMetrics })),
 );
-import { AccountSelect } from './agent-accounts';
+import { AccountSelect } from './account-select';
 import { AgentIcon } from './agent-icon';
 import { automaticConnectorEndpoint, connectorInstallCommand, sshAddressFields, sshAddressInput } from '@/lib/machine-connection.mjs';
 import { offerSshPasswordSave } from '@/lib/ssh-password';

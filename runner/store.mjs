@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { createChatHistory } from './chat-history.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -141,7 +143,15 @@ export function openStore(directory, key) {
       db.prepare('DELETE FROM service_input_fields WHERE service_id=? AND id=?').run(serviceId, id);
     },
   };
-  // The title lives inside the encrypted transcript. Reuse it after normal
+  const events = new EventEmitter();
+  let history;
+  try {
+    history = createChatHistory(db, key);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  // The title lives inside encrypted session metadata. Reuse it after normal
   // reads and saves without retaining the transcript or writing a new index.
   const sessionTitles = new Map();
   const sessionMeta = db.prepare(`
@@ -178,6 +188,8 @@ export function openStore(directory, key) {
             : {}),
         }
       : null;
+    if (table === 'settings' && record?.recordType === 'session' && record.secret)
+      history.attach(id, record.secret);
     if (table === 'settings' && record) rememberTitle(record, record.secret);
     return record;
   };
@@ -198,6 +210,8 @@ export function openStore(directory, key) {
   }
   return {
     db,
+    events,
+    history,
     get,
     sessionTitle(id, machineId) {
       if (!id || !machineId) return '';
@@ -241,7 +255,7 @@ export function openStore(directory, key) {
     deleteChatAttachment(sessionId, id) {
       db.prepare('DELETE FROM chat_attachments WHERE session_id=? AND id=?').run(sessionId, id);
     },
-    save(table, obj, secret) {
+    save(table, obj, secret, chatOnly = false) {
       const data = { ...obj };
       delete data.secret;
       const json = JSON.stringify(data);
@@ -250,10 +264,15 @@ export function openStore(directory, key) {
         table === 'git_connections' ||
         table === 'settings'
       ) {
-        db.prepare(
+        const persist = (value) => db.prepare(
           `INSERT INTO ${table} VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,secret=excluded.secret`,
-        ).run(obj.id, json, seal(JSON.stringify(secret || obj.secret), key));
-        if (table === 'settings') rememberTitle(data, secret || obj.secret);
+        ).run(obj.id, json, seal(JSON.stringify(value), key));
+        const value = secret || obj.secret;
+        if (table === 'settings' && data.recordType === 'session') {
+          history.save(obj.id, value, persist, chatOnly);
+          events.emit('change', 'chat', obj.id);
+        } else persist(value);
+        if (table === 'settings') rememberTitle(data, value);
       } else if (table === 'projects')
         db.prepare(
           'INSERT INTO projects VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id,name=excluded.name,data=excluded.data,secret=excluded.secret',
@@ -268,6 +287,7 @@ export function openStore(directory, key) {
         db.prepare(
           'INSERT INTO jobs VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
         ).run(obj.id, obj.createdAt, json);
+      if (!chatOnly) events.emit('change', table === 'servers' || table === 'jobs' ? 'state' : 'hub');
     },
     snapshot() {
       return {

@@ -528,3 +528,47 @@ test('the frontend child process receives runtime basics without panel, provider
     { PATH: '/bin', HOME: '/home/owner' },
   );
 });
+
+test('owner stream coalesces invalidations, reveals no transcript and ends on logout', async (t) => {
+  const { store, login, request } = await fixture(t);
+  assert.equal((await request('/api/events')).status, 401);
+  const { cookie, data } = await login();
+  const stream = await request('/api/events', { cookie });
+  assert.equal(stream.status, 200);
+  assert.match(stream.headers.get('content-type'), /text\/event-stream/);
+  const reader = stream.body.getReader();
+  const read = async () => {
+    const { done, value } = await reader.read();
+    return done ? null : new TextDecoder().decode(value);
+  };
+  assert.match(await read(), /connected/);
+  const id = randomUUID(), machineId = randomUUID();
+  store.save('servers', { id: machineId, name: 'private host', transport: 'connector', history: [{ cpu: 14 }] }, {});
+  store.save('jobs', { id: randomUUID(), createdAt: new Date().toISOString(), logs: ['private logs'] });
+  store.save('settings', { id, recordType: 'session', machineId, provider: 'codex', status: 'idle' },
+    { title: 'private title', approvals: [], messages: Array.from({ length: 70 }, (_, i) =>
+      ({ id: String(i), role: i === 68 ? 'tool' : 'user', content: 'private text ' + i })) });
+  const event = await read();
+  assert.match(event, new RegExp('chat:' + id));
+  assert.doesNotMatch(event, /private/);
+  const get = async path => (await request('/api/' + path, { cookie })).json();
+  const state = await get('state?view=panel');
+  assert.equal(state.servers[0].history, undefined);
+  assert.deepEqual(state.jobs, []);
+  assert.equal((await get('state?view=panel&history=' + machineId)).servers[0].history.length, 1);
+  const url = 'hub/sessions/' + id;
+  const page = await get(url + '?limit=40');
+  assert.equal(page.messages.length, 40);
+  assert.equal(page.messages[0].id, '30');
+  assert.equal(page.messages.at(-2).content, '');
+  const tool = url + '?tool=' + page.messages.at(-2).position;
+  assert.equal((await request('/api/' + tool)).status, 401);
+  assert.equal((await get(tool)).content, 'private text 68');
+  const unchanged = await get(url + '?since=' + page.revision + '&epoch=' + page.epoch);
+  assert(unchanged.unchanged);
+  assert.equal(unchanged.messages, undefined);
+  const logout = await request('/api/auth/logout', { method: 'POST', cookie, csrf: data.csrf, body: {} });
+  assert.equal(logout.status, 200);
+  assert.equal(await read(), null);
+  assert.equal((await request('/api/events', { cookie })).status, 401);
+});
