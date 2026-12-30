@@ -104,7 +104,7 @@ function LimitsControl({
   const num = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const [open, setOpen] = useState(false),
     [limits, setLimits] = useState<AgentLimits | null>(null),
-    [loading, setLoading] = useState(true),
+    [loading, setLoading] = useState(provider === 'codex'),
     [error, setError] = useState('');
   const now = useNow();
   const lifetime = useRef({ active: false, pending: false });
@@ -142,10 +142,11 @@ function LimitsControl({
   useEffect(() => {
     const scope = { active: true, pending: false };
     lifetime.current = scope;
-    const initial = setTimeout(() => void load(), 0);
+    if (provider !== 'codex') return () => { scope.active = false; };
+    const initial = setTimeout(() => { if (!document.hidden) void load(); }, 0);
     const timer = setInterval(() => {
       if (!document.hidden) void load();
-    }, 15000);
+    }, 60000);
     const focus = () => {
       if (!document.hidden) void load();
     };
@@ -156,7 +157,7 @@ function LimitsControl({
       clearInterval(timer);
       window.removeEventListener('focus', focus);
     };
-  }, [load]);
+  }, [load, provider]);
   const account = (hub.data.accounts || []).find(
     (a) => a.id === (accountId === undefined ? limits?.accountId : accountId),
   );
@@ -179,7 +180,7 @@ function LimitsControl({
         : t('Limits');
   let note =
     t('The agent didn\'t return the limits. Check the connection and authorization, or try to update later.');
-  if (limits?.reason === 'provider')
+  if (provider !== 'codex' || limits?.reason === 'provider')
     note = t('{0} does not provide the panel with the balance of the account quota.Limits and reset time, see the office of the selected provider.', providerNames[provider]);
   else if (limits?.status === 'unauthenticated')
     note =
@@ -195,7 +196,7 @@ function LimitsControl({
       open={open}
       onOpenChange={(value) => {
         setOpen(value);
-        if (value) void load();
+        if (value && provider === 'codex') void load();
       }}
     >
       <PopoverTrigger

@@ -39,6 +39,7 @@ import {
 } from './llm.mjs';
 import { domainName } from './managed-deploy.mjs';
 import { createPanelMcp } from './mcp-server.mjs';
+import { panelEvents } from './panel-events.mjs';
 import { createHub } from './hub.mjs';
 import { createOwnerAuth } from './owner-auth.mjs';
 import { proxyFrontend, browserSecurityHeaders } from './web-proxy.mjs';
@@ -83,10 +84,12 @@ export function createApp({
         trustProxy,
         managedTls,
         onRevoke: (id) => {
+          stream.revoke(id);
           terminals.revokeOwner(id);
           servicePages.revoke(id);
         },
         onRevokeAll: () => {
+          stream.revoke();
           terminals.revokeOwner();
           servicePages.revoke();
           hub.connectors.cancelPairings();
@@ -94,6 +97,7 @@ export function createApp({
         },
       })
     : null;
+  const stream = panelEvents(store.events, auth);
   const servicePages = createServicePageProxy({
     ...servicePageOptions,
     store,
@@ -220,6 +224,8 @@ export function createApp({
         }
         failures.delete(ip);
       }
+      if (path === '/api/events' && req.method === 'GET')
+        return stream.open(res, ownerSession?.id);
       const download = req.method === 'GET' && path.match(chatAttachmentDownload);
       if (download) {
         const file = store.chatAttachment(download[1], download[2]);
@@ -289,6 +295,8 @@ export function createApp({
           },
           ownerSession?.id,
           attachments,
+          undefined,
+          new URL(req.url, 'http://localhost').searchParams,
         ))
       )
         return;
@@ -352,6 +360,13 @@ export function createApp({
         return send(job, 202);
       }
       if (req.method === 'GET' && path === '/api/state') {
+        const query = new URL(req.url, 'http://localhost').searchParams;
+        if (query.get('view') === 'panel') {
+          const selected = query.get('history');
+          const servers = store.orderedServers().map(({ history, ...server }) =>
+            server.id === selected ? { ...server, history } : server);
+          return send({ servers, projects: [], jobs: [], gitConnections: [] });
+        }
         const snapshot = store.snapshot();
         snapshot.projects = snapshot.projects.map((record) => {
           const p = store.get('projects', record.id);

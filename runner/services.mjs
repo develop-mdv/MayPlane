@@ -221,6 +221,7 @@ export function createServices({
     if (!measure.checkedAt && seen?.binding === binding)
       measure.checkedAt = seen.checkedAt;
     observations.set(service.id, { ...measure, binding });
+    store.events?.emit('change', 'service', service.id);
     if (row.recordType !== 'service') return;
     const event = {
       at: measure.attemptedAt,
@@ -787,7 +788,7 @@ export function createServices({
     saveChatDrafts,
     discover,
     refreshMachine,
-    list: () => listServices(store).map(snapshotOf),
+    list: (settings) => listServices(store, settings).map(snapshotOf),
     forgetServices(ids) {
       for (const id of ids) observations.delete(id);
     },

@@ -42,7 +42,9 @@ export function inheritedServiceCard(session) {
   if (session.serviceId || session.sshTarget?.kind === 'service')
     return session.serviceId || session.sshTarget.id;
   if (session.nativeSource || session.nativeSyncedAt) return null;
-  const previous = session.secret.messages?.findLast((message) =>
+  const previous = session.secret.historyHints
+    ? { mentions: session.secret.historyHints.services || [] }
+    : session.secret.messages?.findLast((message) =>
     message.role === 'user' && message.mentions?.some(({ kind }) => kind === 'service'));
   const ids = new Set(previous?.mentions.filter(({ kind }) => kind === 'service').map(({ id }) => id));
   return ids.size === 1 ? ids.values().next().value : null;

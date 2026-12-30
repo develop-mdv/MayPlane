@@ -32,12 +32,14 @@ export function createChatTargets({ findMachine, getService, getProject }) {
     const last =
       !session.nativeSource &&
       !session.nativeSyncedAt &&
-      session.secret.messages?.findLast(
+      (session.secret.historyHints
+        ? { mentions: session.secret.historyHints.targets }
+        : session.secret.messages?.findLast(
         (message) =>
           message.role === 'user' &&
           message.mentions?.some(({ kind }) => kind !== 'project'),
-      );
-    if (last) {
+      ));
+    if (last?.mentions) {
       const targets = new Map();
       for (const { kind, id, name } of last.mentions) {
         if (kind === 'project') continue;

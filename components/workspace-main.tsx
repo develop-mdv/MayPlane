@@ -3,6 +3,8 @@
 import { useLanguage } from '@/components/language';
 import { WorkspaceSelect } from './workspace-select';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -58,30 +60,32 @@ import {
   type RemovalTarget,
 } from '@/lib/hub';
 import { serviceProjects } from '@/lib/service-workspace.mjs';
-import { AgentChat, NewSession } from './agent-chat';
-import { ApprovalCenter } from './approval-center';
-import {
-  NewProject,
-  SettingsPanel,
-  type SettingsSection,
-} from './workspace-forms';
-import { MachinesPanel, PairComputer, ServerForm } from './machines-panel';
+import { WindowedList } from './windowed-list';
+import type { SettingsSection } from './workspace-forms';
 import {
   ProjectNavigation,
   ProjectActions,
   ChatActions,
 } from './project-navigation';
-import {
-  ProjectServices,
-  ServicesPanel,
-  type ServiceView,
-} from './services-panel';
-import { MachineChats, type MachineChatSource } from './machine-chats';
+import type { ServiceView } from './services-panel';
+import type { MachineChatSource } from './machine-chats';
 import { CopyButton, ErrorText, Field, Modal, Submit, Toast } from './hub-ui';
 import { RemoveObject } from './remove-object';
-import { WorkspaceBrowser } from './workspace-browser';
-import { ConsoleSession } from './server-console';
 import type { WorkspaceFileReference, WorkspaceMode } from '@/lib/workspace-files';
+
+const AgentChat = lazy(() => import('./agent-chat').then(m => ({ default: m.AgentChat })));
+const NewSession = lazy(() => import('./agent-chat').then(m => ({ default: m.NewSession })));
+const ApprovalCenter = lazy(() => import('./approval-center').then(m => ({ default: m.ApprovalCenter })));
+const NewProject = lazy(() => import('./workspace-forms').then(m => ({ default: m.NewProject })));
+const SettingsPanel = lazy(() => import('./workspace-forms').then(m => ({ default: m.SettingsPanel })));
+const MachinesPanel = lazy(() => import('./machines-panel').then(m => ({ default: m.MachinesPanel })));
+const PairComputer = lazy(() => import('./machines-panel').then(m => ({ default: m.PairComputer })));
+const ServerForm = lazy(() => import('./machines-panel').then(m => ({ default: m.ServerForm })));
+const ProjectServices = lazy(() => import('./services-panel').then(m => ({ default: m.ProjectServices })));
+const ServicesPanel = lazy(() => import('./services-panel').then(m => ({ default: m.ServicesPanel })));
+const MachineChats = lazy(() => import('./machine-chats').then(m => ({ default: m.MachineChats })));
+const WorkspaceBrowser = lazy(() => import('./workspace-browser').then(m => ({ default: m.WorkspaceBrowser })));
+const ConsoleSession = lazy(() => import('./server-console').then(m => ({ default: m.ConsoleSession })));
 
 type View = 'chat' | 'projects' | 'services' | 'servers' | 'approvals' | 'settings';
 type ChatTab = 'panel' | 'machine';
@@ -127,12 +131,12 @@ export default function WorkspaceMain() {
     const form = russianPlurals.select(count);
     return `${count} ${form === 'one' ? 'чат' : form === 'few' ? 'чата' : 'чатов'}`;
   }
-  const ws = useWorkspace(),
-    hub = useHub(ws);
   const [view, setView] = useState<View>('chat'),
     [selectedSession, setSelectedSession] = useState<string | null>(null),
     [selectedMachine, setSelectedMachine] = useState<string | null>(null),
     [scope, setScope] = useState('all');
+  const ws = useWorkspace(view === 'servers' ? selectedMachine : null),
+    hub = useHub(ws);
   const mobile = useIsMobile();
   const [navigationExpanded, setNavigationExpanded] = useState(false);
   const shellRef = useRef<HTMLDivElement>(null);
@@ -197,6 +201,9 @@ export default function WorkspaceMain() {
   const searchResults = useRef<HTMLDivElement>(null);
   const editTitleInput = useRef<HTMLInputElement>(null);
   const session = hub.data.sessions.find((s) => s.id === selectedSession);
+  const openChanges = useCallback((turn: string) => {
+    if (selectedSession) setBrowser({ id: selectedSession, session: true, mode: 'agent', turn });
+  }, [selectedSession]);
   const openChatFile = useCallback((file: WorkspaceFileReference) => {
     if (selectedSession)
       setBrowser({ id: selectedSession, session: true, mode: 'files', file });
@@ -237,7 +244,7 @@ export default function WorkspaceMain() {
       ? t('Panel online')
       : t('No connection');
   const listLoading =
-    ws.initializing || (connected && !hub.ready && !hub.error);
+    (ws.initializing && !ws.error) || (connected && !hub.ready && !hub.error);
   const closeToast = useCallback(() => setToast(''), []);
   const allChats = scope === 'all' && !archive;
   const showMachineChats = allChats && chatTab === 'machine';
@@ -379,7 +386,7 @@ export default function WorkspaceMain() {
     setChatCustomizationId(customizeServiceId);
     setChatTab(tab);
     setScope(s.projectId || 'loose');
-    setArchive(s.archived);
+    setArchive(!!s.archived);
     setSearch(false);
     setQuery('');
     navigate('chat');
@@ -392,7 +399,7 @@ export default function WorkspaceMain() {
   }
   const followNoticeLink = useEffectEvent(async () => {
     const hash = window.location.hash;
-    if (!hub.ready || !hash) return;
+    if (!hub.ready || ws.initializing || !hash) return;
     const params = new URLSearchParams(hash.slice(1));
     if (hash !== '#replies' && !hash.startsWith('#reply=')) {
       const clearLink = () => history.replaceState(history.state, '', location.pathname + location.search);
@@ -447,7 +454,7 @@ export default function WorkspaceMain() {
       window.removeEventListener('hashchange', follow);
       navigator.serviceWorker?.removeEventListener('message', onMessage);
     };
-  }, [hub.ready]);
+  }, [hub.ready, ws.initializing]);
   function selectProject(id: string | null, archived = false) {
     setArchive(archived);
     setScope(id || 'loose');
@@ -528,16 +535,16 @@ export default function WorkspaceMain() {
     (archive && project ? t('Archive · {0}', project.name) : project?.name) ||
     (scope === 'loose' ? t('Chats without a project') : archive ? t('Chat archive') : t('Chats'));
   const searchTerm = query.trim().toLocaleLowerCase('ru');
-  const searchProjects = hub.data.projects.filter((p) =>
+  const searchProjects = !search ? [] : hub.data.projects.filter((p) =>
     p.name.toLocaleLowerCase('ru').includes(searchTerm),
   );
-  const searchChats = hub.data.sessions.filter((s) =>
+  const searchChats = !search ? [] : hub.data.sessions.filter((s) =>
     s.title.toLocaleLowerCase('ru').includes(searchTerm),
   );
-  const searchMachines = ws.data.servers.filter((m) =>
+  const searchMachines = !search ? [] : ws.data.servers.filter((m) =>
     m.name.toLocaleLowerCase('ru').includes(searchTerm),
   );
-  const searchServices = hub.data.services.filter((s) =>
+  const searchServices = !search ? [] : hub.data.services.filter((s) =>
     s.name.toLocaleLowerCase('ru').includes(searchTerm),
   );
   const inspectorBody =
@@ -953,7 +960,7 @@ export default function WorkspaceMain() {
         {(ws.error || hub.error) && (
           <div className="connection-banner" role="alert">
             <Activity size={16} />
-            <span>{ws.error || hub.error}</span>
+            <span>{t(ws.error || hub.error)}</span>
             <button
               onClick={() => {
                 if (ws.error)
@@ -980,6 +987,7 @@ export default function WorkspaceMain() {
         <div
           className={`workspace-content ${info && view === 'chat' && session ? 'with-info' : ''}`}
         >
+          <Suspense fallback={<output className="workspace-loading"><LoaderCircle className="spin" size={19} />{t('Loading up the workspace…')}</output>}>
           {listLoading && view !== 'settings' ? (
             <output className="workspace-loading">
               <LoaderCircle className="spin" size={19} />{' ' + t('Loading up the workspace…')}</output>
@@ -1176,14 +1184,7 @@ export default function WorkspaceMain() {
                   onAccounts={openAccounts}
                   onOpenService={(serviceId) => navigate('services', { serviceId })}
                   onOpenFile={openChatFile}
-                  onOpenChanges={(turn) =>
-                    setBrowser({
-                      id: session.id,
-                      session: true,
-                      mode: 'agent',
-                      turn,
-                    })
-                  }
+                  onOpenChanges={openChanges}
                   disabled={!connected}
                 />
               </div>
@@ -1322,7 +1323,7 @@ export default function WorkspaceMain() {
                 />
               ) : visible.length ? (
                 <div className="chat-home-list">
-                  {visible.map((s) => (
+                  <WindowedList items={visible}>{(s) => (
                     <article key={s.id} className="chat-list-row">
                       <button onClick={() => openSession(s)}>
                         <span
@@ -1371,7 +1372,7 @@ export default function WorkspaceMain() {
                         onDelete={() => deleteChat(s)}
                       />
                     </article>
-                  ))}
+                  )}</WindowedList>
                 </div>
               ) : project && !archive ? (
                 <section
@@ -1425,6 +1426,7 @@ export default function WorkspaceMain() {
               )}
             </div>
           )}
+          </Suspense>
           {info &&
             inConversation &&
             (mobile || consoleVisible ? (
@@ -1465,6 +1467,7 @@ export default function WorkspaceMain() {
           </nav>
         )}
       </main>
+      <Suspense fallback={<output className="workspace-loading"><LoaderCircle className="spin" size={18} /></output>}>
       {browser && (browser.session ? browserChat : browserProject) && (
         <WorkspaceBrowser
           key={`${browser.id}:${browserChat?.cwd || browserProject?.path || ''}`}
@@ -1767,6 +1770,7 @@ export default function WorkspaceMain() {
           </div>
         </Modal>
       )}
+      </Suspense>
       <Toast message={toast} onClose={closeToast} />
       {hub.ready && notifications.banners.length > 0 && (
         <ReplyBanner notices={notifications.banners} sessions={hub.data.sessions}

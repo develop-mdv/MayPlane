@@ -4,7 +4,7 @@ import { LanguageSelect, useLanguage } from '@/components/language';
 import { version as panelVersion } from '@/package.json';
 import { WorkspaceSelect } from './workspace-select';
 import { OwnerSettings } from './panel-auth';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Bell,
@@ -22,13 +22,16 @@ import type { Server as Machine } from '@/lib/domain';
 import type { Hub, HubProject } from '@/lib/hub';
 import type { Workspace } from '@/lib/use-workspace';
 import { ErrorText, Field, Modal, Submit } from './hub-ui';
-import { AccountsSettings } from './agent-accounts';
 import { PathField } from './path-picker';
 import { ReplySettings } from './reply-notifications';
-import { McpSettings } from './mcp-settings';
 import type { ReplyNotifications } from '@/hooks/use-reply-notifications';
-import { ServerForm } from './machines-panel';
 import { panelHostSshUser } from '@/lib/machine-connection.mjs';
+
+const AccountsSettings = lazy(() => import('./agent-accounts').then(m => ({ default: m.AccountsSettings })));
+
+const McpSettings = lazy(() => import('./mcp-settings').then(m => ({ default: m.McpSettings })));
+
+const ServerForm = lazy(() => import('./machines-panel').then(m => ({ default: m.ServerForm })));
 
 export function NewProject({
   hub,

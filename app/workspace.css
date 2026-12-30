@@ -5579,3 +5579,9 @@ a.chat-attachment:hover {
     min-width: 36px;
   }
 }
+
+.chat-previous { text-align: center; margin-bottom: 20px; }
+.chat-scroll .conversation { flex-shrink: 0; }
+.list-window { display: flow-root; }
+.chat-home-list .list-window + .list-window { border-top: 1px solid var(--border); }
+.tree-chat-row { content-visibility: auto; contain-intrinsic-block-size: auto 40px; }

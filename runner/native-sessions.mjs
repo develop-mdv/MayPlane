@@ -190,19 +190,19 @@ export function createNativeSessions({ openProcess, connectors }) {
         'Некорректный диалог',
       );
       return probe(machine, provider, async (rpc, init) => {
-        const messages = [];
+        const messages = [], byId = new Map();
         let total = 0;
         function add(role, text, id = randomUUID(), at) {
           if (!text || total >= 4 * 1024 * 1024) return;
           const content = String(text).slice(0, 262144);
-          const previous = messages.find((m) => m.id === String(id));
+          const previous = byId.get(String(id));
           if (previous) {
             previous.content = content;
             return;
           }
           total += content.length;
           messages.push({ id: String(id), role, content, createdAt: iso(at) });
-          if (messages.length > 2000) messages.shift();
+          byId.set(String(id), messages.at(-1));
         }
         if (provider === 'codex') {
           const { thread } = await rpc.request('thread/read', {

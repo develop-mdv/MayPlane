@@ -112,6 +112,10 @@ If you track `main`, use `git pull --ff-only` from that branch in place of the f
 
 ## Data, backup, and recovery
 
+The first startup after upgrading from embedded chat transcripts moves existing messages into separate encrypted SQLite rows in one transaction. Allow room for the database and WAL to grow during conversion. Keep the pre-upgrade backup and original key. Downgrading to a build that expects embedded transcripts requires restoring the matching backup, which will omit changes made since the backup. Panel chats now retain messages until deletion, so monitor free disk space.
+
+For live updates, forward `/api/events` without response buffering and allow the 20-second heartbeat. The browser falls back to polling if the stream becomes unavailable.
+
 System installs normally keep the database in `/var/lib/mayplane` and the encryption key and runtime configuration in `/etc/mayplane/mayplane.env`. For a source install the defaults are `.runner-data/` and `.env.runner`. Use the directory listed by `MAYPLANE_DATA_DIR` if yours was customized.
 
 Back up the active SQLite database using SQLite's backup API, or stop MayPlane and copy the database together with any WAL and SHM files. Back up the configuration separately with restrictive permissions. Restoring encrypted data requires the original encryption key. Back up project files on their own machines separately.

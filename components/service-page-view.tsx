@@ -11,7 +11,7 @@ import { ServiceDashboard } from './service-customization';
 
 export function ServicePageView({ id }: { id: string }) {
   const { t, locale } = useLanguage();
-  const { api, connection, error: connectionError } = useWorkspace();
+  const { api, connection, error: connectionError } = useWorkspace(null);
   const [service, setService] = useState<HubService>();
   const [error, setError] = useState('');
   useEffect(() => {

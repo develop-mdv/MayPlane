@@ -3,6 +3,7 @@
 import { useLanguage } from '@/components/language';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Snapshot, Job } from './domain';
+import { createPanelFeed } from './panel-feed';
 import { panelCsrf, notifySignedOut } from './panel-session';
 export type Connection = { url: string; token: string };
 const empty: Snapshot = {
@@ -16,6 +17,7 @@ async function apiRequest<T>(
   path: string,
   method = 'GET',
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   if (!custom)
     throw new Error(
@@ -30,11 +32,16 @@ async function apiRequest<T>(
       'Open the desired panel at its address and enter there. There is no access between the different panels.',
     );
   const multipart = body instanceof FormData;
+  const timeout = AbortSignal.timeout(
+    multipart ? 90000 : signal && method === 'GET' ? 10000 : 30000,
+  );
   const response = await fetch(custom.url + '/api' + path, {
     method,
     credentials: 'same-origin',
     headers: {
-      ...(body !== undefined && !multipart ? { 'Content-Type': 'application/json' } : {}),
+      ...(body !== undefined && !multipart
+        ? { 'Content-Type': 'application/json' }
+        : {}),
       ...(!['GET', 'HEAD'].includes(method)
         ? { 'X-MayPlane-CSRF': panelCsrf() }
         : {}),
@@ -42,97 +49,86 @@ async function apiRequest<T>(
     ...(method !== 'GET' && body !== undefined
       ? { body: multipart ? body : JSON.stringify(body) }
       : {}),
-    signal: AbortSignal.timeout(multipart ? 90000 : 30000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  const result = (await response
-    .json()
-    .catch(() => ({ error: 'This address does not serve the MayPlane API' }))) as T & {
-    error?: string;
-  };
   if (response.status === 401) notifySignedOut();
+  const invalid =
+    'The panel returned an unexpected response. Please try again.';
+  const result = await response.json().catch(() => {
+    throw Object.assign(new Error(invalid), { status: response.status });
+  });
   if (!response.ok)
-    throw new Error(result.error || `Request failed (HTTP ${response.status})`);
-  if (path === '/state') {
-    const state = result as unknown as Snapshot;
-    if (
-      !Array.isArray(state.projects) ||
-      !Array.isArray(state.servers) ||
-      !Array.isArray(state.jobs)
-    )
-      throw new Error('This address does not serve the MayPlane API');
-  }
-  return result;
+    throw Object.assign(
+      new Error(result?.error || `Request failed (HTTP ${response.status})`),
+      { status: response.status },
+    );
+  const route = path.split('?')[0];
+  if (
+    method === 'GET' &&
+    ((route === '/state' &&
+      (!Array.isArray(result?.projects) ||
+        !Array.isArray(result?.servers) ||
+        !Array.isArray(result?.jobs))) ||
+      (route === '/hub' &&
+        (!Array.isArray(result?.projects) ||
+          !Array.isArray(result?.sessions) ||
+          !Array.isArray(result?.services))))
+  )
+    throw new Error(invalid);
+  return result as T;
 }
-export function useWorkspace() {
+
+export function useWorkspace(history?: string | null) {
   const { t } = useLanguage();
+  const [feed] = useState(createPanelFeed);
   const [data, setData] = useState<Snapshot>(empty);
-  const [connection, setConnection] = useState<Connection | null>(null);
+  // PanelAuth already verified the same-origin cookie. Start state and hub in parallel.
+  const [connection, setConnection] = useState<Connection | null>({
+    url: '',
+    token: '',
+  });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [initializing, setInitializing] = useState(true);
   const generation = useRef(0);
   const stateRevision = useRef(0);
+  const statePath =
+    history === undefined
+      ? '/state'
+      : '/state?view=panel' +
+        (history ? '&history=' + encodeURIComponent(history) : '');
   const request = useCallback(
-    <T>(path: string, method = 'GET', body?: unknown, custom = connection) =>
-      apiRequest<T>(custom, path, method, body),
+    <T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) =>
+      apiRequest<T>(connection, path, method, body, signal),
     [connection],
   );
-  useEffect(() => {
-    let active = true;
-    const expected = generation.current;
-    const local = { url: '', token: '' };
-    void apiRequest<Snapshot>(local, '/state')
-      .then((state) => {
-        if (active && generation.current === expected) {
-          setData(state);
-          setConnection(local);
-          setError('');
-        }
-      })
-      .catch(() => {
-        if (active && generation.current === expected)
-          setError(
-            'I couldn\'t connect to the server part. Check the MayPlane launch and update the page.',
-          );
-      })
-      .finally(() => {
-        if (active) setInitializing(false);
-      });
-    return () => {
-      active = false;
-    };
-    // Workspace mounts only after owner login; requests use its same-origin cookie.
-  }, []);
+  useEffect(() => (connection ? feed.start() : undefined), [connection, feed]);
   useEffect(() => {
     if (!connection) return;
-    let active = true,
-      inFlight = false;
     const expected = generation.current;
-    const timer = setInterval(async () => {
-      if (inFlight) return;
-      inFlight = true;
-      const version = stateRevision.current;
-      try {
-        const state = await request<Snapshot>('/state');
+    return feed.watch(
+      'state',
+      async (signal) => {
+        const version = stateRevision.current;
+        const state = await request<Snapshot>(
+          statePath,
+          'GET',
+          undefined,
+          signal,
+        );
         if (
-          active &&
+          !signal.aborted &&
           expected === generation.current &&
           version === stateRevision.current
         ) {
           setData(state);
-          setError('');
+          setInitializing(false);
         }
-      } catch (e) {
-        if (active) setError((e as Error).message);
-      } finally {
-        inFlight = false;
-      }
-    }, 4000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [connection, request]);
+      },
+      setError,
+      6000,
+    );
+  }, [feed, connection, statePath, request]);
   async function connect(url: string, token: string) {
     let normalized = '';
     if (url) {
@@ -150,7 +146,7 @@ export function useWorkspace() {
       normalized = parsed.href.replace(/\/$/, '');
     }
     const next = { url: normalized, token };
-    const state = await request<Snapshot>('/state', 'GET', undefined, next);
+    const state = await apiRequest<Snapshot>(next, statePath);
     generation.current++;
     setData(state);
     setConnection(next);
@@ -173,7 +169,7 @@ export function useWorkspace() {
     try {
       const result = await request<T>(path, method, body);
       ++stateRevision.current;
-      const state = await request<Snapshot>('/state');
+      const state = await request<Snapshot>(statePath);
       if (expected !== generation.current)
         throw new Error(t('The connection changed during the request'));
       setData(state);
@@ -194,6 +190,7 @@ export function useWorkspace() {
   );
   return {
     data,
+    feed,
     connection,
     error,
     busy,
