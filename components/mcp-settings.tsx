@@ -10,6 +10,7 @@ import {
   type McpCategory,
   type McpConnection,
   type McpMode,
+  type McpOAuthSession,
   type McpRule,
   type McpSnapshot,
 } from '@/lib/mcp';
@@ -56,7 +57,7 @@ function AccessSummary({ connection, machines, hub }: { connection: McpConnectio
       <p><Server size={15} />{connection.machineIds.map((id) =>
         machines.find((machine) => machine.id === id)?.name || t('Removed server')).join(', ')}</p>
       <p>{t('Server metrics, projects and service cards on these servers are visible to the client.')}</p>
-      {connection.oauthClient && (
+      {!connection.oauthClients && connection.oauthClient && (
         <div className="mcp-uri">
           <span>OAuth · <bdi>{connection.oauthClient.name}</bdi></span>
           <code dir="ltr">{connection.oauthClient.redirectUri}</code>
@@ -74,6 +75,46 @@ function AccessSummary({ connection, machines, hub }: { connection: McpConnectio
         <AgentPolicySummary policies={connection.agentPolicies} machines={machines} accounts={hub.data.accounts || []} />
       )}
       <p>{connection.expiresAt ? t('Expires {0}', new Date(connection.expiresAt).toLocaleString(locale)) : t('No expiration')}</p>
+    </div>
+  );
+}
+
+function OAuthSessions({ connection, date, onRevoke }: {
+  connection: McpConnection;
+  date: (value: string) => string;
+  onRevoke: (session: McpOAuthSession) => void;
+}) {
+  const { t } = useLanguage();
+  const sessions = connection.oauthClients;
+  if (!sessions?.length) return null;
+  return (
+    <div className="mcp-sessions">
+      <h3>{t('OAuth sessions')} <span className="heading-count">{sessions.length}</span></h3>
+      {sessions.map((session) => {
+        const expiresAt = session.expiresAt || (session.offlineAccess ? connection.expiresAt : session.accessExpiresAt);
+        return (
+          <div className="mcp-session" key={session.id}>
+            <div className="mcp-line">
+              <strong><bdi>{session.name}</bdi></strong>
+              <span className={'mcp-status ' + (session.offlineAccess ? 'completed' : 'pending')}>
+                {session.offlineAccess ? t('Automatic renewal') : t('No automatic renewal')}
+              </span>
+            </div>
+            <p><bdi dir="ltr">{new URL(session.redirectUri).origin}</bdi> · <bdi dir="ltr">{session.id.slice(0, 8)}</bdi></p>
+            <p>{expiresAt ? t('Expires {0}', date(expiresAt)) : t('Until revoked')}</p>
+            <p>{session.lastUsedAt ? t('Last used {0}', date(session.lastUsedAt)) : t('No activity recorded')}</p>
+            <details>
+              <summary>{t('Session details')}</summary>
+              {session.createdAt && <p>{t('Authorized {0}', date(session.createdAt))}</p>}
+              <div className="mcp-uri"><span>{t('Return address')}</span><code dir="ltr">{session.redirectUri}</code></div>
+              <div className="mcp-uri"><span>{t('MCP server')}</span><code dir="ltr">{session.resource}</code></div>
+            </details>
+            <button type="button" className="hub-button danger" onClick={() => onRevoke(session)}>
+              {t('Revoke session')}
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -113,7 +154,7 @@ function ConnectionForm({
   const [access, setAccess] = useState<McpConnection['rules']>(initial?.rules || {
     logs: 'ask', chats: 'ask', projects: 'ask', services: 'ask', machines: 'ask', delegate: 'ask',
   });
-  const [ttl, setTtl] = useState('43200');
+  const [ttl, setTtl] = useState('0');
   const [policies, setPolicies] = useState(() => initialAgentPolicies(initial?.agentPolicies));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -125,7 +166,7 @@ function ConnectionForm({
   const agentAccess = delegate ? readAgentPolicies(policies, allowedMachines, hub.data.accounts || []) : undefined;
   return (
     <Modal title={t('New MCP connection')} onClose={() => { if (!busy) onClose(); }}
-      description={t('Create a separate connection for each client so you can revoke its access independently.')}>
+      description={t('OAuth clients can share a connection. Create separate connections to give them different permissions.')}>
       <form className="hub-form mcp-form" onSubmit={async (event) => {
         event.preventDefault();
         if (busy || !ids.length || !name.trim() || agentAccess?.error) return;
@@ -192,7 +233,8 @@ function ConnectionForm({
             <ErrorText error={agentAccess?.error || ''} />
           </>
         )}
-        <Field label={t('Access duration')}>
+        <Field label={t('Access duration')}
+          hint={ttl === '0' ? t('This connection stays active until you revoke it. You can turn on automatic renewal when signing in with OAuth.') : undefined}>
           <WorkspaceSelect value={ttl} aria-label={t('Access duration')}
             options={expires.map(([value, label]) => ({ value, label: t(label) }))} onValueChange={setTtl} />
         </Field>
@@ -218,9 +260,11 @@ function Consent({
   selected: string;
   onSelect: (id: string) => void;
 }) {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [renew, setRenew] = useState(true);
+  const allowRefresh = oauth.canRefresh === true && renew;
   const connection = connections.find((entry) => entry.id === selected);
   const client = new URL(oauth.redirectUri);
   async function decide(allow: boolean) {
@@ -229,7 +273,7 @@ function Consent({
     setError('');
     try {
       const result = await hub.api<{redirectUri: string}>('/hub/mcp/authorize', 'POST', {
-        id: oauth.id, connectionId: selected, allow,
+        id: oauth.id, connectionId: selected, allow, allowRefresh: allow && allowRefresh,
       });
       if (!allow) return onDismiss();
       const redirect = new URL(result.redirectUri);
@@ -251,7 +295,6 @@ function Consent({
         <p>{t('The client supplied this name. Only continue if you started this request and recognize the return address.')}</p>
         <div className="mcp-uri"><span>{t('Return address')}</span><code dir="ltr">{oauth.redirectUri}</code></div>
         <div className="mcp-uri"><span>{t('MCP server')}</span><code dir="ltr">{oauth.resource}</code></div>
-        {oauth.offlineAccess && <p className="mcp-warning">{t('This client requests background access for up to 30 days or until this connection expires.')}</p>}
         {!!connections.length && (
           <Field label={t('Permissions to grant')}>
             <WorkspaceSelect value={connection?.id || ''} aria-label={t('Permissions to grant')}
@@ -262,13 +305,27 @@ function Consent({
         <button type="button" className="hub-button" onClick={onNew} disabled={busy}>
           <Plus size={15} />{t('New connection')}
         </button>
+        <div className="mcp-renewal">
+          {oauth.canRefresh && (
+            <label className="mcp-check">
+              <input type="checkbox" checked={allowRefresh} disabled={busy} onChange={(event) => setRenew(event.target.checked)} />
+              {t('Allow automatic renewal')}
+            </label>
+          )}
+          <p>
+            {!allowRefresh
+              ? t('This session lasts up to one hour and cannot renew automatically. It ends sooner if the connection expires.')
+              : !connection
+                ? t('The client can renew access in the background. Choose a connection to review the access duration.')
+                : connection.expiresAt
+                  ? t('This client can renew access in the background until {0}. You can revoke the session earlier.', new Date(connection.expiresAt).toLocaleString(locale))
+                  : t('This client can renew access in the background until you revoke the session or the connection.')}
+          </p>
+        </div>
         {connection && (
           <>
             <AccessSummary connection={connection} machines={machines} hub={hub} />
-            <p className="mcp-warning">{t('This client can continue existing tasks and share permissions, including temporary grants, with anyone using this connection’s bearer token. Create a separate connection for isolation.')}</p>
-            {connection.oauthClient && (
-              <p className="mcp-warning">{t('Authorizing this client will revoke the previous OAuth client’s access. The bearer token will keep working.')}</p>
-            )}
+            <p>{t('The connection’s approval rules still apply. You can revoke individual OAuth sessions in MCP settings.')}</p>
           </>
         )}
         <ErrorText error={error} />
@@ -429,18 +486,21 @@ export function McpSettings({
   const { data, error, refresh } = useMcp(hub, 'settings', authorizeId);
   const [form, setForm] = useState<{ initial?: McpConnection } | null>(null);
   const [created, setCreated] = useState<NewConnection>();
-  const [revoke, setRevoke] = useState<McpConnection>();
+  const [revoke, setRevoke] = useState<{ connection: McpConnection; session?: McpOAuthSession }>();
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const [operationError, setOperationError] = useState('');
   const date = (value: string) => new Date(value).toLocaleString(locale, {
     day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
   });
-  async function revokeConnection(connection: McpConnection) {
+  async function revokeAccess() {
+    if (!revoke || busy) return;
+    const { connection, session } = revoke;
     setBusy(true);
     setOperationError('');
     try {
-      await hub.api('/hub/mcp/connections/' + encodeURIComponent(connection.id), 'DELETE', {});
+      const path = '/hub/mcp/connections/' + encodeURIComponent(connection.id);
+      await hub.api(path + (session ? '/sessions/' + encodeURIComponent(session.id) : ''), 'DELETE', {});
       setRevoke(undefined);
       await Promise.all([hub.refresh(), refresh()]);
     } catch (reason) {
@@ -519,9 +579,11 @@ export function McpSettings({
                     <span className="mcp-status">{t(modes[connection.mode])}</span>
                   </summary>
                   <AccessSummary connection={connection} machines={machines} hub={hub} />
+                  <OAuthSessions connection={connection} date={date}
+                    onRevoke={(session) => { setOperationError(''); setRevoke({ connection, session }); }} />
                   <div className="form-actions">
                     <button type="button" className="hub-button" onClick={() => setForm({ initial: connection })}>{t('Copy rules')}</button>
-                    <button type="button" className="hub-button danger" onClick={() => {setOperationError(''); setRevoke(connection);}}>{t('Revoke access')}</button>
+                    <button type="button" className="hub-button danger" onClick={() => { setOperationError(''); setRevoke({ connection }); }}>{t('Revoke connection')}</button>
                   </div>
                 </details>
               ))}
@@ -554,14 +616,24 @@ export function McpSettings({
         </Modal>
       )}
       {revoke && (
-        <Modal title={t('Revoke access?')} onClose={() => { if (!busy) setRevoke(undefined); }}>
-          <div className="hub-form">
-            <p>{t('The token and all OAuth clients linked to {0} will lose access. This cannot undo actions already performed.', revoke.name)}</p>
+        <Modal title={revoke.session ? t('Revoke session?') : t('Revoke connection?')}
+          onClose={() => { if (!busy) { setOperationError(''); setRevoke(undefined); } }}>
+          <div className="hub-form mcp-revoke">
+            {revoke.session ? (
+              <>
+                <p><bdi>{revoke.connection.name}</bdi> · <bdi>{revoke.session.name}</bdi> · <bdi dir="ltr">{revoke.session.id.slice(0, 8)}</bdi></p>
+                {revoke.session.createdAt && <p>{t('Authorized {0}', date(revoke.session.createdAt))}</p>}
+                <div className="mcp-uri"><span>{t('Return address')}</span><code dir="ltr">{revoke.session.redirectUri}</code></div>
+                <p>{t('Only this session will lose access. Other sessions and the connection token will keep working.')}</p>
+              </>
+            ) : (
+              <p>{t('The token and all OAuth clients linked to {0} will lose access. This cannot undo actions already performed.', revoke.connection.name)}</p>
+            )}
             <ErrorText error={operationError} />
             <div className="form-actions">
-              <button type="button" className="hub-button" disabled={busy} onClick={() => setRevoke(undefined)}>{t('Cancel')}</button>
+              <button type="button" className="hub-button" disabled={busy} onClick={() => { setOperationError(''); setRevoke(undefined); }}>{t('Cancel')}</button>
               <button type="button" className="hub-button danger" disabled={busy}
-                onClick={() => void revokeConnection(revoke)}>{t('Revoke access')}</button>
+                onClick={() => void revokeAccess()}>{revoke.session ? t('Revoke session') : t('Revoke connection')}</button>
             </div>
           </div>
         </Modal>

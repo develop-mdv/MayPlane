@@ -9,7 +9,13 @@ const iso = (ms) => new Date(ms).toISOString();
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const maxResult = 300_000;
 
-export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
+export function createMcpAccess({
+  store,
+  hub,
+  ownerVersion,
+  panelUrl,
+  grantActive,
+}) {
   const { db, encryptJson, decryptJson } = store;
   const tools = createMcpTools({ store, hub, panelUrl });
   const controllers = new Map();
@@ -42,7 +48,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     db.exec(
       "DELETE FROM mcp_requests WHERE id IN (SELECT id FROM mcp_requests WHERE status NOT IN ('running','pending') ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 200)",
     );
-    for (const [key, until] of temporary)
+    for (const [key, { until }] of temporary)
       if (until <= now) temporary.delete(key);
   }
   clean();
@@ -157,6 +163,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       result: _result,
       signature: _signature,
       relayResource: _relayResource,
+      grantId: _grantId,
       ...view
     } = item;
     return { ...view, parameters: { ..._args, ...item.parameters } };
@@ -232,13 +239,19 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     };
   }
   function checkActive(c) {
-    assert(connection(c.id), 'Подключение отозвано или истекло', 403);
+    assert(
+      connection(c.id) &&
+        (c.grantId === undefined || grantActive?.(c.grantId, c.id)),
+      'Подключение отозвано или истекло',
+      403,
+    );
   }
   async function execute(c, item, initial) {
     const { tool, args, binding, id } = item;
     const controller = new AbortController();
     controller.connectionId = c.id;
     controller.relayResource = item.relayResource;
+    controller.grantId = c.grantId;
     controllers.set(id, controller);
     const ctx = {
       signal: controller.signal,
@@ -313,6 +326,15 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     const item = decode(row),
       c = connection(row.connection);
     assert(c, 'Подключение отозвано', 409);
+    // Owner approval is asynchronous. Recreate the initiating OAuth session
+    // from the sealed request, never from the owner's decision payload.
+    if (item.grantId !== undefined) {
+      if (!grantActive?.(item.grantId, c.id)) {
+        cancelGrant(item.grantId);
+        assert(false, 'Подключение отозвано или истекло', 409);
+      }
+      c.grantId = item.grantId;
+    }
     assert(
       minutes === undefined ||
         (minutes === 30 && item.allowTemporary && decision === 'accept'),
@@ -334,21 +356,33 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     if (status === 'running') {
       await execute(c, item);
       if (minutes && item.status === 'completed')
-        temporary.set(item.signature, Date.now() + minutes * minute);
+        temporary.set(item.signature, {
+          until: Date.now() + minutes * minute,
+          grantId: item.grantId,
+        });
     }
     return ownerView(item);
   }
-  function cancelRelay(resource) {
+  function cancelWhere(matches) {
     const expire = db.prepare(
       "UPDATE mcp_requests SET status='expired' WHERE id=? AND status='pending'",
     );
     for (const row of db
       .prepare("SELECT * FROM mcp_requests WHERE status='pending'")
       .all()) {
-      if (decode(row).relayResource === resource) expire.run(row.id);
+      if (matches(decode(row))) expire.run(row.id);
     }
     for (const controller of controllers.values())
-      if (controller.relayResource === resource) controller.abort();
+      if (matches(controller)) controller.abort();
+  }
+  function cancelRelay(resource) {
+    cancelWhere((request) => request.relayResource === resource);
+  }
+  function cancelGrant(grantId) {
+    if (!grantId) return;
+    cancelWhere((request) => request.grantId === grantId);
+    for (const [key, entry] of temporary)
+      if (entry.grantId === grantId) temporary.delete(key);
   }
   async function call(c, tool, args, relayResource = '') {
     checkActive(c);
@@ -360,6 +394,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
         .get(args.operationId, c.id);
       assert(row, 'Unknown operation', 404);
       const item = decode(row);
+      assert(item.grantId === c.grantId, 'Unknown operation', 404);
       if (item.status === 'completed') {
         const data = db
           .prepare(
@@ -387,6 +422,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       id: randomUUID(),
       connectionId: c.id,
       connectionName: c.name,
+      ...(c.grantId && { grantId: c.grantId }),
       ...(relayResource && { relayResource }),
       tool,
       args,
@@ -407,6 +443,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     const signature = hash(
       JSON.stringify([
         c.id,
+        ...(c.grantId ? [c.grantId] : []),
         ...(relayResource ? [relayResource] : []),
         tool,
         Object.keys(args)
@@ -425,7 +462,8 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       .all(c.id);
     for (const row of pending) {
       const other = decode(row);
-      if (other.signature === signature) return externalView(other);
+      if (other.grantId === c.grantId && other.signature === signature)
+        return externalView(other);
     }
     assert(
       pending.length < 16 && pendingCount() < 64,
@@ -433,7 +471,8 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
       429,
     );
     const ask =
-      c.rules[category] === 'ask' && !(temporary.get(signature) > Date.now());
+      c.rules[category] === 'ask' &&
+      !(temporary.get(signature)?.until > Date.now());
     item.status = ask ? 'pending' : 'running';
     const now = Date.now(),
       expires = Math.min(
@@ -464,6 +503,7 @@ export function createMcpAccess({ store, hub, ownerVersion, panelUrl }) {
     snapshot,
     pendingCount,
     cancelRelay,
+    cancelGrant,
     close() {
       stopped = true;
       for (const controller of controllers.values()) controller.abort();

@@ -1,16 +1,28 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runtimeConfig, withoutPanelSecrets } from './config.mjs';
 import { openStore } from './store.mjs';
 import { createApp } from './server.mjs';
 
 const config = runtimeConfig();
+// The managed installer checks out the tested commit detached. Capture it
+// once from this process's working directory, never through a moving symlink.
+function installedRevision() {
+  if (process.env.MAYPLANE_SYSTEMD_MANAGED !== '1') return;
+  try {
+    const head = readFileSync('.git/HEAD', 'utf8').trim();
+    if (/^[a-f0-9]{40}$/.test(head)) return head;
+  } catch {
+    // Installations without Git metadata still serve the normal health check.
+  }
+}
 const entry = resolve('dist/standalone/server.js');
 if (!existsSync(entry)) throw new Error('Сначала выполните npm run build');
 const store = openStore(config.dataDir, config.key);
 const app = createApp({
   store,
+  revision: installedRevision(),
   ownerAuth: true,
   origins: config.origins,
   publicUrl: config.publicUrl,

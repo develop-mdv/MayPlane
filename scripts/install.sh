@@ -569,8 +569,15 @@ release="$PREFIX/releases/$(date -u +%Y%m%dT%H%M%S)-$RANDOM"
 install -d -o "$BUILD_USER" -g "$BUILD_USER" -m 0755 "$release"
 release_git=(runuser -u "$BUILD_USER" -- env -i HOME="$BUILD_HOME" USER="$BUILD_USER" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null -C "$release")
 "${release_git[@]}" init --quiet
-"${release_git[@]}" fetch --quiet --depth 1 --no-tags "$REPO" "$release_ref" ||
-  fail "Could not download MayPlane $release_version from GitHub"
+for attempt in 1 2 3; do
+  # Retry transient transport failures without retrying activation or migrations.
+  transport=()
+  if ((attempt > 1)); then transport=(-c http.version=HTTP/1.1); fi
+  if timeout 180 "${release_git[@]}" "${transport[@]}" -c http.lowSpeedTime=25 -c http.lowSpeedLimit=100 \
+      fetch --quiet --depth 1 --no-tags "$REPO" "$release_ref"; then break; fi
+  ((attempt < 3)) || fail "Could not download MayPlane $release_version from GitHub"
+  sleep "$((attempt * 2))"
+done
 release_sha=$("${release_git[@]}" rev-parse 'FETCH_HEAD^{commit}')
 [[ -z "$REVISION" || "$release_sha" == "$REVISION" ]] ||
   fail "main now points to $release_sha instead of the tested commit $REVISION"

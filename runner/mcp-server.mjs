@@ -85,12 +85,23 @@ export function createPanelMcp({
     hub: hub.mcp,
     panelUrl,
     ownerVersion,
+    grantActive: (id, connectionId) => oauth.grantActive(id, connectionId),
   });
   const oauth = createMcpOAuth({
     db,
     panelUrl,
     ownerVersion,
     active: (id) => !!access.connection(id),
+    connectionExpiry: (id) => {
+      const connection = access.connection(id);
+      if (!connection) return 0;
+      return connection.expiresAt ? Date.parse(connection.expiresAt) : Number.MAX_SAFE_INTEGER;
+    },
+    onRevoke(id) {
+      access.cancelGrant(id);
+      for (const [sid, session] of interactive)
+        if (session.grantId === id) interactive.delete(sid);
+    },
   });
   const tunnel = createMcpTunnel({
     db,
@@ -126,11 +137,14 @@ export function createPanelMcp({
       const token = /^Bearer ([\w-]{1,128})$/i.exec(
         req.headers.authorization || '',
       )?.[1];
-      const resolve = () =>
-        access.connection(
-          (!hosted && access.authenticate(token)) ||
-            oauth.authenticate(token, baseUrl),
-        );
+      const resolve = () => {
+        const personal = !hosted && access.authenticate(token);
+        if (personal) return access.connection(personal);
+        const grant = oauth.resolve(token, baseUrl);
+        if (!grant) return;
+        const connection = access.connection(grant.connectionId);
+        if (connection) return { ...connection, grantId: grant.grantId };
+      };
       const unauthorized = () => {
         const url = new URL(baseUrl);
         const metadata =
@@ -166,7 +180,8 @@ export function createPanelMcp({
       const session = interactive.get(sessionId);
       if (
         sessionId &&
-        (session?.connection !== c.id || session?.baseUrl !== baseUrl)
+        (session?.connection !== c.id || session?.baseUrl !== baseUrl ||
+          session?.grantId !== c.grantId)
       )
         return send(404, { error: 'Unknown session' });
       if (session) session.until = now + 3600000;
@@ -185,6 +200,7 @@ export function createPanelMcp({
       }
       if (!resolve()) return unauthorized();
       access.touch(c.id);
+      if (c.grantId) oauth.touch(c.grantId);
       if (msg?.jsonrpc !== '2.0' || typeof msg.method !== 'string')
         return send(400, {
           jsonrpc: '2.0',
@@ -217,6 +233,7 @@ export function createPanelMcp({
             const sid = randomUUID();
             interactive.set(sid, {
               connection: c.id,
+              grantId: c.grantId,
               baseUrl,
               until: now + 3600000,
             });
@@ -353,7 +370,10 @@ export function createPanelMcp({
           'settings',
       );
       const clients = oauth.clientsByConnection();
-      for (const c of snapshot.connections) c.oauthClient = clients.get(c.id);
+      for (const c of snapshot.connections) {
+        c.oauthClients = clients.get(c.id) || [];
+        c.oauthClient = c.oauthClients[0];
+      }
       return send({
         ...snapshot,
         url: directOrigin() + '/mcp',
@@ -367,6 +387,11 @@ export function createPanelMcp({
       return send(tunnel.setEnabled(body.enabled, body.acceptRelay));
     if (method === 'POST' && path === root + '/authorize')
       return send(oauth.decide(body));
+    const session = /^\/api\/hub\/mcp\/connections\/([a-f0-9-]+)\/sessions\/([a-f0-9-]+)$/.exec(path);
+    if (method === 'DELETE' && session) {
+      oauth.revokeSession(session[1], session[2]);
+      return send({ ok: true });
+    }
     const match =
       /^\/api\/hub\/mcp\/(connections|approvals)\/([a-f0-9-]+)$/.exec(path);
     if (match?.[1] === 'connections' && method === 'DELETE') {

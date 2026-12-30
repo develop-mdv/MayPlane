@@ -226,7 +226,7 @@ test(
       client_id,
       redirect_uri,
       resource: url,
-      scope: 'mcp offline_access',
+      scope: 'mcp',
       response_type: 'code',
       code_challenge_method: 'S256',
       code_challenge: createHash('sha256')
@@ -248,7 +248,7 @@ test(
     const authorize = (id) =>
       post(
         api + '/authorize',
-        { id, connectionId: connection.id, allow: true },
+        { id, connectionId: connection.id, allow: true, allowRefresh: true },
         headers,
       );
     const callback = new URL((await (await authorize(id)).json()).redirectUri);
@@ -273,6 +273,8 @@ test(
       grant_type: 'refresh_token',
       refresh_token: first.refresh_token,
     });
+    assert.equal(next.scope, 'mcp');
+    assert.ok(next.refresh_token && next.refresh_token !== first.refresh_token);
     assert.equal((await rpc(first.access_token, 'list_servers')).status, 401);
     const reply = await rpc(next.access_token, 'list_servers');
     assert.equal(reply.status, 200);

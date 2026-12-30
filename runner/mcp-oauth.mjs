@@ -8,6 +8,7 @@ const resourcePath = '/.well-known/oauth-protected-resource/mcp';
 const issuerPath = '/.well-known/oauth-authorization-server';
 const minute = 60_000;
 const hour = 60 * minute;
+const indefinite = Number.MAX_SAFE_INTEGER;
 const maxBody = 16_384;
 const registrationLifetime = 30 * 24 * hour;
 const maxRegistrations = 256;
@@ -149,21 +150,57 @@ function clientMetadata(input) {
 // may register once, then initiate the first login much later. Keep unused
 // registrations in a bounded queue separate from confirmed clients. Consent
 // and authorization codes remain short-lived and in memory only.
-export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
+export function createMcpOAuth({
+  db,
+  ownerVersion,
+  panelUrl,
+  active,
+  onRevoke = () => {},
+  connectionExpiry = () => indefinite,
+}) {
+  const grants = `CREATE TABLE IF NOT EXISTS mcp_oauth_grants (
+    id TEXT PRIMARY KEY, client_id TEXT NOT NULL, version INTEGER NOT NULL, resource TEXT NOT NULL,
+    connection_id TEXT NOT NULL, redirect_uri TEXT NOT NULL,
+    scope TEXT NOT NULL, access_hash TEXT NOT NULL UNIQUE,
+    access_expiry INTEGER NOT NULL, refresh_hash TEXT UNIQUE, expiry INTEGER NOT NULL, rotations INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS mcp_oauth_spent (
+    hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES mcp_oauth_grants(id) ON DELETE CASCADE);
+    CREATE INDEX IF NOT EXISTS idx_mcp_oauth_spent_grant ON mcp_oauth_spent(grant_id);`;
   db.exec(`CREATE TABLE IF NOT EXISTS mcp_oauth_registrations (
     id TEXT PRIMARY KEY, resource TEXT NOT NULL, metadata TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS idx_mcp_oauth_registrations_created ON mcp_oauth_registrations(created);
     CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
     id TEXT PRIMARY KEY, version INTEGER NOT NULL, resource TEXT NOT NULL, metadata TEXT NOT NULL,
     last_used INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS mcp_oauth_grants (
-    id TEXT PRIMARY KEY, client_id TEXT NOT NULL, version INTEGER NOT NULL, resource TEXT NOT NULL,
-    connection_id TEXT NOT NULL UNIQUE, redirect_uri TEXT NOT NULL,
-    scope TEXT NOT NULL, access_hash TEXT NOT NULL UNIQUE,
-    access_expiry INTEGER NOT NULL, refresh_hash TEXT UNIQUE, expiry INTEGER NOT NULL, rotations INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS mcp_oauth_spent (
-    hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES mcp_oauth_grants(id) ON DELETE CASCADE);
-    CREATE INDEX IF NOT EXISTS idx_mcp_oauth_spent_grant ON mcp_oauth_spent(grant_id);`);
+    ${grants}`);
+  // v0.3.0 limited each connection to one grant. Preserve existing token hashes,
+  // expiry times and replay detection together, including on upgrade failure.
+  if (
+    db
+      .prepare(`SELECT 1 FROM pragma_index_list('mcp_oauth_grants') AS i,
+      pragma_index_info(i.name) AS col WHERE i."unique"=1 AND col.name='connection_id'`)
+      .get()
+  ) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`ALTER TABLE mcp_oauth_spent RENAME TO old_mcp_spent;
+        ALTER TABLE mcp_oauth_grants RENAME TO old_mcp_grants;
+        DROP INDEX idx_mcp_oauth_spent_grant;
+        ${grants}
+        INSERT INTO mcp_oauth_grants SELECT * FROM old_mcp_grants;
+        INSERT INTO mcp_oauth_spent SELECT * FROM old_mcp_spent;
+        DROP TABLE old_mcp_spent;
+        DROP TABLE old_mcp_grants;
+        COMMIT;`);
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_mcp_grant_connection ON mcp_oauth_grants(connection_id);
+    CREATE TABLE IF NOT EXISTS mcp_oauth_activity (
+      grant_id TEXT PRIMARY KEY REFERENCES mcp_oauth_grants(id) ON DELETE CASCADE,
+      created INTEGER, last_used INTEGER);`);
   const expireRegistrations = db.prepare(
     'DELETE FROM mcp_oauth_registrations WHERE created<=?',
   );
@@ -296,9 +333,10 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
       redirectUri: new URL(redirectUri).href,
       resource,
       offlineAccess,
+      canRefresh: client.grant_types.includes('refresh_token'),
     };
   }
-  function decide({ id, connectionId, allow }) {
+  function decide({ id, connectionId, allow, allowRefresh }) {
     const row = request(id);
     assert(typeof allow === 'boolean', 'Подтвердите или отклоните подключение');
     const callback = new URL(row.redirectUri);
@@ -313,12 +351,22 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
       prune();
       assert(codes.size < 128, 'Слишком много запросов подключения', 429);
       const code = secret('mpoc_');
-      // Consent replaces the client's previous grant immediately, even
-      // if the new callback is interrupted before the token exchange.
-      revoke(connectionId);
+      assert(
+        allowRefresh === undefined || typeof allowRefresh === 'boolean',
+        'Укажите, разрешено ли продление доступа',
+      );
+      assert(
+        !allowRefresh || row.client.grant_types.includes('refresh_token'),
+        'Клиент не поддерживает продление доступа',
+      );
+      // Older consent screens only described a 30-day grant for offline_access.
+      // A client asking for just mcp can renew only with explicit owner consent.
+      const renewable = allowRefresh ?? row.offlineAccess;
       codes.set(digest(code), {
         ...row,
         connectionId,
+        renewable,
+        legacyConsent: allowRefresh === undefined,
         expiry: Date.now() + 2 * minute,
       });
       callback.searchParams.set('code', code);
@@ -358,17 +406,35 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
     );
     check(sameScopes(params.scope, row.scope), 'invalid_scope');
     if (row.grantId) {
-      db.prepare('DELETE FROM mcp_oauth_grants WHERE id=?').run(row.grantId);
+      removeGrant(row.grantId);
       throw new OAuthError('invalid_grant');
     }
     const grantId = randomUUID();
     const access = secret('mpoa_');
-    const refresh = row.offlineAccess ? secret('mpor_') : null;
+    const refresh = row.renewable ? secret('mpor_') : null;
+    const grantedScope = refresh ? row.scope : 'mcp';
+    const expiry = Math.min(
+      connectionExpiry(row.connectionId),
+      !refresh
+        ? now + hour
+        : row.legacyConsent
+          ? now + 30 * 24 * hour
+          : indefinite,
+    );
+    check(expiry > now, 'invalid_grant');
+    const accessExpiry = Math.min(now + hour, expiry);
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare(
         'DELETE FROM mcp_oauth_grants WHERE expiry<=? OR version!=?',
       ).run(now, v);
+      for (const { connection_id } of db
+        .prepare('SELECT DISTINCT connection_id FROM mcp_oauth_grants')
+        .all())
+        if (!active(connection_id))
+          db.prepare('DELETE FROM mcp_oauth_grants WHERE connection_id=?').run(
+            connection_id,
+          );
       check(
         db.prepare('SELECT count(*) AS n FROM mcp_oauth_grants').get().n <
           512 &&
@@ -398,11 +464,15 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
         resource,
         row.connectionId,
         new URL(row.redirectUri).href,
-        row.scope,
+        grantedScope,
         digest(access),
-        now + hour,
+        accessExpiry,
         refresh && digest(refresh),
-        now + (refresh ? 30 * 24 * hour : hour),
+        expiry,
+      );
+      db.prepare('INSERT INTO mcp_oauth_activity VALUES(?,?,NULL)').run(
+        grantId,
+        now,
       );
       db.exec('COMMIT');
     } catch (error) {
@@ -412,7 +482,7 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
     // Keep only the existing hash lookup until the code expires. Reuse
     // with the same verifier can then invalidate its token family.
     row.grantId = grantId;
-    return response(access, refresh, row.scope, now + hour);
+    return response(access, refresh, grantedScope, accessExpiry);
   }
   function rotate(params, resource) {
     const now = Date.now(),
@@ -424,8 +494,11 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
       .get(hash);
     if (!grant) {
       // Reusing a rotated refresh token revokes this family, including its access token.
-      db.prepare(`DELETE FROM mcp_oauth_grants WHERE id=(SELECT grant_id FROM mcp_oauth_spent WHERE hash=?)
-        AND resource=? AND client_id=?`).run(hash, resource, params.client_id);
+      const spent = db
+        .prepare(`SELECT id FROM mcp_oauth_grants WHERE id=(SELECT grant_id FROM mcp_oauth_spent WHERE hash=?)
+        AND resource=? AND client_id=?`)
+        .get(hash, resource, params.client_id);
+      if (spent) removeGrant(spent.id);
       throw new OAuthError('invalid_grant');
     }
     check(
@@ -433,14 +506,18 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
         grant.version === v &&
         grant.expiry > now &&
         grant.resource === resource &&
-        grant.rotations < 4096 &&
         active(grant.connection_id),
       'invalid_grant',
     );
     check(sameScopes(params.scope, grant.scope), 'invalid_scope');
     const access = secret('mpoa_'),
       refresh = secret('mpor_');
-    const expiry = Math.min(now + hour, grant.expiry);
+    const expiry = Math.min(
+      now + hour,
+      grant.expiry,
+      connectionExpiry(grant.connection_id),
+    );
+    check(expiry > now, 'invalid_grant');
     db.exec('BEGIN IMMEDIATE');
     try {
       const result = db
@@ -449,6 +526,13 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
         .run(digest(access), expiry, digest(refresh), grant.id, hash);
       check(result.changes === 1, 'invalid_grant');
       db.prepare('INSERT INTO mcp_oauth_spent VALUES(?,?)').run(hash, grant.id);
+      // Bound the replay cache, not the lifetime of a regularly rotated
+      // session. Older tokens outside the window still cannot be used.
+      if (grant.rotations >= 4096 && grant.rotations % 128 === 0)
+        db.prepare(`DELETE FROM mcp_oauth_spent WHERE rowid IN
+          (SELECT rowid FROM mcp_oauth_spent WHERE grant_id=? ORDER BY rowid DESC LIMIT -1 OFFSET 4096)`).run(
+          grant.id,
+        );
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
@@ -456,18 +540,42 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
     }
     return response(access, refresh, grant.scope, expiry);
   }
-  function authenticate(token, baseUrl) {
+  function resolve(token, baseUrl) {
     if (typeof token !== 'string' || !/^mpoa_[\w-]{43}$/.test(token))
       return null;
     const grant = db
-      .prepare(`SELECT connection_id, version FROM mcp_oauth_grants
-      WHERE access_hash=? AND resource=? AND access_expiry>?`)
-      .get(digest(token), baseUrl + '/mcp', Date.now());
+      .prepare(`SELECT id, connection_id, version FROM mcp_oauth_grants
+      WHERE access_hash=? AND resource=? AND access_expiry>? AND expiry>?`)
+      .get(digest(token), baseUrl + '/mcp', Date.now(), Date.now());
     return grant &&
       grant.version === ownerVersion() &&
       active(grant.connection_id)
-      ? grant.connection_id
+      ? { connectionId: grant.connection_id, grantId: grant.id }
       : null;
+  }
+  function grantActive(id, connectionId) {
+    return !!db
+      .prepare(`SELECT 1 FROM mcp_oauth_grants
+      WHERE id=? AND connection_id=? AND version=? AND expiry>?`)
+      .get(id, connectionId, ownerVersion(), Date.now());
+  }
+  function touch(id) {
+    const now = Date.now();
+    db.prepare(`INSERT INTO mcp_oauth_activity(grant_id,last_used) VALUES(?,?)
+      ON CONFLICT(grant_id) DO UPDATE SET last_used=excluded.last_used
+      WHERE last_used IS NULL OR last_used<?`).run(id, now, now - minute);
+  }
+  function removeGrant(id) {
+    if (db.prepare('DELETE FROM mcp_oauth_grants WHERE id=?').run(id).changes)
+      onRevoke(id);
+  }
+  function revokeSession(connectionId, id) {
+    assert(
+      grantActive(id, connectionId) && active(connectionId),
+      'Сессия не найдена',
+      404,
+    );
+    removeGrant(id);
   }
   function revoke(connectionId) {
     db.prepare('DELETE FROM mcp_oauth_grants WHERE connection_id=?').run(
@@ -490,19 +598,40 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
   }
   function clientsByConnection() {
     const records = db
-      .prepare(`SELECT g.connection_id, g.redirect_uri, g.resource, g.scope, c.metadata
+      .prepare(`SELECT g.id, g.connection_id, g.redirect_uri, g.resource, g.refresh_hash IS NOT NULL AS renewable,
+        g.expiry, g.access_expiry, a.created, a.last_used, c.metadata
       FROM mcp_oauth_grants g JOIN mcp_oauth_clients c ON g.client_id=c.id
-      WHERE g.expiry>? AND g.version=?`)
+      LEFT JOIN mcp_oauth_activity a ON a.grant_id=g.id
+      WHERE g.expiry>? AND g.version=? ORDER BY g.rowid DESC`)
       .all(Date.now(), ownerVersion());
     const clients = new Map();
     for (const grant of records) {
       if (!active(grant.connection_id)) continue;
-      clients.set(grant.connection_id, {
+      const sessions = clients.get(grant.connection_id) || [];
+      const expiry = Math.min(
+        connectionExpiry(grant.connection_id),
+        grant.expiry,
+      );
+      sessions.push({
+        id: grant.id,
         name: JSON.parse(grant.metadata).client_name,
         redirectUri: grant.redirect_uri,
         resource: grant.resource,
-        offlineAccess: grant.scope.split(' ').includes('offline_access'),
+        offlineAccess: !!grant.renewable,
+        accessExpiresAt: new Date(
+          Math.min(grant.access_expiry, expiry),
+        ).toISOString(),
+        ...(grant.created && {
+          createdAt: new Date(grant.created).toISOString(),
+        }),
+        ...(grant.last_used && {
+          lastUsedAt: new Date(grant.last_used).toISOString(),
+        }),
+        ...(expiry < indefinite && {
+          expiresAt: new Date(expiry).toISOString(),
+        }),
       });
+      clients.set(grant.connection_id, sessions);
     }
     return clients;
   }
@@ -585,7 +714,12 @@ export function createMcpOAuth({ db, ownerVersion, panelUrl, active }) {
     handle,
     info,
     decide,
-    authenticate,
+    authenticate: (token, baseUrl) =>
+      resolve(token, baseUrl)?.connectionId ?? null,
+    resolve,
+    touch,
+    grantActive,
+    revokeSession,
     revoke,
     revokeResource,
     clientsByConnection,
