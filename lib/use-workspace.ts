@@ -4,6 +4,7 @@ import { useLanguage } from '@/components/language';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Snapshot, Job } from './domain';
 import { createPanelFeed } from './panel-feed';
+import { invalidPanelResponse, panelJson } from './panel-request';
 import { panelCsrf, notifySignedOut } from './panel-session';
 export type Connection = { url: string; token: string };
 const empty: Snapshot = {
@@ -32,55 +33,48 @@ async function apiRequest<T>(
       'Open the desired panel at its address and enter there. There is no access between the different panels.',
     );
   const multipart = body instanceof FormData;
-  const timeout = AbortSignal.timeout(
-    multipart ? 90000 : signal && method === 'GET' ? 10000 : 30000,
-  );
-  const response = await fetch(custom.url + '/api' + path, {
-    method,
-    credentials: 'same-origin',
-    headers: {
-      ...(body !== undefined && !multipart
-        ? { 'Content-Type': 'application/json' }
+  const result = await panelJson<T>(
+    custom.url + '/api' + path,
+    {
+      method,
+      credentials: 'same-origin',
+      headers: {
+        ...(body !== undefined && !multipart
+          ? { 'Content-Type': 'application/json' }
+          : {}),
+        ...(!['GET', 'HEAD'].includes(method)
+          ? { 'X-MayPlane-CSRF': panelCsrf() }
+          : {}),
+      },
+      ...(method !== 'GET' && body !== undefined
+        ? { body: multipart ? body : JSON.stringify(body) }
         : {}),
-      ...(!['GET', 'HEAD'].includes(method)
-        ? { 'X-MayPlane-CSRF': panelCsrf() }
-        : {}),
+      signal,
     },
-    ...(method !== 'GET' && body !== undefined
-      ? { body: multipart ? body : JSON.stringify(body) }
-      : {}),
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
-  if (response.status === 401) notifySignedOut();
-  const invalid =
-    'The panel returned an unexpected response. Please try again.';
-  const result = await response.json().catch(() => {
-    throw Object.assign(new Error(invalid), { status: response.status });
-  });
-  if (!response.ok)
-    throw Object.assign(
-      new Error(result?.error || `Request failed (HTTP ${response.status})`),
-      { status: response.status },
-    );
+    multipart ? 90000 : signal && method === 'GET' ? 10000 : 30000,
+    notifySignedOut,
+  );
   const route = path.split('?')[0];
+  const data = result as Record<string, unknown> | null;
   if (
     method === 'GET' &&
     ((route === '/state' &&
-      (!Array.isArray(result?.projects) ||
-        !Array.isArray(result?.servers) ||
-        !Array.isArray(result?.jobs))) ||
+      (!Array.isArray(data?.projects) ||
+        !Array.isArray(data?.servers) ||
+        !Array.isArray(data?.jobs))) ||
       (route === '/hub' &&
-        (!Array.isArray(result?.projects) ||
-          !Array.isArray(result?.sessions) ||
-          !Array.isArray(result?.services))))
+        (!Array.isArray(data?.projects) ||
+          !Array.isArray(data?.sessions) ||
+          !Array.isArray(data?.services))))
   )
-    throw new Error(invalid);
-  return result as T;
+    throw new Error(invalidPanelResponse);
+  return result;
 }
 
 export function useWorkspace(history?: string | null) {
   const { t } = useLanguage();
-  const [feed] = useState(createPanelFeed);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [feed] = useState(() => createPanelFeed(setReconnecting));
   const [data, setData] = useState<Snapshot>(empty);
   // PanelAuth already verified the same-origin cookie. Start state and hub in parallel.
   const [connection, setConnection] = useState<Connection | null>({
@@ -191,6 +185,7 @@ export function useWorkspace(history?: string | null) {
   return {
     data,
     feed,
+    reconnecting,
     connection,
     error,
     busy,

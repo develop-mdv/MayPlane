@@ -298,7 +298,7 @@ function LimitsControl({
         )}
         {error && (
           <p className="hub-error" role="alert">
-            {error}
+            {t(error)}
           </p>
         )}
         {limits?.stale && (

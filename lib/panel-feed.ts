@@ -2,12 +2,18 @@
 
 // A stream is scoped to one authenticated workspace. Events carry no chat
 // content. Reconcile on reconnect, tab activation and occasional safety reads.
-export function createPanelFeed() {
+export function createPanelFeed(setReconnecting: (value: boolean) => void) {
   const listeners = new Set<(topics?: string[]) => void>();
+  const delayed = new Set<() => void>();
   let online = false;
+  // Retrying reads must not replace the login, clear chat caches, or replay
+  // actions. Several stalled reads share one indicator until all have settled.
+  function retry() {
+    for (const read of delayed) read();
+  }
   function start() {
     let source: EventSource | undefined;
-    let retry: ReturnType<typeof setTimeout>;
+    let reconnectTimer: ReturnType<typeof setTimeout>;
     let watchdog: ReturnType<typeof setTimeout>;
     let stopped = false;
     let attempt = 0;
@@ -20,8 +26,8 @@ export function createPanelFeed() {
       online = false;
       disconnected = true;
       notify([]);
-      clearTimeout(retry);
-      retry = setTimeout(
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(
         connect,
         Math.min(30000, 2000 * 2 ** Math.min(4, attempt++)),
       );
@@ -59,7 +65,7 @@ export function createPanelFeed() {
     return () => {
       stopped = true;
       online = false;
-      clearTimeout(retry);
+      clearTimeout(reconnectTimer);
       clearTimeout(watchdog);
       source?.close();
       document.removeEventListener('visibilitychange', resume);
@@ -81,6 +87,14 @@ export function createPanelFeed() {
     let failures = 0;
     let loading = false;
     let queued = false;
+    function retryRead() {
+      if (!loading) void run();
+    }
+    function clearWarning() {
+      clearTimeout(warning);
+      warning = undefined;
+      if (delayed.delete(retryRead) && !delayed.size) setReconnecting(false);
+    }
     function schedule() {
       clearTimeout(timer);
       if (signal.aborted || loading) return;
@@ -104,13 +118,14 @@ export function createPanelFeed() {
       loading = true;
       clearTimeout(timer);
       warning ??= setTimeout(() => {
-        if (!signal.aborted) setError('Connection interrupted. Reconnecting…');
+        if (signal.aborted) return;
+        delayed.add(retryRead);
+        if (delayed.size === 1) setReconnecting(true);
       }, 12000);
       try {
         await read(signal, topics);
         if (signal.aborted) return;
-        clearTimeout(warning);
-        warning = undefined;
+        clearWarning();
         failures = 0;
         setError('');
       } catch (e) {
@@ -123,8 +138,7 @@ export function createPanelFeed() {
           status < 500 &&
           ![401, 408, 429].includes(status)
         ) {
-          clearTimeout(warning);
-          warning = undefined;
+          clearWarning();
           setError((e as Error).message);
         }
       } finally {
@@ -153,8 +167,8 @@ export function createPanelFeed() {
       listeners.delete(receive);
       controller.abort();
       clearTimeout(timer);
-      clearTimeout(warning);
+      clearWarning();
     };
   }
-  return { start, watch };
+  return { start, watch, retry };
 }
