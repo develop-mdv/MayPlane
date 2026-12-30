@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -657,7 +657,9 @@ test('HTTP OAuth consent requires owner CSRF; the resulting scoped bearer cannot
   );
   const origins = [];
   const revision = 'a'.repeat(40);
+  const deploymentResult = join(directory, 'deployment-result');
   const app = createApp({
+    deploymentResult,
     store,
     origins,
     ownerAuth: true,
@@ -681,6 +683,23 @@ test('HTTP OAuth consent requires owner CSRF; the resulting scoped bearer cannot
       health.headers.get('x-mayplane-revision-match'),
       expected === revision ? 'true' : null,
     );
+    assert.deepEqual(await health.json(), { ok: true });
+  }
+  for (const [result, wanted] of [
+    ['', null],
+    [`success ${revision} 32-1`, null],
+    [`success ${'c'.repeat(40)} 32-2`, null],
+    [`failure ${revision} 32-2`, 'failure'],
+    [`success ${revision} 32-2`, 'success'],
+  ]) {
+    writeFileSync(deploymentResult, result + '\n');
+    const health = await fetch(base + '/healthz', {
+      headers: {
+        'X-MayPlane-Expected-Revision': revision,
+        'X-MayPlane-Expected-Deployment': '32-2',
+      },
+    });
+    assert.equal(health.headers.get('x-mayplane-deployment-result'), wanted);
     assert.deepEqual(await health.json(), { ok: true });
   }
   const resource = base + '/mcp';

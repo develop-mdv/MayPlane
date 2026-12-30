@@ -19,6 +19,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Test production deployment gates
+        run: |
+          python3 -m unittest discover -s ops/deploy -p 'test_*.py'
+          node --test ops/deploy/verify.test.mjs
+          bash -n ops/deploy/install-poller.sh
       - run: npm ci --include=dev
       - name: Fetch Caddy for route integration tests
         run: |
@@ -52,16 +57,44 @@ jobs:
         id: revision
         env:
           GH_TOKEN: ${{ github.token }}
+          DEPLOY_MODE: ${{ vars.MAYPLANE_DEPLOY_MODE || 'ssh' }}
+          MAYPLANE_PUBLIC_URL: ${{ vars.MAYPLANE_PUBLIC_URL }}
         run: |
-          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          case "$DEPLOY_MODE" in
+            pull) : "${MAYPLANE_PUBLIC_URL:?Set MAYPLANE_PUBLIC_URL for pull deployments}" ;;
+            ssh) ;;
+            *) echo "::error::Unsupported MAYPLANE_DEPLOY_MODE"; exit 1 ;;
+          esac
+          echo "mode=$DEPLOY_MODE" >> "$GITHUB_OUTPUT"
+          for attempt in 1 2 3; do
+            if main_sha=$(timeout 20 gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) &&
+                [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]]; then break; fi
+            ((attempt < 3)) || exit 1
+            sleep "$((attempt * 2))"
+          done
           if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
             echo 'deploy=true' >> "$GITHUB_OUTPUT"
           else
             echo "Skipping $GITHUB_SHA because main has moved to $main_sha." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Update the production host
+      - uses: actions/checkout@v4
         if: steps.revision.outputs.deploy == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/deploy
+
+      # The host accepts only this exact in-progress step, after the production gate.
+      - name: Wait for MayPlane host
+        id: host
+        if: steps.revision.outputs.deploy == 'true' && steps.revision.outputs.mode == 'pull'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAYPLANE_PUBLIC_URL: ${{ vars.MAYPLANE_PUBLIC_URL }}
+        run: node ops/deploy/verify.mjs --wait
+
+      - name: Update the production host over SSH
+        if: steps.revision.outputs.deploy == 'true' && steps.revision.outputs.mode == 'ssh'
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
@@ -85,42 +118,7 @@ jobs:
             -o ConnectTimeout=15 -o ConnectionAttempts=3 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- "$DEPLOY_HOST"
 
       - name: Verify public MCP and OAuth after deployment
-        if: steps.revision.outputs.deploy == 'true' && vars.MAYPLANE_PUBLIC_URL != ''
+        if: steps.revision.outputs.deploy == 'true' && steps.host.outputs.superseded != 'true' && vars.MAYPLANE_PUBLIC_URL != ''
         env:
           MAYPLANE_PUBLIC_URL: ${{ vars.MAYPLANE_PUBLIC_URL }}
-        run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          const base = process.env.MAYPLANE_PUBLIC_URL;
-          const url = new URL(base);
-          assert(url.protocol === 'https:' && url.origin === base, 'Expected a public HTTPS origin');
-          async function check(path, status, method = 'GET') {
-            const response = await fetch(base + path, {
-              method, redirect: 'error', signal: AbortSignal.timeout(15000),
-              headers: {
-                Accept: 'application/json, text/event-stream',
-                ...(path === '/healthz' ? { 'X-MayPlane-Expected-Revision': process.env.GITHUB_SHA } : {}),
-              },
-            });
-            assert.equal(response.status, status, method + ' ' + path + ' returned ' + response.status);
-            console.log(method, path, status);
-            return response;
-          }
-          const health = await check('/healthz', 200);
-          assert.equal((await health.json()).ok, true);
-          assert.equal(health.headers.get('x-mayplane-revision-match'), 'true', 'The running panel must match the tested commit');
-          console.log('Verified running revision', process.env.GITHUB_SHA);
-          const metadata = '/.well-known/oauth-protected-resource/mcp';
-          const resource = await (await check(metadata, 200)).json();
-          assert.equal(resource.resource, base + '/mcp');
-          assert.deepEqual(resource.authorization_servers, [base]);
-          const issuer = await (await check('/.well-known/oauth-authorization-server', 200)).json();
-          assert.equal(issuer.issuer, base);
-          assert.equal(issuer.registration_endpoint, base + '/oauth/register');
-          assert.equal(issuer.authorization_endpoint, base + '/oauth/authorize');
-          assert.equal(issuer.token_endpoint, base + '/oauth/token');
-          assert(issuer.code_challenge_methods_supported.includes('S256'));
-          const challenge = (await check('/mcp', 401, 'POST')).headers.get('www-authenticate');
-          assert(challenge?.includes('resource_metadata="' + base + metadata + '"'));
-          await check('/api/hub/mcp', 401);
-          JS
+        run: node ops/deploy/verify.mjs --verify

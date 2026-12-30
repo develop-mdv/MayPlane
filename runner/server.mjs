@@ -7,6 +7,7 @@ import {
   refreshEnvState,
 } from '../lib/env-requirements.mjs';
 import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { createHmac, randomUUID, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -52,6 +53,7 @@ import { sameSshConnectionSlot } from '../lib/machine-connection.mjs';
 export function createApp({
   store,
   revision,
+  deploymentResult = '/var/lib/mayplane-deploy-poll/result',
   token,
   origins = [],
   publicUrl = '',
@@ -126,6 +128,18 @@ export function createApp({
       return res.end('Некорректный адрес');
     }
     if (path === '/healthz' && req.method === 'GET') {
+      // A new process can be reachable before the installer commits or rolls back.
+      // Only confirm the caller's exact public run and SHA, never return file contents.
+      const expected = req.headers['x-mayplane-expected-revision'];
+      const attempt = req.headers['x-mayplane-expected-deployment'];
+      if (revision && /^[0-9a-f]{40}$/.test(expected) && /^[0-9]{1,20}-[0-9]{1,10}$/.test(attempt)) {
+        const result = await readFile(deploymentResult, 'utf8').catch(() => '');
+        if (result === `failure ${expected} ${attempt}\n`) {
+          res.setHeader('X-MayPlane-Deployment-Result', 'failure');
+        } else if (expected === revision && result === `success ${revision} ${attempt}\n`) {
+          res.setHeader('X-MayPlane-Deployment-Result', 'success');
+        }
+      }
       res.writeHead(auth && !auth.configured() ? 503 : 200, {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',

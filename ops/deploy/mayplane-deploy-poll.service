@@ -1,0 +1,13 @@
+[Unit]
+Description=Install a tested MayPlane main revision authorized by GitHub Actions
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=mayplane-deploy-poll
+StateDirectoryMode=0711
+UMask=0077
+PrivateTmp=true
+TimeoutStartSec=30min
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/mayplane-deploy-poll.py
