@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AgentApproval, AgentProvider, Hub } from './hub';
+import type { AgentApproval, AgentProvider, ChatReference, Hub } from './hub';
 
 export type McpRule = 'deny' | 'ask' | 'auto';
 export type McpCategory = 'logs' | 'chats' | 'delegate' | 'projects' | 'services' | 'machines';
@@ -38,6 +38,14 @@ export type McpConnection = {
   oauthClient?: McpOAuthClient;
   oauthClients?: McpOAuthSession[];
 };
+type McpMention = ChatReference | { kind: 'server'; id: string };
+type McpParameters = {
+  [key: string]: string | number | McpMention[] | string[] | undefined;
+  command?: string;
+  message?: string;
+  mentions?: McpMention[];
+  cardIds?: string[];
+};
 export type McpApproval = {
   id: string;
   connectionId: string;
@@ -46,7 +54,8 @@ export type McpApproval = {
   summary: string;
   details: string;
   target?: string;
-  parameters?: Record<string, string | number>;
+  labels?: string[] | { action: 'create' | 'update' | 'saved'; label: string }[];
+  parameters?: McpParameters;
   category?: McpCategory;
   status: 'pending' | 'completed' | 'failed' | 'denied' | 'expired' | 'running';
   createdAt: string;

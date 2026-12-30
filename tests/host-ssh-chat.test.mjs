@@ -23,6 +23,8 @@ import { unwrapServiceCustomizationInput } from '../lib/service-customization.mj
 import { serviceHasChat } from '../lib/service-workspace.mjs';
 import { createChatTargets } from '../runner/chat-targets.mjs';
 import { createHub } from '../runner/hub.mjs';
+import { createMcpAccess } from '../runner/mcp-access.mjs';
+import { connectionRules } from '../runner/mcp-catalog.mjs';
 import { controlServiceSource } from '../runner/service-runtime.mjs';
 import { openStore } from '../runner/store.mjs';
 
@@ -87,6 +89,35 @@ test('legacy panel chats restore owner-selected machines without trusting native
     keys({ ...session, secret: { ...session.secret, sshTargets: [] } }),
     [],
   );
+});
+
+test('delegated messages never restore SSH targets from the owner’s session or history', () => {
+  const projectId = randomUUID();
+  const machineId = randomUUID();
+  const reference = { kind: 'machine', id: machineId };
+  const chat = createChatTargets({
+    findMachine: (id) => ({
+      id, name: 'Prod', fingerprint: 'SHA256:' + 'a'.repeat(43),
+    }),
+    getProject: () => ({ machineId, name: 'App', path: '/app' }),
+  });
+  for (const secret of [
+    { sshTargets: [{ reference }] },
+    { historyHints: { targets: [reference] } },
+    { messages: [{ role: 'user', mentions: [reference] }] },
+  ]) {
+    const session = { secret };
+    assert.equal(chat.prepare('Continue', [], session, true).targets.size, 1);
+    for (const mentions of [
+      [],
+      [{ kind: 'project', id: projectId, start: 0, end: 4 }],
+    ]) {
+      const prepared = chat.prepare('@App', mentions, session, true, false);
+      assert.equal(prepared.targets.size, 0);
+      assert.deepEqual(prepared.defaultTargets, []);
+      assert.equal(prepared.selection, undefined);
+    }
+  }
 });
 
 test('Compose control acts only on the replicas of the selected component', async () => {
@@ -356,10 +387,86 @@ function chatFixture(
     prompts,
     calls,
     store,
+    hub,
     mcp,
     tool,
   };
 }
+
+test(
+  'delegated @mentions obey MCP rules and revoke pending SSH requests with the grant',
+  { timeout: 15000 },
+  async (t) => {
+    const password = 'delegated-fixture-password';
+    const ssh = await sshFixture(t, password);
+    const f = chatFixture(t, ssh, password);
+    // Let the independent startup monitor finish before counting agent traffic.
+    await f.hub.mcp.services.refreshMachine(f.remote);
+    const baseline = ssh.authentications;
+    const startupScripts = [...ssh.scripts];
+    const access = createMcpAccess({
+      store: f.store,
+      hub: f.hub.mcp,
+      ownerVersion: () => 1,
+      panelUrl: () => 'https://panel.example',
+    });
+    t.after(() => access.close());
+    const { connection } = access.create({
+      name: 'External agent',
+      machineIds: [f.local, f.remote],
+      mode: 'custom',
+      rules: { ...connectionRules('ask'), machines: 'deny' },
+    });
+    const { operationId } = await access.call(connection, 'create_task', {
+      projectId: f.project,
+      provider: 'codex',
+      message: 'Inspect @Prod and compare with @Other',
+      mentions: [
+        { kind: 'server', id: f.remote },
+        { kind: 'service', id: f.service },
+      ],
+    });
+    const { chatId, status } = await access.decide(operationId, {
+      decision: 'accept',
+      autoApproveTurn: true,
+    });
+    assert.equal(status, 'completed');
+    const path = '/sessions/' + chatId;
+    const prompt = await f.waitFor(() => f.prompts[0]);
+    assert.deepEqual(
+      unwrapChatTargetsInput(prompt).mentions.map(({ id }) => id),
+      [f.remote, f.service],
+    );
+    assert(!prompt.includes(password));
+    assert(!prompt.includes(f.unrelated));
+    const { hostMcp } = f.launches[0].options;
+    const target = 'service:' + f.service;
+    for (const [tool, args] of [
+      ['server_exec', { target: 'machine:' + f.remote, command: 'hostname' }],
+      ['server_status', { target: 'machine:' + f.unrelated }],
+      ['service_logs', { target }],
+    ]) {
+      const response = await f.tool(hostMcp, tool, args);
+      assert.equal(response.isError, true);
+    }
+    assert.equal(ssh.authentications, baseline);
+    assert.deepEqual((await f.request(path)).approvals, []);
+
+    // Auto-approval for the agent turn never authorizes SSH changes.
+    const restart = f.tool(hostMcp, 'service_control', { target, action: 'restart' });
+    const approval = await f.waitFor(async () => (await f.request(path)).approvals[0]);
+    assert.equal(approval.kind, 'ssh');
+    assert.equal(approval.params.sshOperation.source, 'worker.service');
+    access.revoke(connection.id);
+    assert.equal((await restart).isError, true);
+    await assert.rejects(
+      f.request(path + '/approval', 'POST', { id: approval.id, decision: 'accept' }),
+      { status: 409 },
+    );
+    assert.equal(ssh.authentications, baseline);
+    assert.deepEqual(ssh.scripts, startupScripts);
+  },
+);
 
 test(
   'host Codex operates on the selected SSH service using stored credentials and an explicit approval',

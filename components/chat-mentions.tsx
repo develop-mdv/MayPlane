@@ -19,7 +19,7 @@ type Option = ChatReference & {
   ssh?: boolean;
 };
 
-const kinds = {
+export const mentionKinds = {
   machine: {
     label: 'Server',
     icon: ServerIcon,
@@ -85,7 +85,7 @@ export function mentionOptions(
             ? 3
             : name.includes(query)
               ? 2
-              : kinds[option.kind].keywords.some((word) =>
+              : mentionKinds[option.kind].keywords.some((word) =>
                     word.startsWith(query),
                   ) || option.machineName?.toLowerCase().includes(query)
                 ? 1
@@ -123,7 +123,7 @@ export function MentionPicker({
       aria-label={t('Mention the object')}
     >
       {options.map((option, index) => {
-        const { label, icon: Icon } = kinds[option.kind];
+        const { label, icon: Icon } = mentionKinds[option.kind];
         return (
           <button
             key={chatReferenceKey(option)}
@@ -157,7 +157,7 @@ export function MentionPicker({
 /* oxlint-enable jsx-a11y/prefer-tag-over-role */
 
 export function mentionTitle({ kind, name, machineName }: ChatMention) {
-  return [kinds[kind].label, name, machineName].filter(Boolean).join(' · ');
+  return [mentionKinds[kind].label, name, machineName].filter(Boolean).join(' · ');
 }
 
 export function MentionTag({ mention }: { mention: ChatMention }) {

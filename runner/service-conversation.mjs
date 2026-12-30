@@ -277,7 +277,7 @@ function readServiceConversation({ text, values }, normalize) {
   return { text, warnings, cards };
 }
 
-export function addServiceConversationBatch(session, messages, normalize) {
+export function addServiceConversationBatch(session, messages, normalize, provenance) {
   const proposal = serviceConversationProposal(session, messages);
   if (proposal) {
     const { message } = proposal;
@@ -299,6 +299,7 @@ export function addServiceConversationBatch(session, messages, normalize) {
       {
         id: randomUUID(),
         messageId: message.id,
+        ...provenance,
         cards: result.cards,
         warnings: result.warnings,
       },

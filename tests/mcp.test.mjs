@@ -553,3 +553,41 @@ test('HTTP MCP advertises delegation settings and enforces the connection allowl
     assert.equal((await call(readToken, name, scope)).isError, true);
   }
 });
+
+test('HTTP MCP advertises service conversations and validates scoped references before owner review', async (t) => {
+  const { id, other, serviceId, owner, rpc, call, create } = await fixture(t);
+  const { token } = await create();
+  const { tools } = await rpc(token, 'tools/list');
+  const spec = (name) => tools.find((tool) => tool.name === name);
+  for (const name of ['create_task', 'send_message']) {
+    const { mentions, message } = spec(name).inputSchema.properties;
+    assert.equal(mentions.items.additionalProperties, false);
+    assert.match(message.description, /\/services/);
+  }
+  assert.equal(spec('get_service_drafts').annotations.readOnlyHint, true);
+  assert.equal(spec('save_service_drafts').annotations.destructiveHint, true);
+  const args = { serverId: id, provider: 'codex', message: '/services' };
+  for (const mention of [
+    { kind: 'server', id: other },
+    { kind: 'service', id: serviceId, name: 'Forged' },
+  ])
+    assert.equal(
+      (await call(token, 'create_task', { ...args, mentions: [mention] }))
+        .isError,
+      true,
+    );
+  assert.equal((await owner()).approvals.length, 0);
+  const request = await call(token, 'create_task', {
+    ...args,
+    mentions: [{ kind: 'service', id: serviceId }],
+  });
+  assert.equal(request.status, 'pending');
+  const [approval] = (await owner()).approvals;
+  assert.match(approval.parameters.message, /@Checkout/);
+  assert.deepEqual(approval.labels, ['@Checkout · Build']);
+  assert.doesNotMatch(
+    JSON.stringify(approval),
+    new RegExp([marker, key, 'Out of scope'].join('|')),
+  );
+  await owner('/approvals/' + request.operationId, { decision: 'decline' });
+});

@@ -467,6 +467,11 @@ export function createHub(
     for (const [id, turn] of mcpTurns) {
       if (!matches(turn)) continue;
       mcpTurns.delete(id);
+      const runtime = runtimes.get(id);
+      if (runtime?.changeTurn?.id === turn.id) {
+        runtime.sshTurn?.controller.abort();
+        runtime.serviceTurn?.inventory?.abort();
+      }
       if (canUpdateSession(id))
         updateSession(id, (s) => {
           delete s.mcpTurnId;
@@ -689,6 +694,12 @@ export function createHub(
   async function checkConversationSources(runtime, turn) {
     if (!turn || runtime.serviceTurn !== turn || runtime.cancelled ||
         !canUpdateSession(runtime.sessionId)) return;
+    // A turn outlives the initiating HTTP operation. Never start inventory
+    // after its grant was revoked or a reviewed reference was replaced.
+    if (turn.delegated) {
+      try { turn.delegated.check(); }
+      catch { return; }
+    }
     flushFragments(runtime.sessionId);
     const session = store.history.turn(load(runtime.sessionId, 'session'), turn.messages);
     const proposal = serviceConversationProposal(session, turn.messages);
@@ -736,9 +747,23 @@ export function createHub(
     if (complete && current.secret.messages.some((message) => turn.messages.has(message.id) && message.content.trim())) {
       if (turn.customization && !turn.batchProposal) addCustomizationDraft(current, turn, services);
       else {
+        const delegated = turn.delegated;
         addServiceConversationBatch(current, turn.messages, (fields, machineId, serviceId) => {
+          delegated?.check();
           const { selected, target, previous } = resolveConversationCard(session, turn, machineId, serviceId);
-          return services.chatDraft(fields, session, selected, target, previous);
+          if (delegated && fields.projectId)
+            assert(turn.projectMachines.get(fields.projectId) === selected, 'Проект вне выбранных целей.', 403);
+          const draft = services.chatDraft(fields, session, selected, target, previous);
+          if (delegated && draft.fields.projectId && turn.projectMachines.get(draft.fields.projectId) !== selected) {
+            // Repository matching in a native chat can find a project on a
+            // different machine. Never attach it or detach it from an edit.
+            assert(!previous, 'Проект вне выбранных целей.', 403);
+            draft.fields.projectId = null;
+          }
+          return draft;
+        }, delegated && {
+          mcpTurnId: session.secret.mcpDraftTurnId,
+          mcpMachineIds: delegated.targets,
         });
       }
       return;
@@ -2382,6 +2407,7 @@ export function createHub(
     );
     if (serviceChatMatch && method === (serviceChatMatch[2] ? 'POST' : 'PATCH')) {
       const [, sessionId, batchId] = serviceChatMatch;
+      delegated?.check();
       const s = load(sessionId, 'session');
       assert(
         !s.archived &&
@@ -2397,7 +2423,10 @@ export function createHub(
         send(publicRecord(updateSession(s.id, (x) => {
           if (typeof body.active === 'boolean') {
             x.serviceDrafting = body.active;
-            if (!body.active) delete x.secret.serviceDraftTargets;
+            if (!body.active) {
+              delete x.secret.serviceDraftTargets;
+              delete x.secret.mcpDraftMentions;
+            }
           }
           if (body.serviceCardId === null) x.serviceCardId = null;
         })));
@@ -2430,6 +2459,7 @@ export function createHub(
           if (saved.cards.every((card) => card.result)) {
             x.serviceDrafting = false;
             delete x.secret.serviceDraftTargets;
+            delete x.secret.mcpDraftMentions;
           }
         });
       });
@@ -2842,18 +2872,20 @@ export function createHub(
           409,
         );
         // Only the in-process MCP adapter can supply this context. Never infer
-        // host SSH targets, service fields or slash commands from external text.
+        // SSH targets, service fields or arbitrary commands from external text.
+        const serviceRequest = serviceChatRequest(body.message);
         if (delegated) {
           delegated.check();
+          delegated = { targets: [s.machineId], ...delegated };
           assert(
             s.mcpConnectionId === delegated.id && s.mcpGrantId === delegated.grantId &&
             !s.nativeSource && !s.autoApprove &&
-            !s.serviceDrafting && !body.message.trim().startsWith('/') &&
+            body.serviceFields === undefined && body.customizeServiceId === undefined &&
+            !(serviceRequest || body.message.trim()).startsWith('/') &&
             (s.agentMode === undefined || mcpAgentModes(s.provider).includes(s.agentMode)),
             'Для этой задачи нужен отдельный обычный чат без автоподтверждения.', 403,
           );
         }
-        const serviceRequest = delegated ? null : serviceChatRequest(body.message);
         const command = serviceRequest ? serviceChatCommand : undefined;
         const message = serviceRequest || body.message.trim();
         const compact = !command && s.provider === 'codex' && /^\/compact(?:\s|$)/u.test(message);
@@ -2868,8 +2900,17 @@ export function createHub(
           body.message,
           body.mentions,
           s,
-          !delegated && sessionMachine.transport === 'local',
+          sessionMachine.transport === 'local',
+          !delegated,
         );
+        if (delegated) {
+          assert(rawMentions.every(({ machineId }) => delegated.targets.includes(machineId)),
+            'Цель упоминания изменилась.', 409);
+        }
+        // MCP uses the same batch proposal for one card and for many. Never
+        // infer a service from @text or load an owner's customization context.
+        const referencedCards = rawMentions.filter(({ kind }) => kind === 'service');
+        const selectedCard = delegated && referencedCards.length === 1 ? referencedCards[0].id : undefined;
         const inheritedCardId = delegated ? null : inheritedServiceCard(s);
         const cardIds = !delegated && (serviceRequest || !message.startsWith('/'))
           ? mentionedServiceCards(body.message, rawMentions,
@@ -2901,9 +2942,23 @@ export function createHub(
           }
           if (x.mcpConnectionId) {
             x.mcpTurn = !!delegated;
+            x.mcpContextIds = [...new Set([
+              ...(x.mcpContextIds || []), s.machineId,
+              ...[...rawMentions, ...defaultTargets].map(({ machineId }) => machineId).filter(Boolean),
+              ...(cardTarget ? [cardTarget.selected.id] : []),
+            ])];
+            delete x.secret.mcpDraftTurnId;
+            delete x.secret.mcpDraftMentions;
             if (delegated?.turn) {
               x.mcpTurnId = userMessageId;
               x.mcpAutoApprove = delegated.turn.autoApprove;
+              x.secret.mcpDraftTurnId = userMessageId;
+              if (serviceRequest || s.serviceDrafting)
+                x.secret.mcpDraftMentions = rawMentions.map(({ kind, id }) => ({ kind, id }));
+              // Never turn external references into implicit SSH authority for
+              // the next message typed by the owner.
+              x.secret.sshTargets = [];
+              x.serviceCardId = null;
             }
             // Report the approved turn, never later edits by the owner.
             if (delegated) x.mcpSelection = {
@@ -2927,7 +2982,14 @@ export function createHub(
           )
             x.title = (message || files[0]?.name || 'Диалог').slice(0, 70);
         });
-        if (delegated?.turn) mcpTurns.set(s.id, { ...delegated.turn, id: userMessageId });
+        if (delegated?.turn) {
+          mcpTurns.set(s.id, { ...delegated.turn, id: userMessageId });
+          const verify = delegated.check;
+          delegated = { ...delegated, check() {
+            assert(mcpTurns.get(s.id)?.id === userMessageId, 'Ход MCP завершён или доступ отозван.', 409);
+            verify();
+          } };
+        }
         const transfer = files.length ? new AbortController() : null;
         if (transfer) pendingFiles.set(s.id, transfer);
         const existingRuntime = runtimes.get(s.id);
@@ -3029,7 +3091,7 @@ export function createHub(
             if (load(s.id, 'session').status !== 'connecting') return;
             updateSession(s.id, (x) => {
               x.status = 'running';
-              if (selection) x.secret.sshTargets = selection;
+              if (selection && !delegated) x.secret.sshTargets = selection;
             });
             runningRuntime = r;
             r.cancelled = false;
@@ -3063,16 +3125,28 @@ export function createHub(
             const serviceTurn = drafting || scoped || passive ? {
               messages: new Set(),
               customization: scoped || null,
+              delegated,
             } : null;
             r.serviceTurn = serviceTurn;
             let guide = '';
             if (serviceTurn) {
-              if (sessionMachine.transport === 'local') {
-                const eligible = store.list('servers').filter(({ id }) => !deletingMachines.has(id));
-                const selected = serviceConversationTargets(
-                  message, s, eligible, rawMentions, defaultTargets, cardTarget?.selected.id,
-                );
-                if (drafting) updateSession(s.id, (x) => { x.secret.serviceDraftTargets = selected; });
+              if (delegated || sessionMachine.transport === 'local') {
+                delegated?.check();
+                const selected = delegated
+                  ? rawMentions.length
+                    ? rawMentions.map(({ machineId, kind, id }) => ({
+                        machineId, ...(kind === 'project' ? { projectId: id } : {}),
+                      }))
+                    : [{ machineId: s.machineId }]
+                  : serviceConversationTargets(
+                      message, s, store.list('servers').filter(({ id }) => !deletingMachines.has(id)),
+                      rawMentions, defaultTargets, cardTarget?.selected.id,
+                    );
+                if (!delegated && (drafting || s.mcpConnectionId)) updateSession(s.id, (x) => {
+                  if (drafting) x.secret.serviceDraftTargets = selected;
+                  if (s.mcpConnectionId)
+                    x.mcpContextIds = [...new Set([...(x.mcpContextIds || []), ...selected.map(({ machineId }) => machineId)])];
+                });
                 const inventory = new AbortController();
                 serviceTurn.inventory = inventory;
                 serviceTurn.panelTargets = await inspectConversationTargets(
@@ -3086,16 +3160,22 @@ export function createHub(
                   manualOnly: sessionMachine.transport === 'connector',
                 };
               }
-              const registry = services.list().filter((service) =>
-                service.id === cardTarget?.service.id || service.machineId === sessionMachine.id || serviceTurn.panelTargets?.has(service.machineId));
+              const projects = records('workspace').filter(
+                ({ machineId }) => !delegated || serviceTurn.panelTargets.has(machineId),
+              );
+              if (delegated) serviceTurn.projectMachines = new Map(projects.map(({ id, machineId }) => [id, machineId]));
+              const registry = services.list().filter((service) => delegated
+                ? serviceTurn.panelTargets.has(service.machineId)
+                : service.id === cardTarget?.service.id || service.machineId === sessionMachine.id || serviceTurn.panelTargets?.has(service.machineId));
               serviceTurn.registry = new Map(registry.map((service) => [service.id, service]));
               if (!scoped) guide = serviceConversationGuide(
                 message, s, sessionMachine,
                 s.projectId ? load(s.projectId, 'workspace') : null,
-                registry,
+                delegated ? registry.map((entry) => serviceTurn.projectMachines.get(entry.projectId) === entry.machineId
+                  ? entry : { ...entry, projectId: undefined }) : registry,
                 serviceTurn.panelTargets,
-                records('workspace'),
-                cardTarget?.service.id,
+                projects,
+                selectedCard || cardTarget?.service.id,
               );
             }
             const task = acpCommand ? agentCommand.text
@@ -3134,8 +3214,19 @@ export function createHub(
               delegated.check();
               checkDelegatedRuntime(r, s);
             }
-            if (hasSshTools)
+            if (hasSshTools) {
               r.sshTurn = { targets, controller: new AbortController(), approvals: new Map(), calls: 0 };
+              if (delegated) r.sshTurn.check = (tool) => {
+                delegated.check();
+                const rules = delegated.rules;
+                // SSH writes still require the broker's exact owner decision.
+                // Log reads have no such prompt, so require explicit auto-read.
+                assert((tool !== 'server_exec' || rules.machines === 'ask') &&
+                  (tool !== 'service_control' || ['ask', 'auto'].includes(rules.services)) &&
+                  (tool !== 'service_logs' || rules.logs === 'auto'),
+                  'Для этого действия используйте отдельный запрос MCP с разрешения владельца.', 403);
+              };
+            }
             scheduleTurnTimeout(r);
             if (compact) {
               await r.rpc.request('thread/compact/start', { threadId: r.nativeId });
