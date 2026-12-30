@@ -8,6 +8,7 @@ import { useMcp, type McpApproval } from '@/lib/mcp';
 import { ApprovalCard } from './agent-chat';
 import { AgentIcon } from './agent-icon';
 import { agentModeLabel } from './chat-agent-modes';
+import { mentionKinds } from './chat-mentions';
 import { ErrorText } from './hub-ui';
 import { useLanguage } from './language';
 
@@ -15,6 +16,8 @@ const actions: Record<string, string> = {
   list_chats: 'Share chat titles',
   get_chat_messages: 'Share chat messages',
   get_task_result: 'Share the agent’s reply',
+  get_service_drafts: 'Share service card drafts',
+  save_service_drafts: 'Save selected service cards',
   get_service_logs: 'Share service logs',
   list_models: 'Load and share available models',
   create_task: 'Start an agent task',
@@ -51,12 +54,16 @@ const fieldChoices: Record<string, Record<string, string>> = {
   provider: providerNames,
   type: { manual: 'Manual', docker: 'Docker', compose: 'Docker Compose', systemd: 'systemd' },
 };
+const draftActions = { create: 'Add card', update: 'Update card', saved: 'Saved card' };
 
 function RequestDetails({ item, hub }: {item: McpApproval; hub: Hub}) {
   const { t } = useLanguage();
   if (!item.parameters || !item.target)
     return item.details ? <pre dir="ltr">{item.details}</pre> : null;
-  const { command, message, ...fields } = item.parameters;
+  const { command, message, mentions, cardIds, ...fields } = item.parameters;
+  const drafts = item.tool === 'get_service_drafts' || item.tool === 'save_service_drafts'
+    ? item.labels?.length ? item.labels : cardIds || []
+    : [];
   if (item.tool === 'create_task' && !fields.mode)
     fields.mode = fields.provider === 'codex' && !fields.projectId ? 'read-only' : 'workspace-write';
   const display = (key: string, value: string | number) => {
@@ -74,14 +81,33 @@ function RequestDetails({ item, hub }: {item: McpApproval; hub: Hub}) {
       <dl>
         <div><dt>{t('Target')}</dt><dd><bdi>{item.target}</bdi></dd></div>
         {Object.entries(fields).map(([key, value]) => {
-          if (['serverId', 'projectId', 'chatId', 'serviceId'].includes(key)) return null;
+          if (value === undefined || ['serverId', 'projectId', 'chatId', 'serviceId', 'batchId'].includes(key)) return null;
           return (
             <div key={key}>
               <dt>{t(argumentLabels[key] || key)}</dt>
-              <dd><bdi>{display(key, value)}</bdi></dd>
+              <dd><bdi>{Array.isArray(value) ? JSON.stringify(value) : display(key, value)}</bdi></dd>
             </div>
           );
         })}
+        {mentions?.map(({ kind, id }, index) => {
+          const { label, icon: Icon } = mentionKinds[kind === 'server' ? 'machine' : kind];
+          const name = item.labels?.[index];
+          return (
+            <div className="mcp-reference" key={kind + id}>
+              <dt><Icon size={14} aria-hidden="true" />{t(label)}</dt>
+              <dd><bdi>{typeof name === 'string' ? name : id}</bdi></dd>
+            </div>
+          );
+        })}
+        {drafts.map((draft, index) => (
+          <div className="mcp-reference" key={index}>
+            <dt>{t(typeof draft === 'string' ? 'Service card' : draftActions[draft.action])}</dt>
+            <dd><bdi>{typeof draft === 'string' ? draft : draft.label}</bdi></dd>
+          </div>
+        ))}
+        {item.tool === 'get_service_drafts' && !drafts.length && (
+          <div><dt>{t('Service drafts')}</dt><dd>{t('No drafts yet')}</dd></div>
+        )}
       </dl>
       {command && <pre dir="ltr">{command}</pre>}
       {message && <pre dir="auto">{message}</pre>}
@@ -181,6 +207,9 @@ function ExternalRequest({
       )}
       {item.category === 'machines' && (
         <p className="mcp-warning">{t('Check the target machine and the full action. SSH commands run with the connected account’s permissions.')}</p>
+      )}
+      {item.tool === 'save_service_drafts' && (
+        <p className="mcp-warning">{t('Open the chat to review the full drafts before saving. Existing cards may change.')}</p>
       )}
       {allowAutoApproveTurn && (
         <>

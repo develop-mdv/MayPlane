@@ -239,6 +239,7 @@ export function createHostSshTools({
       );
       const target = turn.targets.get(args.target);
       assert(target, 'Цель SSH не выбрана в текущем сообщении', 403);
+      turn.check?.(name);
       const resolved = chatTargets.current(target);
       const { service, sources, context } = resolved;
       assert(
@@ -257,6 +258,7 @@ export function createHostSshTools({
         assert(source, 'Укажите номер настроенного источника сервиса');
       const readMachine = () => {
         signal.throwIfAborted();
+        turn.check?.(name);
         const selected = machine(resolved.machine.id);
         const { password, privateKey, passphrase } = selected.secret || {};
         assert(
@@ -320,6 +322,7 @@ export function createHostSshTools({
           const selected = readMachine();
           const beforeDispatch = () => {
             signal.throwIfAborted();
+            turn.check?.(name);
             chatTargets.current(target);
             dispatched = true;
           };
@@ -332,6 +335,7 @@ export function createHostSshTools({
               beforeDispatch,
             );
             record(sshCommandOutcome(data));
+            turn.check?.(name);
             return result(
               { target: args.target, ...data },
               [],
@@ -373,8 +377,11 @@ export function createHostSshTools({
           message: 'У карточки пока нет источника состояния или HTTP-проверки.',
         });
       const selected = readMachine();
-      if (name === 'server_status')
-        return result(await serverStatus(selected, signal), secrets);
+      if (name === 'server_status') {
+        const status = await serverStatus(selected, signal);
+        turn.check?.(name);
+        return result(status, secrets);
+      }
       const data = await withMachine(
         selected,
         async (execute) => {
@@ -434,6 +441,7 @@ export function createHostSshTools({
         },
         signal,
       );
+      turn.check?.(name);
       return result(data, secrets);
     } catch (error) {
       const message = error.status

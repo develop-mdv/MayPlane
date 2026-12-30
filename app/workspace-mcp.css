@@ -324,6 +324,9 @@
 }
 .mcp-arguments dt { color: var(--muted-foreground); }
 .mcp-arguments dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mcp-reference dt { overflow-wrap: anywhere; }
+.mcp-reference dt svg { display: inline; margin-inline-end: 5px; vertical-align: -2px; }
+.mcp-reference dd { border-inline-start: 2px solid #67997c; padding-inline-start: 8px; }
 .mcp-arguments > pre { margin-bottom: 12px; }
 .mcp-arguments details > summary {
   cursor: pointer;

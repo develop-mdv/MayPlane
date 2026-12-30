@@ -459,7 +459,17 @@ export function createMcpAccess({
       ...(relayResource && { relayResource }),
       tool,
       args,
-      parameters: initial.selection?.parameters,
+      parameters: initial.references?.mentions.length
+        ? {
+            ...initial.selection.parameters,
+            message: initial.references.message,
+            mentions: initial.references.mentions.map(({ kind, id }) => ({
+              kind,
+              id,
+            })),
+          }
+        : initial.selection?.parameters,
+      labels: initial.labels,
       category,
       binding,
       summary,
@@ -504,8 +514,9 @@ export function createMcpAccess({
       429,
     );
     const ask =
-      c.rules[category] === 'ask' &&
-      !(temporary.get(signature)?.until > Date.now());
+      initial.requiresReview ||
+      (c.rules[category] === 'ask' &&
+        !(temporary.get(signature)?.until > Date.now()));
     item.status = ask ? 'pending' : 'running';
     const now = Date.now(),
       expires = Math.min(

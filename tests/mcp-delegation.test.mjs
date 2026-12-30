@@ -14,7 +14,7 @@ import { openStore } from '../runner/store.mjs';
 
 // Exercise the real session lifecycle and AgentRpc framing without a model,
 // paid account, local CLI, network listener or commands on a target machine.
-function codex(calls, { secondCommand, unboundFirst } = {}) {
+function codex(calls, { secondCommand, unboundFirst, response } = {}) {
   const events = new EventEmitter();
   const input = new PassThrough();
   const stdout = new PassThrough();
@@ -109,7 +109,9 @@ function codex(calls, { secondCommand, unboundFirst } = {}) {
                 threadId,
                 turnId,
                 itemId: 'reply-' + turn,
-                delta: 'Ready. Bearer fake-client-key fixture-machine-key',
+                delta:
+                  response?.(turn) ??
+                  'Ready. Bearer fake-client-key fixture-machine-key',
               },
             });
             emit({
@@ -1017,4 +1019,312 @@ test('revocation while resolving the working directory prevents opening a model 
   home.resolve('/srv/user');
   await assert.rejects(approval);
   assert.equal(calls.length, 0);
+});
+
+function proposal(services) {
+  return (
+    'Review the cards.\n\n```mayplane-services\n' +
+    JSON.stringify({ services }) +
+    '\n```'
+  );
+}
+
+async function startApprovedTurn(f, request) {
+  const operation = await f.access.decide(request.operationId, {
+    decision: 'accept',
+    autoApproveTurn: true,
+  });
+  assert.equal(operation.status, 'completed', JSON.stringify(operation));
+  const result = await waitForChat(
+    f.owner,
+    '/sessions/' + operation.chatId,
+    'idle',
+    'error',
+  );
+  assert.equal(result.status, 'idle', result.errorMessage);
+  return result;
+}
+
+test('MCP /services is a visible chat with real mentions, follow-up, review and selective save', async (t) => {
+  const f = await fixture(t, {
+    agent: {
+      response: (n) =>
+        n === 1
+          ? 'Which environment?'
+          : proposal([
+              { serviceId, environment: 'staging' },
+              { name: 'Worker', notes: 'private draft notes', sources: [] },
+            ]),
+    },
+  });
+  const { task, machineId, owner, call, calls, access, approve } = f;
+  const serviceId = (
+    await owner('/services', {
+      machineId,
+      name: 'Shop API',
+      projectId: task.projectId,
+      notes: 'private existing notes',
+    })
+  ).id;
+  const mentions = [
+    { kind: 'service', id: serviceId },
+    { kind: 'server', id: machineId },
+    { kind: 'project', id: task.projectId },
+  ];
+  const pending = await call('create_task', {
+    ...task,
+    message: '  /services  🚀 Check @Dev',
+    mentions,
+  });
+  const review = access.snapshot().approvals[0];
+  assert.deepEqual(review.labels, [
+    '@Dev',
+    '@"Shop API" · Dev',
+    '@Checkout · Dev',
+  ]);
+  assert.doesNotMatch(
+    JSON.stringify(review),
+    /fixture-machine-key|private existing/,
+  );
+  const chat = await startApprovedTurn(f, pending);
+  const chatId = chat.id;
+  const message = chat.messages.find((x) => x.role === 'user');
+  assert.equal(message.command, '/services');
+  assert.equal(message.content, '🚀 Check @Dev @"Shop API" @Checkout');
+  assert.deepEqual(
+    message.mentions.map((m) => m.kind),
+    ['machine', 'service', 'project'],
+  );
+  for (const m of message.mentions)
+    assert.equal(message.content.slice(m.start, m.end), m.text);
+  const prompt = calls.find((x) => x.method === 'turn/start').params.input[0]
+    .text;
+  assert.match(prompt, /\[\[MAYPLANE_CHAT_TARGETS\]\]/);
+  assert.match(prompt, /\[\[\/services\]\]/);
+  assert.ok(prompt.includes('"selectedServiceId":"' + serviceId + '"'));
+  assert.doesNotMatch(prompt, /fixture-machine-key|private existing/);
+  const history = (await approve(await call('get_chat_messages', { chatId })))
+    .result;
+  assert.deepEqual(history.messages[0].mentions, [
+    mentions[1],
+    mentions[0],
+    mentions[2],
+  ]);
+  assert.equal(history.messages[0].command, '/services');
+  const next = await call('send_message', { chatId, message: 'staging' });
+  assert.deepEqual(access.snapshot().approvals[0].labels, review.labels);
+  const followup = await startApprovedTurn(f, next);
+  assert.equal(followup.serviceBatches.length, 1);
+  assert.equal(followup.serviceBatches[0].cards.length, 2);
+  assert.equal(followup.serviceBatches[0].warnings.length, 0);
+  assert.equal(
+    followup.messages.filter((m) => m.role === 'user').at(-1).mentions.length,
+    3,
+  );
+  const result = (await approve(await call('get_task_result', { chatId })))
+    .result;
+  assert.equal(result.messages[0].content, 'Review the cards.');
+  const read = async () =>
+    (await approve(await call('get_service_drafts', { chatId }))).result;
+  const view = await read();
+  assert.doesNotMatch(
+    JSON.stringify(view),
+    /private draft|private existing|fixture-machine-key|revision|mayplane-services/,
+  );
+  const [{ batchId, cards }] = view.batches;
+  assert.deepEqual(
+    cards.map((card) => card.action),
+    ['update', 'create'],
+  );
+  assert.equal(cards[0].serviceId, serviceId);
+  assert.equal(cards[1].projectId, task.projectId);
+  const save = (card) =>
+    call('save_service_drafts', { chatId, batchId, cardIds: [card.cardId] });
+  const create = await save(cards[1]);
+  assert.equal((await call('list_services', {})).total, 1);
+  const saved = (await approve(create)).result.results[0];
+  assert.equal(saved.existing, false);
+  assert.equal(
+    (await call('get_service', { serviceId: saved.serviceId })).name,
+    'Worker',
+  );
+  assert.equal((await owner('/services/' + serviceId)).environment, '');
+  assert.deepEqual(
+    (await read()).batches[0].cards.map((x) => x.saved),
+    [false, true],
+  );
+  const edited = (await approve(await save(cards[0]))).result.results[0];
+  assert.equal(edited.updated, true);
+  assert.equal(edited.serviceId, serviceId);
+  assert.equal((await owner('/services/' + serviceId)).environment, 'staging');
+  assert.equal((await owner('/sessions/' + chatId)).serviceDrafting, false);
+  assert.equal(
+    (await approve(await save(cards[1]))).result.results[0].serviceId,
+    saved.serviceId,
+  );
+  assert.equal((await call('list_services', {})).total, 2);
+});
+
+test('MCP mentions cannot widen the selected scope through names, proposals, other grants or stale approvals', async (t) => {
+  const hidden = randomUUID();
+  const f = await oauthFixture(t, {
+    agent: {
+      response: () =>
+        proposal([
+          { name: 'Allowed', machineId: own },
+          {
+            name: 'Wrong',
+            machineId: hidden,
+            sources: [{ type: 'docker', container: 'not-allowed' }],
+          },
+          { name: 'Bad project', projectId: foreignProject },
+          { serviceId: foreignService, name: 'Bad edit', machineId: own },
+        ]),
+    },
+    serviceOptions: {
+      withMachine: async () => assert.fail('Out-of-scope discovery'),
+    },
+  });
+  const { store, task, owner, access, first, second, calls } = f;
+  const own = f.machineId;
+  store.save(
+    'servers',
+    { id: hidden, name: 'Private', platform: 'linux', transport: 'connector' },
+    {},
+  );
+  const foreignProject = (
+    await owner('/projects', {
+      machineId: hidden,
+      name: 'Outside',
+      path: '/private',
+    })
+  ).id;
+  const foreignService = (
+    await owner('/services', { machineId: hidden, name: 'HiddenService' })
+  ).id;
+  for (const [kind, id] of [
+    ['server', hidden],
+    ['project', foreignProject],
+    ['service', foreignService],
+  ])
+    await assert.rejects(
+      first.call('create_task', { ...task, mentions: [{ kind, id }] }),
+      { status: 403 },
+    );
+  assert.equal(access.pendingCount(), 0);
+  const chat = await startApprovedTurn(
+    f,
+    await first.call('create_task', {
+      ...task,
+      message: '/services Check @Private and @HiddenService',
+    }),
+  );
+  const prompt = calls.find((x) => x.method === 'turn/start').params.input[0]
+    .text;
+  for (const value of [hidden, foreignProject, foreignService, '/private'])
+    assert.ok(!prompt.includes(value));
+  assert.equal(chat.messages[0].mentions, undefined);
+  const [batch] = chat.serviceBatches;
+  assert.equal(batch.cards.length, 1);
+  assert.equal(batch.warnings.length, 3);
+  const chatId = chat.id;
+  const args = { chatId, batchId: batch.id, cardIds: [batch.cards[0].id] };
+  await assert.rejects(second.call('get_service_drafts', { chatId }), {
+    status: 403,
+  });
+  await assert.rejects(second.call('save_service_drafts', args), {
+    status: 403,
+  });
+  const stale = await first.call('save_service_drafts', args);
+  await startApprovedTurn(
+    f,
+    await first.call('send_message', { chatId, message: 'Again' }),
+  );
+  assert.equal(
+    (await access.decide(stale.operationId, { decision: 'accept' })).status,
+    'failed',
+  );
+  await assert.rejects(first.call('save_service_drafts', args), {
+    status: 403,
+  });
+  assert.equal((await first.call('list_services')).total, 0);
+  assert.equal(
+    (await owner('/services/' + foreignService)).name,
+    'HiddenService',
+  );
+});
+
+test('cross-machine service selection stays pinned, can be reset, and scopes the whole chat', async (t) => {
+  const remote = randomUUID();
+  const f = await fixture(t, {
+    agent: {
+      response: () =>
+        proposal([{ name: 'Selected' }, { name: 'Other', machineId: remote }]),
+    },
+  });
+  const { task, store, access, owner, machineId } = f;
+  const props = {
+    id: remote,
+    name: 'Test VPS',
+    platform: 'linux',
+    transport: 'connector',
+  };
+  store.save('servers', props, { connectorToken: 'remote-token' });
+  const project = await owner('/projects', {
+    machineId: remote,
+    name: 'Remote',
+    path: '/opt/app',
+  });
+  const connection = access.create({
+    name: 'Multi',
+    mode: 'ask',
+    machineIds: [machineId, remote],
+  }).connection;
+  const call = (tool, args) => access.call(connection, tool, args);
+  const mentions = [{ kind: 'project', id: project.id }];
+  const args = { ...task, message: '/services', mentions };
+  const stale = await call('create_task', args);
+  store.save('servers', props, { connectorToken: 'another-token' });
+  assert.equal(
+    (await access.decide(stale.operationId, { decision: 'accept' })).status,
+    'failed',
+  );
+  assert.equal((await owner('')).sessions.length, 0);
+  const started = await startApprovedTurn(f, await call('create_task', args));
+  const chatId = started.id;
+  const first = started.serviceBatches[0].cards[0];
+  assert.equal(first.fields.machineId, remote);
+  assert.equal(first.fields.projectId, project.id);
+  await assert.rejects(f.call('get_chat_messages', { chatId }), {
+    status: 403,
+  });
+  assert.equal(
+    (await f.approve(await f.call('list_chats', {}))).result.total,
+    0,
+  );
+  const followup = await call('send_message', { chatId, message: 'Keep both' });
+  const review = access
+    .snapshot()
+    .approvals.find((x) => x.id === followup.operationId);
+  assert.ok(review.details.includes(project.id));
+  const continued = await startApprovedTurn(f, followup);
+  assert.equal(
+    continued.serviceBatches.at(-1).cards[0].fields.machineId,
+    remote,
+  );
+  const reset = await startApprovedTurn(
+    f,
+    await call('send_message', {
+      chatId,
+      message: 'Use only the current machine',
+      mentions: [],
+    }),
+  );
+  const batch = reset.serviceBatches.at(-1);
+  assert.equal(batch.cards.length, 1);
+  assert.equal(batch.cards[0].fields.machineId, machineId);
+  assert.equal(batch.warnings.length, 1);
+  await assert.rejects(f.call('get_chat_messages', { chatId }), {
+    status: 403,
+  });
 });

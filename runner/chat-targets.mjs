@@ -136,7 +136,7 @@ export function createChatTargets({ findMachine, getService, getProject }) {
     });
   }
 
-  function prepare(message, references = [], session, onHost) {
+  function prepare(message, references = [], session, onHost, inherit = true) {
     assert(
       Array.isArray(references) && references.length <= maxChatMentions,
       `До ${maxChatMentions} упоминаний в сообщении`,
@@ -165,7 +165,7 @@ export function createChatTargets({ findMachine, getService, getProject }) {
       };
     });
     const explicit = mentions.some(({ kind }) => kind !== 'project');
-    const defaultTargets = onHost && !explicit ? restore(session, targets) : [];
+    const defaultTargets = onHost && inherit && !explicit ? restore(session, targets) : [];
     return {
       targets,
       mentions,

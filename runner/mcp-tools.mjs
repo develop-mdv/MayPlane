@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { metricSample } from '../lib/machine-metrics.mjs';
-import { isSshMachine } from '../lib/chat-references.mjs';
+import { isSshMachine, visibleChatMentions } from '../lib/chat-references.mjs';
+import { serviceChatBlock, serviceChatRequest } from '../lib/service-chat.mjs';
 import {
   allServiceMetrics,
+  serviceCustomizationBlock,
   serviceMetricKey,
   serviceMetricTone,
 } from '../lib/service-customization.mjs';
@@ -24,6 +26,8 @@ import {
 } from './service-runtime.mjs';
 import { commandOperation, executeCommand } from './host-ssh-tools.mjs';
 import { agentSelection, permittedAccounts } from './mcp-agents.mjs';
+import { resolveMcpMentions } from './mcp-mentions.mjs';
+import { prepareMcpDrafts } from './mcp-drafts.mjs';
 
 const active = ['running', 'connecting', 'approval'];
 const digest = (value) =>
@@ -84,6 +88,25 @@ function page(items, args, fn) {
   };
 }
 
+// Service outputs may still be streaming, or may have stopped mid-proposal.
+// Only expose prose here. The draft tool returns individually checked fields.
+function conversationText(message) {
+  const { content, serviceOutput, serviceCustomizationOutput } = message;
+  if (!serviceOutput && !serviceCustomizationOutput) return content;
+  const text =
+    (serviceOutput
+      ? serviceChatBlock(content)
+      : serviceCustomizationBlock(content)
+    )?.text ?? content;
+  if (/^\s*[{[]/.test(text)) return '';
+  return text
+    .split(
+      /(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*(?:mayplane-service|json)/i,
+      1,
+    )[0]
+    .trimEnd();
+}
+
 // Keep opaque IDs exact for subsequent calls. Never return raw CLI options,
 // descriptions, authentication hints, or identifiers that need redaction.
 function modelPage(catalog, account, args, secrets) {
@@ -123,7 +146,7 @@ function modelPage(catalog, account, args, secrets) {
   };
 }
 
-function chatBinding(chat) {
+function chatBinding(chat, startDrafting = false) {
   return [
     chat.id,
     chat.machineId,
@@ -137,7 +160,7 @@ function chatBinding(chat) {
     chat.accountId,
     chat.autoApprove,
     chat.archived,
-    chat.serviceDrafting,
+    startDrafting || chat.serviceDrafting,
     chat.nativeSource,
     chat.mcpConnectionId,
     ...(chat.mcpGrantId ? [chat.mcpGrantId] : []),
@@ -165,11 +188,30 @@ export function createMcpTools({
       .all(kind)
       .map((row) => JSON.parse(row.data));
   const readable = (c, id) => c.machineIds.includes(id);
+  const readableContext = (c, chat) =>
+    !chat.mcpContextIds || chat.mcpContextIds.every((id) => readable(c, id));
   const record = (c, id, kind) => {
     const x = store.get('settings', id);
     if (x?.recordType !== kind || !readable(c, x.machineId)) unavailable();
     return x;
   };
+  function readableMentions(c, references) {
+    return visibleChatMentions(references).flatMap(({ kind, id }) => {
+      try {
+        const machineId =
+          kind === 'machine'
+            ? id
+            : kind === 'project'
+              ? record(c, id, 'workspace').machineId
+              : services.get(id).machineId;
+        if (readable(c, machineId) && store.get('servers', machineId))
+          return [{ kind: kind === 'machine' ? 'server' : kind, id }];
+      } catch (error) {
+        if (![403, 404].includes(error.status)) throw error;
+      }
+      return [];
+    });
+  }
   function serverCard(m, details = false) {
     return {
       kind: 'server',
@@ -270,6 +312,9 @@ export function createMcpTools({
         : {}),
       status: s.status,
       updatedAt: s.updatedAt,
+      ...(ownTask && s.mcpTurn && s.serviceDrafting
+        ? { serviceDrafting: true }
+        : {}),
       panelUrl: link('chat', s.id),
       ...(s.status === 'approval'
         ? { awaitingOwner: true, approvalUrl: panelUrl() + '/#approvals' }
@@ -288,10 +333,43 @@ export function createMcpTools({
     if (serverId && !readable(c, serverId)) unavailable();
     const m = serverId && store.get('servers', serverId);
     if (serverId && !m) unavailable();
-    if (chat && key !== 'get_chat_messages' && !ownsTask(c, chat))
+    if (
+      chat &&
+      (!readableContext(c, chat) ||
+        (key !== 'get_chat_messages' && !ownsTask(c, chat)))
+    )
       unavailable();
-    if (['send_message', 'get_task_result'].includes(key) && !chat.mcpTurn)
+    const draftTool = ['get_service_drafts', 'save_service_drafts'].includes(
+      key,
+    );
+    if (
+      (draftTool || ['send_message', 'get_task_result'].includes(key)) &&
+      !chat.mcpTurn
+    )
       unavailable();
+    const drafts = draftTool
+      ? prepareMcpDrafts(c, key, a, chat, store, services, scrub, safeLink)
+      : undefined;
+    // Continue only the last MCP selection, never an owner's implicit SSH
+    // targets. Resolve and show it again before each new delegation.
+    const references = ['create_task', 'send_message'].includes(key)
+      ? resolveMcpMentions(
+          c,
+          {
+            ...a,
+            mentions:
+              a.mentions ??
+              (chat?.serviceDrafting
+                ? chat.secret.mcpDraftMentions
+                : undefined),
+          },
+          store,
+          services,
+        )
+      : undefined;
+    const startDrafting =
+      references && !!serviceChatRequest(references.message);
+    const labels = drafts?.labels || references?.labels;
     const selection = ['list_models', 'create_task', 'send_message'].includes(
       key,
     )
@@ -335,9 +413,10 @@ export function createMcpTools({
         service.url,
       ],
       selection?.account,
-      chat && chatBinding(chat),
-      key === 'cancel_task' &&
-        chat.secret.historyHints?.lastUser,
+      chat && chatBinding(chat, startDrafting),
+      key === 'cancel_task' && chat.secret.historyHints?.lastUser,
+      ...(references?.mentions.length ? [references.binding] : []),
+      ...(drafts ? [drafts.binding] : []),
     ]);
     const address =
       m && isSshMachine(m)
@@ -366,14 +445,25 @@ export function createMcpTools({
             .join(', ')),
       JSON.stringify(
         Object.fromEntries(
-          Object.entries(a).filter(
-            ([k]) => !['command', 'message'].includes(k),
-          ),
+          Object.entries(
+            references?.mentions.length
+              ? {
+                  ...a,
+                  mentions: references.mentions.map(({ kind, id }) => ({
+                    kind,
+                    id,
+                  })),
+                }
+              : a,
+          ).filter(([k]) => !['command', 'message'].includes(k)),
         ),
         null,
         2,
       ),
-      a.command || a.message,
+      ...(labels || []).map((entry) =>
+        typeof entry === 'string' ? entry : entry.label,
+      ),
+      a.command || references?.message || a.message,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -384,6 +474,10 @@ export function createMcpTools({
       service,
       source,
       selection,
+      references,
+      drafts,
+      requiresReview: drafts?.requiresReview,
+      labels: labels?.length ? labels : undefined,
       binding,
       summary: [
         key,
@@ -398,7 +492,8 @@ export function createMcpTools({
 
   async function run(c, key, a, ctx) {
     const { check, signal } = ctx;
-    const { m, project, chat, service, source, selection } = check();
+    const { m, project, chat, service, source, selection, references, drafts } =
+      check();
     const scope = (x) =>
       readable(c, x.machineId) &&
       (!a.serverId || a.serverId === x.machineId) &&
@@ -410,6 +505,12 @@ export function createMcpTools({
         grantId: c.grantId,
         check: verify,
         turn: ctx.turn,
+        ...(references
+          ? {
+              targets: references.targets.length ? references.targets : [m.id],
+              rules: c.rules,
+            }
+          : {}),
       });
     const secrets = Object.values(m?.secret || {}).filter(
       (x) => typeof x === 'string',
@@ -511,7 +612,7 @@ export function createMcpTools({
       case 'list_chats':
         return page(
           records('session')
-            .filter(scope)
+            .filter((x) => scope(x) && readableContext(c, x))
             .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
           a,
           (x) => ({
@@ -526,17 +627,54 @@ export function createMcpTools({
         );
       case 'get_chat_messages':
       case 'get_task_result': {
-        let messages = store.history.conversation(chat.id, key === 'get_task_result' ? 1 : a.limit || 10);
+        for (const id of chat.mcpContextIds || []) {
+          if (id === m.id) continue;
+          const other = store.get('servers', id);
+          secrets.push(
+            ...Object.values(other?.secret || {}).filter(
+              (value) => typeof value === 'string',
+            ),
+          );
+        }
+        let messages = store.history.conversation(
+          chat.id,
+          key === 'get_task_result' ? 1 : a.limit || 10,
+        );
         if (key === 'get_task_result')
           messages = messages
             .slice(messages.findLastIndex((x) => x.role === 'user') + 1)
             .slice(-1);
         return {
           ...chatCard(chat),
-          messages: messages.slice(-(a.limit || 10)).map((x) => ({
-            role: x.role,
-            at: x.createdAt,
-            content: scrub(x.content, secrets).slice(0, 4000),
+          messages: messages.slice(-(a.limit || 10)).map((x) => {
+            const mentions =
+              x.role === 'user' && readableMentions(c, x.mentions);
+            return {
+              role: x.role,
+              at: x.createdAt,
+              content: scrub(conversationText(x), secrets).slice(0, 4000),
+              ...(x.command === '/services' ? { command: x.command } : {}),
+              ...(mentions?.length ? { mentions } : {}),
+            };
+          }),
+        };
+      }
+      case 'get_service_drafts':
+        return { ...drafts.result, panelUrl: link('chat', chat.id) };
+      case 'save_service_drafts': {
+        const { results } = await invoke(
+          'sessions/' + chat.id + '/service-drafts/' + a.batchId + '/save',
+          { ids: a.cardIds },
+        );
+        return {
+          chatId: chat.id,
+          batchId: a.batchId,
+          results: results.map(({ id, serviceId, existing, updated }) => ({
+            cardId: id,
+            serviceId,
+            existing,
+            updated: !!updated,
+            panelUrl: link('service', serviceId),
           })),
         };
       }
@@ -558,7 +696,8 @@ export function createMcpTools({
         ctx.chatId = s.id;
         // A newly created chat did not exist when the owner approved the
         // operation. Pin its settings across every wait before the first turn.
-        const expected = digest(chatBinding(s));
+        const startDrafting = !!serviceChatRequest(references.message);
+        const expected = digest(chatBinding(s, startDrafting));
         const verify = chat
           ? check
           : () => {
@@ -566,14 +705,14 @@ export function createMcpTools({
               const current = record(c, s.id, 'session');
               if (
                 !ownsTask(c, current) ||
-                digest(chatBinding(current)) !== expected
+                digest(chatBinding(current, startDrafting)) !== expected
               )
                 unavailable();
             };
         verify();
         await invoke(
           'sessions/' + s.id + '/message',
-          { message: a.message },
+          { message: references.message, mentions: references.mentions },
           'POST',
           verify,
         );
