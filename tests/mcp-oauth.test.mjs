@@ -29,6 +29,7 @@ function fixture(t, base = relay) {
       db,
       active: (id) => owner.active && id === 'granted',
       ownerVersion: () => owner.version,
+      delegationRevision: () => owner.delegationRevision ?? 0,
       connectionExpiry: () => owner.deadline ?? Number.MAX_SAFE_INTEGER,
       panelUrl: () => panel,
     });
@@ -102,12 +103,13 @@ function fixture(t, base = relay) {
     assert.match(next.hash, /^#mcp-authorize=[a-f0-9-]{36}$/);
     return next.hash.split('=')[1];
   }
-  function approve(id, params, allowRefresh) {
+  function approve(id, params, allowRefresh, delegationRevision) {
     const answer = auth.decide({
       id,
       allow: true,
       connectionId: 'granted',
       allowRefresh,
+      delegationRevision,
     });
     const next = new URL(answer.redirectUri);
     assert.equal(next.searchParams.get('iss'), base);
@@ -283,6 +285,32 @@ test('PKCE, exact client, issuer and resource binding; code is one use with repl
   assert.equal(auth.authenticate(response.json.refresh_token, relay), null);
   assert.equal((await send(token, data)).json.error, 'invalid_grant');
   assert.equal(auth.authenticate(response.json.access_token, relay), null);
+});
+
+test('changing delegation invalidates stale consent and unused codes but keeps existing OAuth sessions', async (t) => {
+  const { owner, auth, send, ask, setup, approve } = fixture(t);
+  const params = await setup();
+  const issued = approve(await ask(params), params, true);
+  const live = (await send(token, issued)).json;
+  const unused = approve(await ask(params), params, true);
+  const consent = await ask(params);
+  owner.delegationRevision = 1;
+  assert.throws(() => approve(consent, params, true), { status: 409 });
+  assert.equal((await send(token, unused)).json.error, 'invalid_grant');
+  const updated = approve(consent, params, true, 1);
+  assert.equal((await send(token, updated)).status, 200);
+  assert.equal(auth.authenticate(live.access_token, relay), 'granted');
+  const renewed = await send(token, {
+    grant_type: 'refresh_token',
+    client_id: params.client_id,
+    resource: params.resource,
+    refresh_token: live.refresh_token,
+  });
+  assert.equal(renewed.status, 200);
+  assert.equal(auth.authenticate(renewed.json.access_token, relay), 'granted');
+  // Replay protection still revokes the grant after a policy update.
+  assert.equal((await send(token, issued)).json.error, 'invalid_grant');
+  assert.equal(auth.authenticate(renewed.json.access_token, relay), null);
 });
 
 test('public client can omit its sole registered URI, and native loopback ports may change', async (t) => {
@@ -819,6 +847,27 @@ test('HTTP OAuth consent requires owner CSRF; the resulting scoped bearer cannot
   const session = state.connections[0].oauthClients[0];
   assert.ok(session.offlineAccess && session.lastUsedAt);
   assert.ok(!JSON.stringify(state).includes(credentials.refresh_token));
+  const editable = await json(
+    ownerApi + '/connections',
+    { name: 'Delegate', mode: 'ask', machineIds: [machineId] },
+    ownerHeaders,
+  );
+  const route =
+    ownerApi +
+    '/connections/' +
+    (await editable.json()).connection.id +
+    '/delegation';
+  const policy = {
+    delegate: 'auto',
+    allowAgentAutoApprove: true,
+    expectedRevision: 0,
+  };
+  assert.equal(
+    (await json(route, policy, { origin: base, cookie })).status,
+    403,
+  );
+  assert.equal((await json(route, policy, headers)).status, 401);
+  assert.equal((await json(route, policy, ownerHeaders)).status, 200);
   const sessionUrl =
     base +
     ownerApi +

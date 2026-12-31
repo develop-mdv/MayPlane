@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createHub } from '../runner/hub.mjs';
 import { createMcpAccess } from '../runner/mcp-access.mjs';
-import { visibleTools } from '../runner/mcp-catalog.mjs';
+import { connectionRules, visibleTools } from '../runner/mcp-catalog.mjs';
 import { openStore } from '../runner/store.mjs';
 
 // Exercise the real session lifecycle and AgentRpc framing without a model,
@@ -518,7 +518,7 @@ test('delegated tasks are real project chats with distinct owner, native and res
   assert.equal(access.snapshot().nativeApprovals.length, 0);
 });
 
-test('only an owner accepting a specific task can grant turn auto-approval', async (t) => {
+test('with delegation set to ask, only the owner can grant turn auto-approval', async (t) => {
   const { task, access, call, calls } = await fixture(t);
   for (const field of ['autoApprove', 'autoApproveTurn', 'mcpAutoApprove'])
     await assert.rejects(call('create_task', { ...task, [field]: true }));
@@ -553,6 +553,255 @@ function waitForChat(owner, path, ...statuses) {
     (x) => statuses.includes(x.status),
   );
 }
+
+function automaticConnection({ access, machineId }, options = {}) {
+  return access.create({
+    name: 'Trusted planner',
+    machineIds: [machineId],
+    mode: 'custom',
+    rules: { ...connectionRules('ask'), delegate: 'auto' },
+    ...options,
+  }).connection;
+}
+
+test('automatic delegation starts, continues and cancels scoped tasks without granting native approvals', async (t) => {
+  const f = await fixture(t);
+  const { task, access, owner, calls, machineId } = f;
+  const c = automaticConnection(f, {
+    agentPolicies: [
+      {
+        serverId: machineId,
+        provider: 'codex',
+        accountId: 'native',
+        models: ['selected'],
+      },
+    ],
+  });
+  const call = (tool, args) => access.call(c, tool, args);
+  const args = { ...task, model: 'selected' };
+  await assert.rejects(call('create_task', task));
+  await assert.rejects(call('create_task', { ...args, autoApproveTurn: true }));
+  assert.equal(calls.length, 0);
+  const catalog = await call('list_models', {
+    projectId: task.projectId,
+    provider: task.provider,
+  });
+  assert.equal(catalog.status, 'completed');
+  assert.deepEqual(
+    catalog.result.items.map((m) => m.id),
+    ['selected'],
+  );
+  const started = await call('create_task', args);
+  assert.equal(started.status, 'completed');
+  assert.equal(started.approvalUrl, undefined);
+  const { chatId } = started;
+  const path = '/sessions/' + chatId;
+  const waiting = await waitForChat(owner, path, 'approval', 'idle');
+  assert.equal(waiting.status, 'approval');
+  assert.equal(waiting.approvals[0].id, 'request-1');
+  assert.notEqual(waiting.mcpAutoApprove, true);
+  assert.equal(access.pendingCount(), 0);
+  assert.equal(access.snapshot().nativeApprovals.length, 1);
+  const { id, version } = waiting.approvals[0];
+  await owner(path + '/approval', { id, version, decision: 'accept' });
+  await waitForChat(owner, path, 'idle');
+  const followup = { chatId, message: 'Continue' };
+  await assert.rejects(
+    call('send_message', { ...followup, autoApproveTurn: true }),
+  );
+  assert.equal((await call('send_message', followup)).status, 'completed');
+  await waitForChat(owner, path, 'approval');
+  assert.equal((await call('cancel_task', { chatId })).status, 'completed');
+  await waitForChat(owner, path, 'interrupted');
+  assert.ok(calls.some((x) => x.method === 'turn/interrupt'));
+  assert.equal(access.pendingCount(), 0);
+  assert.equal((await call('get_chat_messages', { chatId })).status, 'pending');
+});
+
+test('only opted-in connections advertise or accept per-turn auto-approval on task tools', async (t) => {
+  const f = await fixture(t);
+  const { task, access, calls, external } = f;
+  const enabled = automaticConnection(f, { allowAgentAutoApprove: true });
+  const disabled = automaticConnection(f, { allowAgentAutoApprove: false });
+  // Listing a privileged connection must not mutate the catalog for others.
+  for (const connection of [enabled, disabled, external, enabled]) {
+    const tools = visibleTools(connection);
+    for (const { name, inputSchema } of tools) {
+      const property = inputSchema.properties.autoApproveTurn;
+      if (
+        connection === enabled &&
+        ['create_task', 'send_message'].includes(name)
+      ) {
+        assert.equal(property?.type, 'boolean');
+        assert.ok(!inputSchema.required.includes('autoApproveTurn'));
+      } else assert.equal(property, undefined);
+    }
+  }
+  for (const autoApproveTurn of ['true', 1, null, {}, []])
+    await assert.rejects(
+      access.call(enabled, 'create_task', { ...task, autoApproveTurn }),
+    );
+  for (const field of [
+    'autoApprove',
+    'allowAgentAutoApprove',
+    'mcpAutoApprove',
+    'automaticDelegation',
+  ])
+    await assert.rejects(
+      access.call(enabled, 'create_task', { ...task, [field]: true }),
+    );
+  await assert.rejects(
+    access.call(enabled, 'list_models', {
+      projectId: task.projectId,
+      provider: task.provider,
+      autoApproveTurn: true,
+    }),
+  );
+  await assert.rejects(
+    access.call(disabled, 'create_task', { ...task, autoApproveTurn: true }),
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(access.pendingCount(), 0);
+});
+
+test('the external client can opt in for a single turn, with an owner-visible audit and no sticky permission', async (t) => {
+  const f = await fixture(t);
+  const { task, owner, access, calls } = f;
+  const c = automaticConnection(f, { allowAgentAutoApprove: true });
+  const call = (tool, args) => access.call(c, tool, args);
+  const start = await call('create_task', { ...task, autoApproveTurn: true });
+  const { chatId } = start;
+  const path = '/sessions/' + chatId;
+  async function checkTurn(operation, requestId) {
+    assert.equal(operation.status, 'completed');
+    assert.equal(operation.chatId, chatId);
+    const detail = await waitForChat(owner, path, 'idle', 'approval');
+    assert.equal(detail.status, 'idle');
+    assert.equal(detail.mcpTurnId, undefined);
+    assert.notEqual(detail.mcpAutoApprove, true);
+    assert.notEqual(detail.autoApprove, true);
+    assert.deepEqual(calls.find((x) => x.id === requestId)?.result, {
+      decision: 'accept',
+    });
+    const item = access
+      .snapshot()
+      .history.find((x) => x.id === operation.operationId);
+    assert.equal(item.automaticDelegation, true);
+    assert.equal(item.autoApproveTurn, true);
+    assert.equal(access.pendingCount(), 0);
+  }
+  await checkTurn(start, 'request-1');
+  const followup = { chatId, message: 'Inspect the next change' };
+  const manual = await call('send_message', followup);
+  assert.equal(manual.status, 'completed');
+  const waiting = await waitForChat(owner, path, 'approval', 'idle');
+  assert.equal(waiting.status, 'approval');
+  assert.notEqual(waiting.mcpAutoApprove, true);
+  const record = access
+    .snapshot()
+    .history.find((x) => x.id === manual.operationId);
+  assert.equal(record.automaticDelegation, true);
+  assert.notEqual(record.autoApproveTurn, true);
+  const { id, version } = waiting.approvals[0];
+  await owner(path + '/approval', { id, version, decision: 'accept' });
+  await waitForChat(owner, path, 'idle');
+  await checkTurn(
+    await call('send_message', { ...followup, autoApproveTurn: true }),
+    'request-3',
+  );
+  await call('send_message', { ...followup, autoApproveTurn: false });
+  const explicitOff = await waitForChat(owner, path, 'approval', 'idle');
+  assert.equal(explicitOff.approvals[0]?.id, 'request-4');
+  assert.equal(
+    calls.some((x) => x.id === 'request-4'),
+    false,
+  );
+});
+
+test('disabling client auto-approval on an existing connection immediately removes it from active OAuth turns', async (t) => {
+  const { task, access, first, second, external, owner, calls } =
+    await oauthFixture(t, {
+      agent: { secondCommand: true, unboundFirst: true },
+    });
+  const configure = (expectedRevision, allowAgentAutoApprove) =>
+    access.updateDelegation(external.id, {
+      delegate: 'auto',
+      allowAgentAutoApprove,
+      expectedRevision,
+    });
+  const pending = await first.call('create_task', task);
+  assert.equal(pending.status, 'pending');
+  await configure(external.delegationRevision ?? 0, true);
+  const current = (session) => ({
+    ...access.connection(external.id),
+    grantId: session.grantId,
+  });
+  const previous = current(first);
+  assert.equal(previous.delegationRevision, 1);
+  assert.equal(access.pendingCount(), 0);
+  assert.equal(
+    (
+      await access.call(previous, 'get_operation', {
+        operationId: pending.operationId,
+      })
+    ).status,
+    'expired',
+  );
+  await assert.rejects(
+    access.decide(pending.operationId, { decision: 'accept' }),
+    { status: 409 },
+  );
+  assert.equal(calls.length, 0);
+  const { chatId } = await access.call(previous, 'create_task', {
+    ...task,
+    autoApproveTurn: true,
+  });
+  const path = '/sessions/' + chatId;
+  const waiting = await waitForChat(owner, path, 'approval', 'idle');
+  assert.equal(waiting.mcpAutoApprove, true);
+  const status = () =>
+    access.call(current(first), 'get_task_status', { chatId });
+  assert.equal((await status()).autoApproveTurn, true);
+  const followup = { chatId, message: 'Continue', autoApproveTurn: true };
+  await assert.rejects(access.call(current(second), 'send_message', followup), {
+    status: 403,
+  });
+  await assert.rejects(
+    access.call(current(second), 'cancel_task', { chatId }),
+    { status: 403 },
+  );
+  await configure(previous.delegationRevision, false);
+  assert.equal(current(first).delegationRevision, 2);
+  assert.notEqual((await owner(path)).mcpAutoApprove, true);
+  assert.equal((await status()).autoApproveTurn, false);
+  const { id, version } = waiting.approvals[0];
+  await owner(path + '/approval', { id, version, decision: 'accept' });
+  const next = await waitForChat(owner, path, 'approval', 'idle');
+  assert.equal(next.approvals[0]?.id, 'next-1');
+  assert.equal(
+    calls.some((x) => x.id === 'next-1'),
+    false,
+  );
+  await assert.rejects(access.call(current(first), 'send_message', followup));
+  await assert.rejects(
+    access.call(previous, 'create_task', { ...task, autoApproveTurn: true }),
+    { status: 409 },
+  );
+  assert.equal(
+    (await access.call(current(first), 'cancel_task', { chatId })).status,
+    'completed',
+  );
+  await waitForChat(owner, path, 'interrupted');
+  await access.updateDelegation(external.id, {
+    delegate: 'ask',
+    allowAgentAutoApprove: false,
+    expectedRevision: 2,
+  });
+  assert.equal(
+    (await access.call(current(first), 'create_task', task)).status,
+    'pending',
+  );
+});
 
 test('MCP auto-approval covers just the approved turn and leaves a record for the owner', async (t) => {
   const { task, access, call, calls, owner, approve } = await fixture(t);
@@ -731,6 +980,29 @@ test('an owner follow-up cannot be resumed or read as the prior delegated turn',
   });
   assert.equal(decision.status, 'failed');
   assert.equal(calls.filter((x) => x.method === 'turn/start').length, 2);
+});
+
+test('automatic delegation cannot resume an imported native conversation or read it as its own result', async (t) => {
+  const f = await fixture(t);
+  const { task, store, access, owner } = f;
+  const c = automaticConnection(f, { allowAgentAutoApprove: true });
+  const call = (tool, args) => access.call(c, tool, args);
+  const { chatId } = await call('create_task', {
+    ...task,
+    autoApproveTurn: true,
+  });
+  await waitForChat(owner, '/sessions/' + chatId, 'idle');
+  // A chat imported by an older runner can still have mcpTurn set.
+  const chat = store.get('settings', chatId);
+  assert.equal(chat.mcpTurn, true);
+  store.save('settings', { ...chat, nativeSource: true }, chat.secret);
+  for (const [tool, args] of [
+    ['send_message', { chatId, message: 'Continue', autoApproveTurn: true }],
+    ['get_task_result', { chatId }],
+    ['get_task_status', { chatId }],
+  ])
+    await assert.rejects(call(tool, args), { status: 403 });
+  assert.equal((await call('get_chat_messages', { chatId })).status, 'pending');
 });
 
 test('MCP catalog and exact approved settings reach the real Codex turn and visible chat', async (t) => {

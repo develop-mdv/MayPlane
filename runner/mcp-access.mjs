@@ -12,6 +12,14 @@ const startsTurn = (item) =>
   item.category === 'delegate' &&
   ['create_task', 'send_message'].includes(item.tool);
 
+function validateAutoApprovePolicy(delegate, allowAgentAutoApprove) {
+  assert(
+    typeof allowAgentAutoApprove === 'boolean' &&
+      (!allowAgentAutoApprove || delegate === 'auto'),
+    'Автоаппрув со стороны клиента доступен только при автоматическом запуске задач.',
+  );
+}
+
 export function createMcpAccess({
   store,
   hub,
@@ -86,6 +94,7 @@ export function createMcpAccess({
     rules,
     machineIds,
     agentPolicies: policies,
+    allowAgentAutoApprove = false,
     expiresIn = 0,
   }) {
     clean();
@@ -119,13 +128,18 @@ export function createMcpAccess({
       ? now + expiresIn * minute
       : Number.MAX_SAFE_INTEGER;
     const limits = agentPolicies(store, machineIds, policies);
+    const permissions = connectionRules(mode, rules);
+    validateAutoApprovePolicy(permissions.delegate, allowAgentAutoApprove);
     const config = {
       id: randomUUID(),
       name: name.trim(),
       mode,
       machineIds,
       ...(limits.length ? { agentPolicies: limits } : {}),
-      rules: connectionRules(mode, rules),
+      rules: permissions,
+      ...(permissions.delegate === 'auto'
+        ? { delegationRevision: 1, allowAgentAutoApprove }
+        : {}),
       createdAt: iso(now),
       ...(expiresIn ? { expiresAt: iso(expires) } : {}),
     };
@@ -137,6 +151,62 @@ export function createMcpAccess({
       JSON.stringify(config),
     );
     return { connection: config, token };
+  }
+  // Only the signed-in owner can change these two settings. Existing grants
+  // keep their identity, expiry, server scope, accounts and model limits.
+  function updateDelegation(id, body) {
+    const current = connection(id);
+    assert(current, 'Подключение не найдено', 404);
+    assert(
+      ['ask', 'auto'].includes(current.rules.delegate),
+      'Для этого подключения делегирование запрещено.',
+      403,
+    );
+    const { delegate, allowAgentAutoApprove, expectedRevision } = body ?? {};
+    assert(
+      body &&
+        Object.keys(body).every((key) =>
+          ['delegate', 'allowAgentAutoApprove', 'expectedRevision'].includes(
+            key,
+          ),
+        ) &&
+        ['ask', 'auto'].includes(delegate) &&
+        Number.isSafeInteger(expectedRevision),
+      'Проверьте параметры делегирования.',
+    );
+    validateAutoApprovePolicy(delegate, allowAgentAutoApprove);
+    assert(
+      expectedRevision === (current.delegationRevision ?? 0),
+      'Правила подключения изменились. Обновите настройки.',
+      409,
+    );
+    if (
+      delegate === current.rules.delegate &&
+      allowAgentAutoApprove === (current.allowAgentAutoApprove === true)
+    )
+      return current;
+    const { lastUsedAt: _lastUsedAt, ...config } = current;
+    config.mode = 'custom';
+    config.rules.delegate = delegate;
+    config.allowAgentAutoApprove = allowAgentAutoApprove;
+    config.delegationRevision = expectedRevision + 1;
+    assert(
+      db
+        .prepare(
+          'UPDATE mcp_connections SET config=? WHERE id=? AND version=? AND expires>?',
+        )
+        .run(JSON.stringify(config), id, ownerVersion(), Date.now()).changes,
+      'Подключение отозвано или истекло',
+      409,
+    );
+    // Neither a queued request nor a live turn can inherit a new policy,
+    // even if the owner switches back before the next agent event.
+    cancelWhere(
+      (request) =>
+        request.connectionId === id && request.category === 'delegate',
+    );
+    store.events?.emit('change', 'hub');
+    return connection(id);
   }
   function revoke(id) {
     assert(
@@ -248,32 +318,43 @@ export function createMcpAccess({
       nativeApprovals,
     };
   }
-  function checkActive(c) {
+  function checkActive(c, category) {
+    const current = connection(c.id);
     assert(
-      connection(c.id) &&
-        (c.grantId === undefined || grantActive?.(c.grantId, c.id)),
+      current && (c.grantId === undefined || grantActive?.(c.grantId, c.id)),
       'Подключение отозвано или истекло',
       403,
     );
+    if (category === 'delegate')
+      assert(
+        (current.delegationRevision ?? 0) === (c.delegationRevision ?? 0) &&
+          current.rules.delegate === c.rules.delegate &&
+          (current.allowAgentAutoApprove === true) ===
+            (c.allowAgentAutoApprove === true),
+        'Правила делегирования изменились.',
+        409,
+      );
   }
   async function execute(c, item, initial) {
     const { tool, args, binding, id } = item;
     const controller = new AbortController();
     controller.connectionId = c.id;
+    controller.category = item.category;
     controller.relayResource = item.relayResource;
     controller.grantId = c.grantId;
     controllers.set(id, controller);
     const checkGrant = () => {
       controller.signal.throwIfAborted();
-      checkActive(c);
+      checkActive(c, item.category);
     };
     const ctx = {
       signal: controller.signal,
-      // Only the owner's decision supplies this flag. The agent can outlive
-      // this HTTP operation, so recheck its grant on every automatic decision.
+      // The agent can outlive this HTTP operation. Recheck the grant and
+      // delegation policy on every automatic decision, including owner opt-ins.
       turn: startsTurn(item)
         ? {
             connectionId: c.id,
+            category: item.category,
             grantId: c.grantId,
             relayResource: item.relayResource,
             autoApprove: item.autoApproveTurn === true,
@@ -301,7 +382,7 @@ export function createMcpAccess({
         429,
       );
       const result = await tools.run(c, tool, args, ctx);
-      checkActive(c);
+      checkActive(c, item.category);
       if (
         ['discover_services', 'list_models'].includes(tool) ||
         item.category === 'logs'
@@ -337,7 +418,7 @@ export function createMcpAccess({
         );
       }
     }
-    checkActive(c);
+    checkActive(c, item.category);
     return item;
   }
   async function decide(id, { decision, minutes, autoApproveTurn }) {
@@ -418,8 +499,8 @@ export function createMcpAccess({
       if (entry.grantId === grantId) temporary.delete(key);
   }
   async function call(c, tool, args, relayResource = '') {
-    checkActive(c);
     const category = validateCall(c, tool, args);
+    checkActive(c, category);
     if (tool === 'get_operation') {
       clean();
       const row = db
@@ -517,6 +598,15 @@ export function createMcpAccess({
       initial.requiresReview ||
       (c.rules[category] === 'ask' &&
         !(temporary.get(signature)?.until > Date.now()));
+    if (!ask && category === 'delegate' && c.rules.delegate === 'auto') {
+      item.automaticDelegation = true;
+      if (
+        startsTurn(item) &&
+        c.allowAgentAutoApprove === true &&
+        args.autoApproveTurn === true
+      )
+        item.autoApproveTurn = true;
+    }
     item.status = ask ? 'pending' : 'running';
     const now = Date.now(),
       expires = Math.min(
@@ -541,6 +631,7 @@ export function createMcpAccess({
     authenticate,
     create,
     touch,
+    updateDelegation,
     revoke,
     decide,
     call,

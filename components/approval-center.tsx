@@ -47,6 +47,7 @@ const argumentLabels: Record<string, string> = {
   action: 'Action', source: 'Source number', url: 'Application URL', type: 'Source type',
   container: 'Container', stack: 'Compose project', component: 'Component', unit: 'Unit',
   environment: 'Environment', limit: 'Max. entries', offset: 'Offset', notes: 'Notes',
+  autoApproveTurn: 'Client requested auto-approval for this turn',
 };
 const fieldChoices: Record<string, Record<string, string>> = {
   action: { stop: 'Stop', start: 'Start', restart: 'Restart' },
@@ -66,7 +67,8 @@ function RequestDetails({ item, hub }: {item: McpApproval; hub: Hub}) {
     : [];
   if (item.tool === 'create_task' && !fields.mode)
     fields.mode = fields.provider === 'codex' && !fields.projectId ? 'read-only' : 'workspace-write';
-  const display = (key: string, value: string | number) => {
+  const display = (key: string, value: string | number | boolean) => {
+    if (typeof value === 'boolean') return t(value ? 'Yes' : 'No');
     if (key === 'agentMode') return t(agentModeLabel(String(value)));
     if (key === 'accountId') {
       if (value === 'native') return t('Machine account');
@@ -165,6 +167,7 @@ function ExternalRequest({
       <span className="mcp-request-copy">
         <strong>{action ? t(action) + (pending && item.target ? '' : target) : item.summary}</strong>
         <span>MCP · <bdi>{item.connectionName}</bdi> · <code>{item.tool}</code></span>
+        {item.automaticDelegation && <span>{t('Allowed automatically by the connection rules')}</span>}
         {item.autoApproveTurn && <span className="mcp-warning">{t('Auto-approve authorized for this turn')}</span>}
       </span>
       <span className="mcp-request-meta">
@@ -219,7 +222,7 @@ function ExternalRequest({
             {t('Auto-approve agent actions for this turn only')}
           </label>
           {autoApproveTurn && (
-            <p className="mcp-warning">{t('Even in read-only mode, auto-approved commands can run with the machine user’s permissions and change files outside the project. The next MCP message needs separate approval.')}</p>
+            <p className="mcp-warning">{t('Even in read-only mode, auto-approved commands can run with the machine user’s permissions and change files outside the project. This permission does not carry over to the next message.')}</p>
           )}
         </>
       )}

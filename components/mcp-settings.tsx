@@ -29,7 +29,7 @@ const descriptions = {
   read: 'Changes are blocked. Logs and chat content require your approval.',
   ask: 'Review changes, agent tasks, logs and chat content before they are shared or executed.',
   safe: 'Register and rename project folders in the panel automatically. All other changes, logs and chat content require approval.',
-  custom: 'Choose a rule for each operation. Agent tasks and server changes always require approval if enabled.',
+  custom: 'Choose a rule for each operation. Server edits and SSH commands always require approval if enabled.',
 };
 const categories: Record<McpCategory, string> = {
   logs: 'Read service logs',
@@ -50,8 +50,35 @@ const expires = [
   ['0', 'No expiration'],
 ];
 
+function DelegationOptions({ allow, onChange, busy }: {
+  allow: boolean;
+  onChange?: (allow: boolean) => void;
+  busy?: boolean;
+}) {
+  const { t } = useLanguage();
+  return (
+    <div className="mcp-delegation">
+      <p className="mcp-warning">{t('Clients can list models, start, continue and stop their tasks without asking. Tasks can incur costs and change files. MayPlane may copy agent credentials to the selected servers.')}</p>
+      {onChange && (
+        <label className="mcp-check">
+          <input type="checkbox" checked={allow} disabled={busy}
+            onChange={(event) => onChange(event.target.checked)} />
+          {t('Let the MCP client enable auto-approve for one agent turn')}
+        </label>
+      )}
+      {allow && (
+        <>
+          <p>{t('The client must send autoApproveTurn: true with each task or message. Otherwise the agent asks as usual.')}</p>
+          <p className="mcp-warning">{t('One-time approvals can include external tools. Even in read-only mode, commands can run outside the sandbox with the machine user’s permissions. MayPlane SSH tools still require approval.')}</p>
+        </>
+      )}
+    </div>
+  );
+}
+
 function AccessSummary({ connection, machines, hub }: { connection: McpConnection; machines: Machine[]; hub: Hub }) {
   const { t, locale } = useLanguage();
+  const automatic = connection.rules.delegate === 'auto';
   return (
     <div className="mcp-access">
       <p><Server size={15} />{connection.machineIds.map((id) =>
@@ -70,7 +97,16 @@ function AccessSummary({ connection, machines, hub }: { connection: McpConnectio
             <dd className={'mcp-rule ' + connection.rules[key]}>{t(rules[connection.rules[key]])}</dd>
           </div>
         ))}
+        {automatic && (
+          <div>
+            <dt>{t('Who can enable auto-approve')}</dt>
+            <dd className={'mcp-rule ' + (connection.allowAgentAutoApprove ? 'auto' : 'ask')}>
+              {t(connection.allowAgentAutoApprove ? 'Owner and client' : 'Owner only')}
+            </dd>
+          </div>
+        )}
       </dl>
+      {automatic && <DelegationOptions allow={!!connection.allowAgentAutoApprove} />}
       {connection.rules.delegate !== 'deny' && (
         <AgentPolicySummary policies={connection.agentPolicies} machines={machines} accounts={hub.data.accounts || []} />
       )}
@@ -138,6 +174,62 @@ function CopyValue({ value, label, secret = false }: { value: string; label: str
 
 type NewConnection = { connection: McpConnection; token: string };
 
+function DelegationForm({ connection, hub, machines, onClose, onSaved }: {
+  connection: McpConnection;
+  hub: Hub;
+  machines: Machine[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { t } = useLanguage();
+  const [delegate, setDelegate] = useState(connection.rules.delegate);
+  const [allow, setAllow] = useState(!!connection.allowAgentAutoApprove);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const changed = delegate !== connection.rules.delegate || allow !== !!connection.allowAgentAutoApprove;
+  return (
+    <Modal title={t('Agent task settings')} onClose={() => { if (!busy) onClose(); }}
+      description={t('Changes apply immediately to this connection’s token and every linked OAuth session.')}>
+      <form className="hub-form mcp-form" onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy || !changed) return;
+        setBusy(true);
+        setError('');
+        try {
+          await hub.api('/hub/mcp/connections/' + encodeURIComponent(connection.id) + '/delegation', 'POST', {
+            delegate,
+            allowAgentAutoApprove: delegate === 'auto' && allow,
+            expectedRevision: connection.delegationRevision ?? 0,
+          });
+          onSaved();
+        } catch (reason) {
+          setError((reason as Error).message);
+          setBusy(false);
+        }
+      }}>
+        <div className="mcp-policy-summary">
+          <strong><bdi>{connection.name}</bdi></strong>
+          <p><bdi>{connection.machineIds.map((id) =>
+            machines.find((machine) => machine.id === id)?.name || t('Removed server')).join(', ')}</bdi></p>
+          <AgentPolicySummary policies={connection.agentPolicies} machines={machines} accounts={hub.data.accounts || []} />
+        </div>
+        <Field label={t(categories.delegate)}>
+          <WorkspaceSelect value={delegate} aria-label={t(categories.delegate)} disabled={busy}
+            options={ruleIds.filter((rule) => rule !== 'deny').map((value) => ({ value, label: t(rules[value]) }))}
+            onValueChange={(rule) => { setDelegate(rule as McpRule); setAllow(false); }} />
+        </Field>
+        {delegate === 'auto' && <DelegationOptions allow={allow} onChange={setAllow} busy={busy} />}
+        {changed && <p className="mcp-warning">{t('Saving closes pending agent task requests and turns off auto-approve for active turns on this connection.')}</p>}
+        <ErrorText error={error} />
+        <div className="form-actions">
+          <button type="button" className="hub-button" disabled={busy} onClick={onClose}>{t('Cancel')}</button>
+          <Submit busy={busy} disabled={!changed}>{t('Save changes')}</Submit>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function ConnectionForm({
   initial, hub, machines, onClose, onCreated,
 }: {
@@ -155,6 +247,8 @@ function ConnectionForm({
     logs: 'ask', chats: 'ask', projects: 'ask', services: 'ask', machines: 'ask', delegate: 'ask',
   });
   const [ttl, setTtl] = useState('0');
+  // Copying rules to another client must not silently grant command approval.
+  const [allow, setAllow] = useState(false);
   const [policies, setPolicies] = useState(() => initialAgentPolicies(initial?.agentPolicies));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -176,6 +270,7 @@ function ConnectionForm({
           const result = await hub.api<NewConnection>('/hub/mcp/connections', 'POST', {
             name: name.trim(), mode, machineIds: ids, rules: access, expiresIn: Number(ttl),
             agentPolicies: agentAccess?.policies || [],
+            allowAgentAutoApprove: mode === 'custom' && access.delegate === 'auto' && allow,
           });
           onCreated(result);
         } catch (reason) {
@@ -211,18 +306,22 @@ function ConnectionForm({
         <Field label={t('Autonomy')} hint={t(descriptions[mode])}>
           <WorkspaceSelect value={mode} aria-label={t('Autonomy')}
             options={modeIds.map((value) => ({ value, label: t(modes[value]) }))}
-            onValueChange={(value) => setMode(value as McpMode)} />
+            onValueChange={(value) => { setMode(value as McpMode); setAllow(false); }} />
         </Field>
         {mode === 'custom' && (
           <div className="mcp-rules">
             {categoryIds.map((key) => (
               <Field key={key} label={t(categories[key])}>
                 <WorkspaceSelect aria-label={t(categories[key])} value={access[key]}
-                  options={ruleIds.filter((rule) => rule !== 'auto' || (key !== 'machines' && key !== 'delegate'))
+                  options={ruleIds.filter((rule) => rule !== 'auto' || key !== 'machines')
                     .map((value) => ({ value, label: t(rules[value]) }))}
-                  onValueChange={(rule) => setAccess({ ...access, [key]: rule })} />
+                  onValueChange={(rule) => {
+                    if (key === 'delegate') setAllow(false);
+                    setAccess({ ...access, [key]: rule });
+                  }} />
               </Field>
             ))}
+            {access.delegate === 'auto' && <DelegationOptions allow={allow} onChange={setAllow} busy={busy} />}
             {autoContent && <p className="mcp-warning">{t('Logs or chats may contain sensitive data. Automatic access shares it with the external client and its AI provider without another prompt.')}</p>}
             {access.services === 'auto' && <p className="mcp-warning">{t('The client can interrupt services without another prompt.')}</p>}
           </div>
@@ -248,6 +347,11 @@ function ConnectionForm({
   );
 }
 
+// Polling must invalidate the selection if another tab changes delegation
+// while the owner is reading the OAuth consent screen.
+const consentKey = (connection: McpConnection) =>
+  connection.id + ':' + (connection.delegationRevision ?? 0);
+
 function Consent({
   hub, oauth, connections, machines, onDismiss, onNew, selected, onSelect,
 }: {
@@ -265,7 +369,7 @@ function Consent({
   const [error, setError] = useState('');
   const [renew, setRenew] = useState(true);
   const allowRefresh = oauth.canRefresh === true && renew;
-  const connection = connections.find((entry) => entry.id === selected);
+  const connection = connections.find((entry) => consentKey(entry) === selected);
   const client = new URL(oauth.redirectUri);
   async function decide(allow: boolean) {
     if (busy || (allow && !connection)) return;
@@ -273,7 +377,8 @@ function Consent({
     setError('');
     try {
       const result = await hub.api<{redirectUri: string}>('/hub/mcp/authorize', 'POST', {
-        id: oauth.id, connectionId: selected, allow, allowRefresh: allow && allowRefresh,
+        id: oauth.id, connectionId: connection?.id, allow, allowRefresh: allow && allowRefresh,
+        delegationRevision: connection?.delegationRevision ?? 0,
       });
       if (!allow) return onDismiss();
       const redirect = new URL(result.redirectUri);
@@ -297,11 +402,12 @@ function Consent({
         <div className="mcp-uri"><span>{t('MCP server')}</span><code dir="ltr">{oauth.resource}</code></div>
         {!!connections.length && (
           <Field label={t('Permissions to grant')}>
-            <WorkspaceSelect value={connection?.id || ''} aria-label={t('Permissions to grant')}
+            <WorkspaceSelect value={connection ? selected : ''} aria-label={t('Permissions to grant')}
               placeholder={t('Select a connection')} onValueChange={onSelect}
-              options={connections.map((row) => ({value: row.id, label: row.name, description: t(modes[row.mode])}))} />
+              options={connections.map((row) => ({value: consentKey(row), label: row.name, description: t(modes[row.mode])}))} />
           </Field>
         )}
+        {selected && !connection && <p className="mcp-warning">{t('The connection changed. Select it again to review the current permissions.')}</p>}
         <button type="button" className="hub-button" onClick={onNew} disabled={busy}>
           <Plus size={15} />{t('New connection')}
         </button>
@@ -486,6 +592,7 @@ export function McpSettings({
   const { data, error, refresh } = useMcp(hub, 'settings', authorizeId);
   const [form, setForm] = useState<{ initial?: McpConnection } | null>(null);
   const [created, setCreated] = useState<NewConnection>();
+  const [editing, setEditing] = useState<McpConnection>();
   const [revoke, setRevoke] = useState<{ connection: McpConnection; session?: McpOAuthSession }>();
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
@@ -582,6 +689,9 @@ export function McpSettings({
                   <OAuthSessions connection={connection} date={date}
                     onRevoke={(session) => { setOperationError(''); setRevoke({ connection, session }); }} />
                   <div className="form-actions">
+                    {['ask', 'auto'].includes(connection.rules.delegate) && (
+                      <button type="button" className="hub-button" onClick={() => setEditing(connection)}>{t('Agent task settings')}</button>
+                    )}
                     <button type="button" className="hub-button" onClick={() => setForm({ initial: connection })}>{t('Copy rules')}</button>
                     <button type="button" className="hub-button danger" onClick={() => { setOperationError(''); setRevoke({ connection }); }}>{t('Revoke connection')}</button>
                   </div>
@@ -591,10 +701,15 @@ export function McpSettings({
           </section>
         </>
       )}
+      {editing && <DelegationForm connection={editing} hub={hub} machines={machines}
+        onClose={() => setEditing(undefined)} onSaved={() => {
+          setEditing(undefined);
+          void refresh();
+        }} />}
       {form && <ConnectionForm hub={hub} machines={machines} initial={form.initial} onClose={() => setForm(null)}
         onCreated={(result) => {
           setForm(null);
-          if (authorizeId) setSelected(result.connection.id);
+          if (authorizeId) setSelected(consentKey(result.connection));
           else setCreated(result);
           void refresh();
         }} />}

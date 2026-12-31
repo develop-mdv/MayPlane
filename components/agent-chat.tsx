@@ -1219,7 +1219,7 @@ export function AgentChat({
           }}
         >
           {delegated ? (
-            <p className="mcp-warning">{t('Even in read-only mode, auto-approved commands can run with the machine user’s permissions and change files outside the project. The next MCP message needs separate approval.')}</p>
+            <p className="mcp-warning">{t('Even in read-only mode, auto-approved commands can run with the machine user’s permissions and change files outside the project. This permission does not carry over to the next message.')}</p>
           ) : session.mcpConnectionName && (
             <p className="mcp-warning">{t('External clients cannot send new tasks to this chat while auto-approve is on.')}</p>
           )}
@@ -1824,7 +1824,7 @@ export function AgentChat({
                               <span>
                                 <strong>{automatic ? t('Auto-approve') : t('Ask first')}</strong>
                                 <small>{automatic
-                                  ? !canChangeApprovals ? t('MCP tasks require manual approval.')
+                                  ? !canChangeApprovals ? t('Auto-approve is unavailable for this MCP turn.')
                                     : delegated ? t('Approve new one-time tool requests until this turn ends.')
                                     : t('Approve eligible one-time tool requests automatically.')
                                   : t('Review each action that needs permission.')}</small>

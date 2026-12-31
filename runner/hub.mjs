@@ -1618,6 +1618,14 @@ export function createHub(
           else if (!s.nativeSource) s.nativeHandoffPending = true;
         }
         s.nativeSource = true;
+        // Imported history can contain new turns outside of MCP. A later
+        // account change must not give the old grant control of those turns.
+        if (s.mcpConnectionId) {
+          s.mcpTurn = false;
+          delete s.mcpSelection;
+          delete s.secret.mcpDraftTurnId;
+          delete s.secret.mcpDraftMentions;
+        }
         s.nativeModelProvider = data.modelProvider;
         if (!sameWorkspaceDirectory(s.cwd, data.cwd, m.platform))
           s.projectId = null;
@@ -3337,6 +3345,8 @@ export function createHub(
         return true;
       }
       if (method === 'POST' && sm[2] === 'stop') {
+        // The MCP grant or the active turn can change during route dispatch.
+        delegated?.check();
         pendingFiles.get(s.id)?.abort();
         const r = runtimes.get(s.id);
         const closeAfterStop = r?.serviceTurn || r?.harnessTurn || r?.sshTurn ||

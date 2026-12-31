@@ -157,6 +157,7 @@ export function createMcpOAuth({
   active,
   onRevoke = () => {},
   connectionExpiry = () => indefinite,
+  delegationRevision = () => 0,
 }) {
   const grants = `CREATE TABLE IF NOT EXISTS mcp_oauth_grants (
     id TEXT PRIMARY KEY, client_id TEXT NOT NULL, version INTEGER NOT NULL, resource TEXT NOT NULL,
@@ -336,7 +337,13 @@ export function createMcpOAuth({
       canRefresh: client.grant_types.includes('refresh_token'),
     };
   }
-  function decide({ id, connectionId, allow, allowRefresh }) {
+  function decide({
+    id,
+    connectionId,
+    allow,
+    allowRefresh,
+    delegationRevision: reviewed = 0,
+  }) {
     const row = request(id);
     assert(typeof allow === 'boolean', 'Подтвердите или отклоните подключение');
     const callback = new URL(row.redirectUri);
@@ -346,6 +353,11 @@ export function createMcpOAuth({
           connectionId &&
           active(connectionId),
         'Подключение больше недоступно',
+        409,
+      );
+      assert(
+        reviewed === delegationRevision(connectionId),
+        'Правила подключения изменились. Проверьте их ещё раз.',
         409,
       );
       prune();
@@ -365,6 +377,7 @@ export function createMcpOAuth({
       codes.set(digest(code), {
         ...row,
         connectionId,
+        delegationRevision: reviewed,
         renewable,
         legacyConsent: allowRefresh === undefined,
         expiry: Date.now() + 2 * minute,
@@ -409,6 +422,12 @@ export function createMcpOAuth({
       removeGrant(row.grantId);
       throw new OAuthError('invalid_grant');
     }
+    // A code pending exchange has no session yet. Never issue it with a
+    // different policy from the one the owner saw on the consent screen.
+    check(
+      row.delegationRevision === delegationRevision(row.connectionId),
+      'invalid_grant',
+    );
     const grantId = randomUUID();
     const access = secret('mpoa_');
     const refresh = row.renewable ? secret('mpor_') : null;
