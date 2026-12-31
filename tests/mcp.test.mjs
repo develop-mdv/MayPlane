@@ -554,6 +554,140 @@ test('HTTP MCP advertises delegation settings and enforces the connection allowl
   }
 });
 
+test('only the owner can change delegation on the same token, with revision checks and isolated tool schemas', async (t) => {
+  const {
+    id: serverId,
+    other,
+    chatId,
+    create,
+    call,
+    owner,
+    request,
+    rpc,
+  } = await fixture(t);
+  const scope = { serverId, provider: 'codex' };
+  const { connection, token } = await create('ask', {
+    expiresIn: 30,
+    agentPolicies: [{ ...scope, accountId: 'native', models: ['allowed'] }],
+  });
+  const peer = await create();
+  const path = '/connections/' + connection.id + '/delegation';
+  const endpoint = '/api/hub/mcp' + path;
+  const enable = {
+    delegate: 'auto',
+    allowAgentAutoApprove: true,
+    expectedRevision: 0,
+  };
+  const schema = async (bearer, enabled) => {
+    const { tools } = await rpc(bearer, 'tools/list');
+    for (const name of ['create_task', 'send_message']) {
+      const { inputSchema } = tools.find((tool) => tool.name === name);
+      assert.equal(
+        inputSchema.properties.autoApproveTurn?.type,
+        enabled ? 'boolean' : undefined,
+      );
+    }
+  };
+  await schema(token, false);
+  const pending = await call(token, 'list_models', scope);
+  assert.equal(pending.status, 'pending');
+  const separate = await call(token, 'get_chat_messages', { chatId });
+  const peerRequest = await call(peer.token, 'list_models', scope);
+  assert.equal((await request(endpoint, enable, token)).status, 401);
+  for (const body of [
+    { ...enable, delegate: 'ask' },
+    { ...enable, delegate: 'deny' },
+    { ...enable, expectedRevision: '0' },
+    { ...enable, allowAgentAutoApprove: 'true' },
+    { ...enable, machineIds: [serverId, other] },
+    { ...enable, agentPolicies: [] },
+    { delegate: 'auto', expectedRevision: 0 },
+  ])
+    assert.equal((await request(endpoint, body)).status, 400);
+  await schema(token, false);
+  const updated = await owner(path, enable);
+  assert.equal(updated.id, connection.id);
+  assert.equal(updated.mode, 'custom');
+  assert.equal(updated.delegationRevision, 1);
+  assert.equal(updated.allowAgentAutoApprove, true);
+  assert.equal(updated.expiresAt, connection.expiresAt);
+  assert.deepEqual(updated.machineIds, connection.machineIds);
+  assert.deepEqual(updated.agentPolicies, connection.agentPolicies);
+  assert.deepEqual(updated.rules, { ...connection.rules, delegate: 'auto' });
+  assert.equal(updated.token, undefined);
+  const status = async (op, bearer = token) =>
+    (await call(bearer, 'get_operation', { operationId: op.operationId }))
+      .status;
+  assert.equal(await status(pending), 'expired');
+  assert.equal(await status(separate), 'pending');
+  assert.equal(await status(peerRequest, peer.token), 'pending');
+  await schema(token, true);
+  await schema(peer.token, false);
+  for (const args of [
+    { ...scope, serverId: other },
+    { ...scope, model: 'blocked' },
+  ])
+    assert.equal((await call(token, 'list_models', args)).isError, true);
+  const disable = {
+    delegate: 'ask',
+    allowAgentAutoApprove: false,
+    expectedRevision: 1,
+  };
+  assert.equal(
+    (await request(endpoint, { ...disable, expectedRevision: 0 })).status,
+    409,
+  );
+  await schema(token, true);
+  const restored = await owner(path, disable);
+  assert.equal(restored.delegationRevision, 2);
+  assert.deepEqual(restored.rules, connection.rules);
+  await schema(token, false);
+  assert.equal((await call(token, 'list_models', scope)).status, 'pending');
+});
+
+test('MCP connections can opt into automatic delegation at creation without widening read-only access', async (t) => {
+  const { id, create, rpc, request } = await fixture(t);
+  const { connection: read, token } = await create('read');
+  const enabled = {
+    delegate: 'auto',
+    allowAgentAutoApprove: true,
+    expectedRevision: 0,
+  };
+  const base = '/api/hub/mcp/connections';
+  assert.equal(
+    (await request(base + '/' + read.id + '/delegation', enabled)).status,
+    403,
+  );
+  for (const mode of ['read', 'ask', 'safe'])
+    assert.equal(
+      (
+        await request(base, {
+          name: 'Invalid preset',
+          mode,
+          machineIds: [id],
+          allowAgentAutoApprove: true,
+        })
+      ).status,
+      400,
+    );
+  const rules = { ...read.rules, delegate: 'auto' };
+  const automatic = await create('custom', {
+    rules,
+    allowAgentAutoApprove: true,
+  });
+  assert.equal(automatic.connection.allowAgentAutoApprove, true);
+  assert.deepEqual(automatic.connection.rules, rules);
+  const { tools } = await rpc(automatic.token, 'tools/list');
+  assert.equal(
+    tools.find((tool) => tool.name === 'create_task').inputSchema.properties
+      .autoApproveTurn.type,
+    'boolean',
+  );
+  assert.ok(!tools.some((tool) => tool.name === 'server_exec'));
+  const restricted = await rpc(token, 'tools/list');
+  assert.ok(!restricted.tools.some((tool) => tool.name === 'create_task'));
+});
+
 test('HTTP MCP advertises service conversations and validates scoped references before owner review', async (t) => {
   const { id, other, serviceId, owner, rpc, call, create } = await fixture(t);
   const { token } = await create();

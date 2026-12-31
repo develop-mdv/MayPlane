@@ -32,6 +32,8 @@ export type McpConnection = {
   machineIds: string[];
   agentPolicies?: McpAgentPolicy[];
   rules: Record<McpCategory, McpRule>;
+  allowAgentAutoApprove?: boolean;
+  delegationRevision?: number;
   createdAt: string;
   expiresAt?: string;
   lastUsedAt?: string;
@@ -40,7 +42,7 @@ export type McpConnection = {
 };
 type McpMention = ChatReference | { kind: 'server'; id: string };
 type McpParameters = {
-  [key: string]: string | number | McpMention[] | string[] | undefined;
+  [key: string]: string | number | boolean | McpMention[] | string[] | undefined;
   command?: string;
   message?: string;
   mentions?: McpMention[];
@@ -61,6 +63,7 @@ export type McpApproval = {
   createdAt: string;
   expiresAt: string;
   allowTemporary?: boolean;
+  automaticDelegation?: boolean;
   allowAutoApproveTurn?: boolean;
   autoApproveTurn?: boolean;
   chatId?: string;

@@ -482,7 +482,7 @@
   "Подключите аккаунт в настройках или выберите другой.": "Connect the account in the settings or select another.",
   "Подписка Claude подключается штатным входом на выбранной машине; выберите машину в форме входа.": "The Claude subscription is connected by the standard entrance on the selected machine; select the machine in the login form.",
   "Подтвердите архивирование перечисленных конфликтующих ресурсов": "Confirm archiving of listed conflicting resources",
-  "Подтвердите включение автоаппрува": "Confirm vehicle activation",
+  "Подтвердите включение автоаппрува": "Confirm that you want to enable auto-approve.",
   "Подтвердите выбранное приложение": "Confirm the selected application",
   "Подтвердите выход из аккаунта машины": "Confirm logging out of your car account",
   "Подтвердите запуск на выбранной машине": "Confirm the launch on the selected vehicle",
@@ -743,5 +743,11 @@
   "Подключение больше недоступно": "This connection is no longer available.",
   "Слишком много запросов подключения": "Too many authorization requests.",
   "Выберите режим MCP": "Choose an MCP mode.",
-  "Некорректные разрешения MCP": "Invalid MCP permissions."
+  "Некорректные разрешения MCP": "Invalid MCP permissions.",
+  "Автоаппрув со стороны клиента доступен только при автоматическом запуске задач.": "The client can enable auto-approve only when tasks start automatically.",
+  "Для этого подключения делегирование запрещено.": "This connection cannot delegate tasks.",
+  "Проверьте параметры делегирования.": "Check the agent task settings.",
+  "Правила подключения изменились. Обновите настройки.": "The connection rules changed. Reload the settings.",
+  "Правила делегирования изменились.": "The agent task settings changed.",
+  "Правила подключения изменились. Проверьте их ещё раз.": "The connection rules changed. Review them again."
 }

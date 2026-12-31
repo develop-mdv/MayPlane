@@ -170,7 +170,12 @@ function chatBinding(chat, startDrafting = false) {
 // A refreshed bearer keeps its grant. A second login (even by the same
 // client) cannot inherit another session's tasks or a static token's tasks.
 function ownsTask(c, chat) {
-  return chat.mcpConnectionId === c.id && chat.mcpGrantId === c.grantId;
+  return (
+    !chat.nativeSource &&
+    !chat.nativeHandoffPending &&
+    chat.mcpConnectionId === c.id &&
+    chat.mcpGrantId === c.grantId
+  );
 }
 
 export function createMcpTools({
@@ -312,6 +317,9 @@ export function createMcpTools({
         : {}),
       status: s.status,
       updatedAt: s.updatedAt,
+      ...(ownTask && s.mcpTurn && active.includes(s.status)
+        ? { autoApproveTurn: !!s.mcpTurnId && s.mcpAutoApprove === true }
+        : {}),
       ...(ownTask && s.mcpTurn && s.serviceDrafting
         ? { serviceDrafting: true }
         : {}),
@@ -414,7 +422,12 @@ export function createMcpTools({
       ],
       selection?.account,
       chat && chatBinding(chat, startDrafting),
-      key === 'cancel_task' && chat.secret.historyHints?.lastUser,
+      key === 'cancel_task' && [
+        chat.mcpTurn,
+        chat.mcpTurnId,
+        chat.secret.historyHints?.lastUser,
+        active.includes(chat.status),
+      ],
       ...(references?.mentions.length ? [references.binding] : []),
       ...(drafts ? [drafts.binding] : []),
     ]);
@@ -504,7 +517,12 @@ export function createMcpTools({
         name: c.name,
         grantId: c.grantId,
         check: verify,
-        turn: ctx.turn,
+        // For unattended work, pin the approved machine, account and chat
+        // settings through each native approval, beyond the HTTP request.
+        turn:
+          ctx.turn && c.rules.delegate === 'auto'
+            ? { ...ctx.turn, checkActive: verify }
+            : ctx.turn,
         ...(references
           ? {
               targets: references.targets.length ? references.targets : [m.id],

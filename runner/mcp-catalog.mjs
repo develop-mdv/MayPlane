@@ -38,6 +38,12 @@ const mentions = {
   },
 };
 const provider = choice('codex', 'claude', 'opencode');
+const autoApproveTurn = {
+  type: 'boolean',
+  default: false,
+  description:
+    'Only set true when the user asks for automatic agent approvals. Approves one-time command and file requests in Codex and eligible one-time tools in ACP, potentially outside the sandbox. Never applies to future turns, MayPlane SSH broker approvals, or permanent permissions.',
+};
 const accountId = {
   ...string(64),
   pattern: '^(native|[a-f0-9-]+)$',
@@ -154,7 +160,7 @@ add(
 );
 add(
   'list_models',
-  'Probe available models, reasoning levels and agent modes. Specify projectId OR serverId and optionally a model for its reasoning options. Owner review required. Poll get_operation.',
+  'Probe available models, reasoning levels and agent modes. Specify projectId OR serverId and optionally a model for its reasoning options.',
   { serverId: id, projectId: id, provider, accountId, model, ...page },
   ['provider'],
   'delegate',
@@ -175,7 +181,7 @@ add(
 );
 add(
   'create_task',
-  'Start a native agent in a new visible MayPlane chat. Specify projectId OR serverId (home directory). For deployment or configuration describe the exact intended change. Owner review required. Only the owner can enable automatic tool approvals for this turn in MayPlane.',
+  'Start a native agent in a new visible MayPlane chat. Specify projectId OR serverId (home directory). For deployment or configuration describe the exact intended change.',
   {
     projectId: id,
     serverId: id,
@@ -196,14 +202,14 @@ add(
 );
 add(
   'send_message',
-  'Continue a chat started by this connection. Owner review required. Automatic tool approvals do not carry over from a previous turn.',
+  'Continue a chat started by this connection. Automatic tool approvals do not carry over from a previous turn.',
   { chatId: id, message, mentions },
   ['chatId', 'message'],
   'delegate',
 );
 add(
   'get_task_status',
-  'Check a delegated chat for progress and owner input. The chatId is returned by get_operation.',
+  'Check a delegated chat for progress, current autoApproveTurn and owner input. Use the chatId returned by create_task or get_operation.',
   { chatId: id },
   ['chatId'],
 );
@@ -337,12 +343,40 @@ export function connectionRules(mode, custom) {
               : 'ask';
       assert(
         ['deny', 'ask', 'auto'].includes(rule) &&
-          !(rule === 'auto' && ['machines', 'delegate'].includes(key)),
+          !(rule === 'auto' && key === 'machines'),
         'Некорректные разрешения MCP',
       );
       return [key, rule];
     }),
   );
+}
+
+// Discovery and validation must use the same schema. The catalog is shared
+// between connections, so never add privileged fields to a shared spec.
+function toolSpec(connection, { category, spec }) {
+  if (category !== 'delegate' || spec.name === 'list_accounts') return spec;
+  const automatic = connection.rules.delegate === 'auto';
+  const turn = ['create_task', 'send_message'].includes(spec.name);
+  const allow = automatic && turn && connection.allowAgentAutoApprove === true;
+  const description = [
+    spec.description,
+    automatic
+      ? 'This connection allows automatic delegation.'
+      : 'Owner review required. Poll get_operation.',
+    turn &&
+      (allow
+        ? 'Optional autoApproveTurn applies to this turn only and defaults to false.'
+        : 'Only the owner can enable automatic agent approvals in MayPlane.'),
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const inputSchema = allow
+    ? {
+        ...spec.inputSchema,
+        properties: { ...spec.inputSchema.properties, autoApproveTurn },
+      }
+    : spec.inputSchema;
+  return { ...spec, description, inputSchema };
 }
 
 export function visibleTools(connection) {
@@ -351,7 +385,7 @@ export function visibleTools(connection) {
       ({ category }) =>
         !category || ['ask', 'auto'].includes(connection.rules[category]),
     )
-    .map(({ spec }) => spec);
+    .map((tool) => toolSpec(connection, tool));
 }
 
 function validateObject({ properties, required }, args) {
@@ -370,6 +404,8 @@ function validateObject({ properties, required }, args) {
 
 function validateValue(p, v, k) {
   if (p.type === 'object') return validateObject(p, v);
+  if (p.type === 'boolean')
+    return assert(typeof v === 'boolean', 'Invalid boolean');
   if (p.type === 'array') {
     assert(
       Array.isArray(v) && v.length >= p.minItems && v.length <= p.maxItems,
@@ -417,7 +453,7 @@ export function validateCall(connection, key, args) {
     'Tool unavailable',
     403,
   );
-  validateObject(tool.spec.inputSchema, args);
+  validateObject(toolSpec(connection, tool).inputSchema, args);
   if (key === 'create_task' || key === 'list_models') {
     assert(
       !!args.serverId !== !!args.projectId,
